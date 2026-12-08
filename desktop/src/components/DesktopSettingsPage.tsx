@@ -1,7 +1,8 @@
 import {
+  ArrowRightOutlined,
+  BellOutlined,
   BugOutlined,
   CheckCircleOutlined,
-  CopyOutlined,
   GithubOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
@@ -18,10 +19,11 @@ import {
   Typography,
 } from 'antd';
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useLocale } from '@web/i18n';
 import { desktopApi } from '../desktop-api';
+import { DESKTOP_ROUTES } from '../desktop-nav';
 import type { CloseBehavior, DesktopState, DesktopUpdateInfo } from '../types';
 
 interface DesktopSettingsPageProps {
@@ -40,6 +42,7 @@ export function DesktopSettingsPage({
   onRefreshDesktopState,
 }: DesktopSettingsPageProps) {
   const { message } = App.useApp();
+  const navigate = useNavigate();
   const [params] = useSearchParams();
   const aboutRef = useRef<HTMLDivElement>(null);
   const zh = useLocale() === 'zh-CN';
@@ -182,70 +185,46 @@ export function DesktopSettingsPage({
           </div>
         </section>
 
-        {/* 2. System Notifications & Productivity */}
+        {/* 2. Desktop Notifications summary + Global Hotkey */}
         <section className="desktop-settings-section">
           <Typography.Text strong style={{ fontSize: 15, display: 'block', marginBottom: 8 }}>
-            {zh ? '系统通知与效率' : 'Notifications & Productivity'}
+            {zh ? '桌面通知与效率' : 'Desktop Notifications & Productivity'}
           </Typography.Text>
           <div className="setting-rows">
             <SettingRow
-              title={zh ? '启用 Windows 原生通知' : 'Enable Native Notifications'}
-              desc={zh ? '首次启动或切换节点仅建立基线游标，绝不批量弹出历史未读。' : 'Seeds baseline on startup or server switch to avoid initial floods.'}
+              title={zh ? '桌面通知' : 'Desktop Notifications'}
+              desc={
+                zh
+                  ? 'Windows 11 原生交互式 Toast、任务栏未读角标、免打扰定时静音、AI/多邮箱分控与通知记录已统一收敛至左侧「通知 → 本机桌面通知」。'
+                  : 'Native Windows 11 Toasts, taskbar badge, quiet hours, mailbox filters, and history now live under Notifications → Desktop Notifications.'
+              }
             >
-              <Switch
-                checked={n.enabled}
-                onChange={(v) => void handlePatchSettings({ notifications: { ...n, enabled: v } })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? '免打扰模式（DND）' : 'Do Not Disturb'}
-              desc={zh ? '暂停桌面弹窗与自动复制剪贴板，同时保持未读角标实时同步。' : 'Pauses toast popups and auto-copy while keeping badge counts updated.'}
-            >
-              <Switch
-                checked={n.doNotDisturb}
-                onChange={(v) => void handlePatchSettings({ notifications: { ...n, doNotDisturb: v } })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? '新邮件提醒' : 'New Mail Alerts'}
-              desc={zh ? '点击系统通知可直接定位到对应邮件会话。' : 'Click a toast notification to jump directly to the thread.'}
-            >
-              <Switch
-                checked={n.newMail}
-                onChange={(v) => void handlePatchSettings({ notifications: { ...n, newMail: v } })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? 'AI Agent 待审批发信强提醒' : 'AI Agent Pending Approval Alerts'}
-              desc={zh ? '“哒咩”安全门禁触发时优先提醒，点击直达待审批发件箱。' : 'High-priority alert when an agent drafts an email awaiting approval.'}
-            >
-              <Switch
-                checked={n.pendingApproval}
-                onChange={(v) => void handlePatchSettings({ notifications: { ...n, pendingApproval: v } })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? '验证码醒目提醒' : 'Verification Code (OTP) Alerts'}
-              desc={zh ? '优先使用 DaMail AI 抽取字段；危险钓鱼邮件自动跳过提取。' : 'Uses DaMail AI codes first; strictly skips dangerous phishing emails.'}
-            >
-              <Switch
-                checked={n.otpAlert}
-                onChange={(v) => void handlePatchSettings({ notifications: { ...n, otpAlert: v } })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? '收到验证码自动复制到剪贴板' : 'Auto-copy OTP to Clipboard'}
-              desc={zh ? '仅在非免打扰且邮件未被判为危险时生效。' : 'Active only when not in DND and email is not flagged dangerous.'}
-            >
-              <Switch
-                checked={n.autoCopyOtp}
-                onChange={(v) => void handlePatchSettings({ notifications: { ...n, autoCopyOtp: v } })}
-              />
+              <Flex align="center" gap={10} wrap="wrap">
+                {!n.enabled ? (
+                  <Tag style={{ marginInlineEnd: 0 }}>{zh ? '已关闭' : 'Off'}</Tag>
+                ) : n.doNotDisturb ? (
+                  <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                    {zh ? '免打扰中' : 'Do Not Disturb'}
+                  </Tag>
+                ) : (
+                  <Tag color="success" style={{ marginInlineEnd: 0 }}>
+                    {zh ? '已开启' : 'Enabled'}
+                  </Tag>
+                )}
+                {n.enabled && n.quietHoursEnabled && (
+                  <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                    {zh
+                      ? `静音时段 ${n.quietHoursStart}–${n.quietHoursEnd}`
+                      : `Quiet ${n.quietHoursStart}–${n.quietHoursEnd}`}
+                  </Tag>
+                )}
+                <Button
+                  icon={<BellOutlined />}
+                  onClick={() => navigate(DESKTOP_ROUTES.notifications)}
+                >
+                  {zh ? '前往桌面通知设置' : 'Open Notification Settings'} <ArrowRightOutlined />
+                </Button>
+              </Flex>
             </SettingRow>
 
             <SettingRow
@@ -279,38 +258,6 @@ export function DesktopSettingsPage({
               title={desktopState.shortcutError}
             />
           )}
-
-          <div style={{ marginTop: 14 }}>
-            <Typography.Text strong style={{ fontSize: 13, display: 'block', marginBottom: 8 }}>
-              {zh ? '最近捕获的验证码' : 'Recent Verification Codes'}
-            </Typography.Text>
-            {desktopState.recentCodes.length === 0 ? (
-              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                {zh ? '暂无最近收到的验证码。' : 'No recent verification codes captured.'}
-              </Typography.Text>
-            ) : (
-              desktopState.recentCodes.map((c) => (
-                <div key={`${c.messageId}-${c.code}`} className="desktop-otp-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="desktop-otp-code">{c.code}</div>
-                    <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, display: 'block' }}>
-                      {c.from} · {c.subject}
-                    </Typography.Text>
-                  </div>
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined />}
-                    onClick={async () => {
-                      await desktopApi.copyText(c.code);
-                      message.success(zh ? `已复制验证码 ${c.code}` : `Copied ${c.code}`);
-                    }}
-                  >
-                    {zh ? '复制' : 'Copy'}
-                  </Button>
-                </div>
-              ))
-            )}
-          </div>
         </section>
 
         {/* 3. About DaMail Desktop & Community Derivative Compliance */}

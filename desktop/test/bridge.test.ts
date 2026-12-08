@@ -138,6 +138,106 @@ describe('buildMailSnapshot & extractOtpPreview', () => {
     assert.equal(snap.unreadItems[1].risk, 'dangerous');
     assert.deepEqual(snap.unreadItems[1].aiCodes, []);
     assert.equal(snap.pendingDrafts[0].toSummary, 'Alice');
+    assert.equal(snap.accountStatuses.length, 1);
+    assert.equal(snap.accountStatuses[0].status, 'idle');
+  });
+
+  it('populates account metadata, failed drafts, due follow-ups, and account error status', () => {
+    const snap = buildMailSnapshot({
+      serverKey: 'https://mail.example.com',
+      accounts: [
+        {
+          id: 2,
+          name: '腾讯企业邮',
+          email: 'work@example.com',
+          enabled: true,
+          status: 'error',
+          lastError: 'IMAP authentication failed',
+          inboxUnread: 2,
+          messageCount: 50,
+        },
+      ],
+      stats: { inboxUnreadTotal: 2, followUpsDue: 1 },
+      unreadThreads: [
+        {
+          threadId: 't-high',
+          latestMessageId: 101,
+          subject: 'Production Alert',
+          snippet: 'Please confirm ASAP',
+          from: { name: 'Ops', address: 'ops@example.com' },
+          unread: true,
+          accountIds: [2],
+          copyThreadIds: ['t-copy'],
+          insight: { category: 'work', priority: 'high', needsReply: true, hasCode: false },
+        },
+      ],
+      pendingDrafts: [],
+      failedDrafts: [
+        {
+          id: 55,
+          accountId: 2,
+          accountEmail: 'work@example.com',
+          subject: 'Contract',
+          status: 'failed',
+          source: 'web',
+          note: null,
+          error: 'SMTP 550 rejected',
+          updatedAt: '2026-12-08T10:00:00Z',
+          to: [{ name: 'Client', address: 'client@corp.com' }],
+        },
+      ],
+      waitingThreads: [
+        {
+          threadId: 't-wait-1',
+          latestMessageId: 202,
+          subject: 'Q4 Quote',
+          snippet: 'Waiting reply',
+          from: { name: 'Me', address: 'work@example.com' },
+          unread: false,
+          accountIds: [2],
+          insight: null,
+          waiting: {
+            messageId: 202,
+            to: { name: 'Bob', address: 'bob@corp.com' },
+            sentAt: '2026-12-06T08:00:00Z',
+            baselineHours: 24,
+            followUp: { id: 88, status: 'due', dueAt: '2026-12-08T08:00:00Z' },
+          },
+        },
+        {
+          threadId: 't-wait-open',
+          latestMessageId: 203,
+          subject: 'Not yet due',
+          snippet: 'Still open',
+          from: { name: 'Me', address: 'work@example.com' },
+          unread: false,
+          accountIds: [2],
+          insight: null,
+          waiting: {
+            messageId: 203,
+            to: { name: 'Carol', address: 'carol@corp.com' },
+            sentAt: '2026-12-08T08:00:00Z',
+            baselineHours: null,
+            followUp: { id: 89, status: 'open', dueAt: '2026-12-10T08:00:00Z' },
+          },
+        },
+      ],
+      aiCodesByMessageId: new Map(),
+    });
+
+    assert.equal(snap.unreadItems[0].accountName, '腾讯企业邮');
+    assert.equal(snap.unreadItems[0].accountEmail, 'work@example.com');
+    assert.deepEqual(snap.unreadItems[0].accountIds, [2]);
+    assert.deepEqual(snap.unreadItems[0].copyThreadIds, ['t-copy']);
+    assert.equal(snap.unreadItems[0].priority, 'high');
+    assert.equal(snap.unreadItems[0].needsReply, true);
+    assert.equal(snap.failedDrafts.length, 1);
+    assert.equal(snap.failedDrafts[0].error, 'SMTP 550 rejected');
+    assert.equal(snap.dueFollowups.length, 1);
+    assert.equal(snap.dueFollowups[0].followupId, 88);
+    assert.equal(snap.dueFollowups[0].toSummary, 'Bob');
+    assert.equal(snap.accountStatuses[0].status, 'error');
+    assert.equal(snap.accountStatuses[0].lastError, 'IMAP authentication failed');
   });
 
   it('extracts valid OTP codes and rejects all adversarial false positives', () => {

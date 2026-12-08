@@ -6,6 +6,7 @@ import type {
   MailSnapshot,
   NotificationSettings,
   PendingDesktopAction,
+  RecentNotificationEntry,
   RecentOtpEntry,
   ServerProbeResult,
   ShortcutSettings,
@@ -78,6 +79,9 @@ export const desktopApi = {
   copyText: (text: string) => invokeDesktop<void>('copy_text', { text }),
   syncMailSnapshot: (snapshot: MailSnapshot) =>
     invokeDesktop<RecentOtpEntry[]>('sync_mail_snapshot', { snapshot }),
+  sendTestNotification: (kind: 'verification' | 'newMail') =>
+    invokeDesktop<RecentNotificationEntry>('send_test_notification', { kind }),
+  clearRecentNotifications: () => invokeDesktop<void>('clear_recent_notifications'),
   consumePendingAction: () => invokeDesktop<PendingDesktopAction | null>('consume_pending_action'),
   windowMinimize: () => invokeDesktop<void>('window_minimize'),
   windowToggleMaximize: () => invokeDesktop<boolean>('window_toggle_maximize'),

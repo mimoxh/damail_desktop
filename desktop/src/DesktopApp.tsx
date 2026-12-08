@@ -40,6 +40,7 @@ import { ProxiesPage } from '@web/pages/settings/ProxiesPage';
 import { clearNonAuthQueries } from './cache-helpers';
 import { DESKTOP_ROUTES } from './desktop-nav';
 import { DesktopAuthPage } from './components/DesktopAuthPage';
+import { DesktopNotificationsPage } from './components/DesktopNotificationsPage';
 import { DesktopSettingsNavPortal } from './components/DesktopSettingsNavPortal';
 import { DesktopSettingsPage } from './components/DesktopSettingsPage';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
@@ -191,6 +192,23 @@ function DesktopMainApp() {
     !switchingServer && !status.data?.desktopNoServer && status.data?.user && desktopState?.activeServerUrl,
   );
 
+  // Immediately clear Rust recent notification records, OTP cache, and taskbar badge on explicit logout
+  const prevHasUserRef = useRef(false);
+  useEffect(() => {
+    const hasUser = Boolean(status.data?.user);
+    if (
+      prevHasUserRef.current &&
+      !hasUser &&
+      !switchingServer &&
+      !status.isPending &&
+      desktopState?.activeServerUrl &&
+      hasTauri()
+    ) {
+      void desktopApi.clearActiveSession().then(() => refreshDesktopState()).catch(() => {});
+    }
+    prevHasUserRef.current = hasUser;
+  }, [status.data?.user, status.isPending, switchingServer, desktopState?.activeServerUrl, refreshDesktopState]);
+
   const { serverOffline, retrySync } = useDesktopSync({
     loggedIn,
     serverKey: desktopState?.activeServerUrl ?? null,
@@ -337,6 +355,15 @@ function DesktopMainApp() {
                 <Route path="/security/rules" element={<SecurityRulesPage />} />
                 <Route path="/security/brands" element={<SecurityBrandsPage />} />
                 <Route path="/security/trusted" element={<SecurityTrustedPage />} />
+                <Route
+                  path={DESKTOP_ROUTES.notifications}
+                  element={
+                    <DesktopNotificationsPage
+                      desktopState={desktopState}
+                      onRefreshDesktopState={refreshDesktopState}
+                    />
+                  }
+                />
                 <Route path="/notify/channels" element={<ChannelsPage />} />
                 <Route path="/notify/deliveries" element={<DeliveriesPage />} />
                 <Route path="*" element={<Navigate to="/" replace />} />

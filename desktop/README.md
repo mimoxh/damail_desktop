@@ -23,12 +23,15 @@
 2. **连接与登录同页合一**：
    - 100% 沿用上游 `AuthPage` 左侧点阵底纹、手绘动态信封线稿、打字机标题与下划线表单胶囊按钮；
    - 第一项输入或下拉选择服务器地址，防抖自动探测（支持 `http`→`https` 301 最终落地地址修正）；若本地 DPAPI Cookie 仓存在有效会话，一步点击「直接进入邮箱」免密秒进；全新服务端自动切为初始化管理员模式。
-3. **无外挂悬浮球，设置 100% 内生融入**：
-   - 彻底移除右下角 Shadow DOM 浮窗，在主界面「设置 → 桌面客户端」分组下以原生 Ant Design 6 设置页拆分为两项独立入口：
+3. **无外挂悬浮球，设置与通知 100% 内生融入**：
+   - 在主界面左侧「通知」模块顶部原生融入 **本机桌面通知**（`/notify/desktop`），与上游「通知渠道」「推送记录」自然并列：支持通知总控、提示音开关、任务栏数字角标、一键发送测试通知、免打扰与每日定时静音时段（支持跨午夜/同日）、新邮件 AI 智能过滤（全部 / 仅 AI 重要邮件 / 关闭）、多邮箱独立静音开关、全事件订阅（验证码、待审批发信、发送失败、跟进提醒到期、邮箱连接异常）以及本机最近 30 条通知记录（切服/登出/401 自动彻底清空）；
+   - 在「设置 → 桌面客户端」分组下保持两项清爽入口：
      - **服务连接**（`/settings/connection`）：当前服务器状态与延迟测速、多服务器节点管理与一键无刷新切换、Phase 2 本机模式预留；
-     - **桌面设置**（`/settings/desktop`）：Windows 开机自启/静默托盘/关闭行为、原生通知与验证码自动复制助手、全局快捷键及社区衍生更新检查。
-4. **Windows 原生体验与安全红线**：
-   - 启动时免 UAC 注册每用户 `HKCU\Software\Classes\AppUserModelId\app.damail.desktop.community`，便携版与安装版均可正常显示 `DaMail Desktop` 原生 WinRT Toast 并支持点击跳转待审批/邮件会话或按钮复制验证码；
+     - **桌面设置**（`/settings/desktop`）：Windows 开机自启/静默托盘/关闭行为、桌面通知摘要直达入口、全局快捷键及社区衍生更新检查。
+4. **Windows 11 原生系统通知、任务栏角标与安全红线**：
+   - 启动时免 UAC 注册每用户 `HKCU\Software\Classes\AppUserModelId\app.damail.desktop.community`，便携版与安装版均可直接构建严格 XML 转义的 Windows 11 `ToastGeneric` 交互式原生通知（含 `<text placement="attribution">` 邮箱/分类归属行与提示音开关）；
+   - 支持通知卡片原生快捷按钮：验证码「复制验证码」与邮件/验证码「标为已读」均在后台静默执行（直接调用上游 `POST /api/v1/threads/batch` 并刷新角标与缓存），绝不抢占当前浏览器输入框焦点；系统托盘右键菜单提供「免打扰模式」双向实时同步与「桌面通知...」直达入口；
+   - 通过 Win32 `ITaskbarList3::SetOverlayIcon` 动态绘制高 DPI 清晰的圆润任务栏未读数字角标（`1`–`99` / `99+`），每次绘制严格释放 `HBITMAP`/`HICON` 零 GDI 泄漏；
    - 严格跳过危险钓鱼邮件（`risk === 'dangerous'`）的验证码提取与自动复制；
    - 跨源外链由 Win32 `ShellExecuteW` 交由系统默认浏览器打开，完整保留邮件正文沙箱与钓鱼链接二次确认弹窗；OAuth 弹窗运行在零 Tauri IPC 权限受限子窗口中并无缝回流同源 `BroadcastChannel('damail.oauth')`；
    - `nsis/hooks.nsh` 以 `-- "%1"` 注册每用户 `mailto:` 协议，正式 Release 包完全剔除测试参数（`smoke-test` feature 默认关闭）。

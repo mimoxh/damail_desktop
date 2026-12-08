@@ -369,3 +369,58 @@ body,
   letter-spacing: 0.08em;
   color: var(--ant-color-primary);
 }
+
+/* ───────────────────── Notifications Module Portal & Page ───────────────────── */
+
+.app-nav.ant-menu > li.desktop-notify-nav-host {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.app-nav.ant-menu > li.desktop-notify-nav-host > ul.ant-menu-item-group-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.desktop-account-notify-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desktop-account-notify-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: calc(8px * var(--mh-r));
+  border: 1px solid var(--ant-color-border-secondary);
+  background: var(--ant-color-fill-quaternary);
+}
+
+.desktop-account-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.desktop-recent-notifs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.desktop-recent-notif-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: calc(8px * var(--mh-r));
+  border: 1px solid var(--ant-color-border-secondary);
+  background: var(--ant-color-fill-quaternary);
+}

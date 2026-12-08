@@ -1,5 +1,6 @@
 export type ConnectionMode = 'remote' | 'standalone';
 export type CloseBehavior = 'minimizeToTray' | 'exit';
+export type MailFilterMode = 'all' | 'importantOnly' | 'off';
 
 export interface ServerProfile {
   id: string;
@@ -14,9 +15,19 @@ export interface NotificationSettings {
   enabled: boolean;
   doNotDisturb: boolean;
   newMail: boolean;
+  mailFilterMode: MailFilterMode;
+  soundEnabled: boolean;
+  taskbarBadge: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
+  mutedAccountIds: number[];
   pendingApproval: boolean;
   otpAlert: boolean;
   autoCopyOtp: boolean;
+  draftFailed: boolean;
+  followupDue: boolean;
+  accountError: boolean;
 }
 
 export interface ShortcutSettings {
@@ -51,6 +62,28 @@ export interface RecentOtpEntry {
   receivedAtMs: number;
 }
 
+export type NotificationKind =
+  | 'newMail'
+  | 'verificationCode'
+  | 'pendingApproval'
+  | 'draftFailed'
+  | 'followupDue'
+  | 'accountError'
+  | 'summary';
+
+export interface RecentNotificationEntry {
+  id: string;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  attribution: string | null;
+  otpCode: string | null;
+  threadId: string | null;
+  route: string | null;
+  receivedAtMs: number;
+  silenced: boolean;
+}
+
 export interface DesktopState {
   config: DesktopConfig;
   desktopVersion: string;
@@ -60,6 +93,7 @@ export interface DesktopState {
   upstreamRepoUrl: string;
   shortcutError: string | null;
   recentCodes: RecentOtpEntry[];
+  recentNotifications: RecentNotificationEntry[];
   unreadTotal: number;
   pendingApprovalTotal: number;
   autostartActual: boolean;
@@ -116,20 +150,57 @@ export type PendingDesktopAction =
 export interface MailNotificationItem {
   messageId: number;
   threadId: string;
+  copyThreadIds: string[];
+  accountIds: number[];
+  accountName: string | null;
+  accountEmail: string | null;
   from: string;
   subject: string;
   snippet: string;
   category: string | null;
+  priority: string | null;
+  needsReply: boolean;
   risk: 'suspicious' | 'dangerous' | null;
   aiCodes: string[];
 }
 
 export interface PendingDraftItem {
   id: number;
+  accountId: number | null;
+  accountEmail: string | null;
   subject: string;
   toSummary: string;
   source: string;
   note: string | null;
+}
+
+export interface FailedDraftItem {
+  id: number;
+  accountId: number | null;
+  accountEmail: string | null;
+  subject: string;
+  toSummary: string;
+  error: string | null;
+  updatedAt: string | null;
+}
+
+export interface FollowupDueItem {
+  followupId: number;
+  threadId: string;
+  accountIds: number[];
+  accountName: string | null;
+  accountEmail: string | null;
+  subject: string;
+  toSummary: string;
+  dueAt: string | null;
+}
+
+export interface AccountStatusItem {
+  id: number;
+  name: string;
+  email: string;
+  status: string;
+  lastError: string | null;
 }
 
 export interface MailSnapshot {
@@ -138,4 +209,7 @@ export interface MailSnapshot {
   pendingApprovalTotal: number;
   unreadItems: MailNotificationItem[];
   pendingDrafts: PendingDraftItem[];
+  failedDrafts: FailedDraftItem[];
+  dueFollowups: FollowupDueItem[];
+  accountStatuses: AccountStatusItem[];
 }

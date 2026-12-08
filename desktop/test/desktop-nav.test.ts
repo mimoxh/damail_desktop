@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   DESKTOP_ROUTES,
+  getDesktopNotifyNavItem,
   getDesktopSettingsNavGroup,
   resolveDesktopSettingsActionRoute,
 } from '../src/desktop-nav.ts';
@@ -32,8 +33,27 @@ describe('getDesktopSettingsNavGroup', () => {
   });
 });
 
+describe('getDesktopNotifyNavItem', () => {
+  it('returns localized Desktop Notifications item mounted under /notify/desktop', () => {
+    assert.deepEqual(getDesktopNotifyNavItem('zh-CN'), {
+      key: '/notify/desktop',
+      route: '/notify/desktop',
+      icon: 'desktop-notify',
+      label: '本机桌面通知',
+    });
+    assert.deepEqual(getDesktopNotifyNavItem('en-US'), {
+      key: '/notify/desktop',
+      route: '/notify/desktop',
+      icon: 'desktop-notify',
+      label: 'Desktop Notifications',
+    });
+  });
+});
+
 describe('resolveDesktopSettingsActionRoute', () => {
-  it('maps tray and action tabs to exact connection, desktop, or about routes', () => {
+  it('maps tray and action tabs to exact notifications, connection, desktop, or about routes', () => {
+    assert.equal(resolveDesktopSettingsActionRoute('notifications'), DESKTOP_ROUTES.notifications);
+    assert.equal(resolveDesktopSettingsActionRoute('notify'), DESKTOP_ROUTES.notifications);
     assert.equal(resolveDesktopSettingsActionRoute('connection'), DESKTOP_ROUTES.connection);
     assert.equal(resolveDesktopSettingsActionRoute('server'), DESKTOP_ROUTES.connection);
     assert.equal(resolveDesktopSettingsActionRoute('desktop'), DESKTOP_ROUTES.desktop);

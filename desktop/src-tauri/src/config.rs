@@ -58,15 +58,86 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum MailFilterMode {
+    All,
+    ImportantOnly,
+    Off,
+}
+
+impl Default for MailFilterMode {
+    fn default() -> Self {
+        Self::All
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotificationSettingsWire {
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    do_not_disturb: bool,
+    #[serde(default = "default_true")]
+    new_mail: bool,
+    #[serde(default)]
+    mail_filter_mode: Option<MailFilterMode>,
+    #[serde(default = "default_true")]
+    sound_enabled: bool,
+    #[serde(default = "default_true")]
+    taskbar_badge: bool,
+    #[serde(default)]
+    quiet_hours_enabled: bool,
+    #[serde(default = "default_quiet_hours_start")]
+    quiet_hours_start: String,
+    #[serde(default = "default_quiet_hours_end")]
+    quiet_hours_end: String,
+    #[serde(default)]
+    muted_account_ids: Vec<i64>,
+    #[serde(default = "default_true")]
+    pending_approval: bool,
+    #[serde(default = "default_true")]
+    otp_alert: bool,
+    #[serde(default)]
+    auto_copy_otp: bool,
+    #[serde(default = "default_true")]
+    draft_failed: bool,
+    #[serde(default = "default_true")]
+    followup_due: bool,
+    #[serde(default = "default_true")]
+    account_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", from = "NotificationSettingsWire")]
 pub struct NotificationSettings {
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub do_not_disturb: bool,
+    /// Legacy boolean kept in sync with `mail_filter_mode` for backward compatibility.
     #[serde(default = "default_true")]
     pub new_mail: bool,
+    /// New mail filter mode: `all` | `importantOnly` | `off`.
+    #[serde(default)]
+    pub mail_filter_mode: MailFilterMode,
+    /// Play Windows 11 notification sound (`false` => `<audio silent="true"/>`).
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
+    /// Render numeric unread/pending overlay badge on Windows 11 taskbar icon.
+    #[serde(default = "default_true")]
+    pub taskbar_badge: bool,
+    /// Daily quiet hours schedule (`HH:mm` local time).
+    #[serde(default)]
+    pub quiet_hours_enabled: bool,
+    #[serde(default = "default_quiet_hours_start")]
+    pub quiet_hours_start: String,
+    #[serde(default = "default_quiet_hours_end")]
+    pub quiet_hours_end: String,
+    /// Per-account muted IDs (new mail from these accounts will not trigger toast or OTP auto-copy).
+    #[serde(default)]
+    pub muted_account_ids: Vec<i64>,
     #[serde(default = "default_true")]
     pub pending_approval: bool,
     #[serde(default = "default_true")]
@@ -74,6 +145,46 @@ pub struct NotificationSettings {
     /// Optional auto-copy detected OTP verification code to clipboard.
     #[serde(default)]
     pub auto_copy_otp: bool,
+    /// Notify on newly failed outgoing drafts (`status === 'failed'`).
+    #[serde(default = "default_true")]
+    pub draft_failed: bool,
+    /// Notify when a follow-up reminder becomes due (`followUp.status === 'due'`).
+    #[serde(default = "default_true")]
+    pub followup_due: bool,
+    /// Notify when a mailbox account enters error state (`status === 'error'`).
+    #[serde(default = "default_true")]
+    pub account_error: bool,
+}
+
+impl From<NotificationSettingsWire> for NotificationSettings {
+    fn from(w: NotificationSettingsWire) -> Self {
+        let mode = w.mail_filter_mode.unwrap_or(if w.new_mail {
+            MailFilterMode::All
+        } else {
+            MailFilterMode::Off
+        });
+        let mut muted = w.muted_account_ids;
+        muted.sort_unstable();
+        muted.dedup();
+        Self {
+            enabled: w.enabled,
+            do_not_disturb: w.do_not_disturb,
+            new_mail: mode != MailFilterMode::Off,
+            mail_filter_mode: mode,
+            sound_enabled: w.sound_enabled,
+            taskbar_badge: w.taskbar_badge,
+            quiet_hours_enabled: w.quiet_hours_enabled,
+            quiet_hours_start: normalize_hhmm(&w.quiet_hours_start, "23:00"),
+            quiet_hours_end: normalize_hhmm(&w.quiet_hours_end, "08:00"),
+            muted_account_ids: muted,
+            pending_approval: w.pending_approval,
+            otp_alert: w.otp_alert,
+            auto_copy_otp: w.auto_copy_otp,
+            draft_failed: w.draft_failed,
+            followup_due: w.followup_due,
+            account_error: w.account_error,
+        }
+    }
 }
 
 impl Default for NotificationSettings {
@@ -82,11 +193,41 @@ impl Default for NotificationSettings {
             enabled: true,
             do_not_disturb: false,
             new_mail: true,
+            mail_filter_mode: MailFilterMode::All,
+            sound_enabled: true,
+            taskbar_badge: true,
+            quiet_hours_enabled: false,
+            quiet_hours_start: default_quiet_hours_start(),
+            quiet_hours_end: default_quiet_hours_end(),
+            muted_account_ids: Vec::new(),
             pending_approval: true,
             otp_alert: true,
             auto_copy_otp: false,
+            draft_failed: true,
+            followup_due: true,
+            account_error: true,
         }
     }
+}
+
+fn default_quiet_hours_start() -> String {
+    "23:00".to_string()
+}
+
+fn default_quiet_hours_end() -> String {
+    "08:00".to_string()
+}
+
+fn normalize_hhmm(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some((h_str, m_str)) = trimmed.split_once(':') {
+        if let (Ok(h), Ok(m)) = (h_str.parse::<u8>(), m_str.parse::<u8>()) {
+            if h < 24 && m < 60 {
+                return format!("{h:02}:{m:02}");
+            }
+        }
+    }
+    fallback.to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,5 +434,39 @@ mod tests {
         fs::write(&path, "{not valid json").unwrap();
         let loaded = DesktopConfig::load(&path);
         assert_eq!(loaded, DesktopConfig::default());
+    }
+
+    #[test]
+    fn legacy_notification_config_deserializes_with_safe_defaults() {
+        let legacy_json = r#"{
+            "schemaVersion": 1,
+            "mode": "remote",
+            "notifications": {
+                "enabled": true,
+                "doNotDisturb": false,
+                "newMail": false,
+                "pendingApproval": true,
+                "otpAlert": true,
+                "autoCopyOtp": true
+            }
+        }"#;
+        let cfg: DesktopConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(cfg.notifications.mail_filter_mode, MailFilterMode::Off);
+        assert!(!cfg.notifications.new_mail);
+        assert!(cfg.notifications.sound_enabled);
+        assert!(cfg.notifications.taskbar_badge);
+        assert!(!cfg.notifications.quiet_hours_enabled);
+        assert_eq!(cfg.notifications.quiet_hours_start, "23:00");
+        assert_eq!(cfg.notifications.quiet_hours_end, "08:00");
+        assert!(cfg.notifications.muted_account_ids.is_empty());
+        assert!(cfg.notifications.draft_failed);
+        assert!(cfg.notifications.followup_due);
+        assert!(cfg.notifications.account_error);
+        assert!(cfg.notifications.auto_copy_otp);
+
+        let legacy_all = r#"{"notifications": {"newMail": true}}"#;
+        let cfg2: DesktopConfig = serde_json::from_str(legacy_all).unwrap();
+        assert_eq!(cfg2.notifications.mail_filter_mode, MailFilterMode::All);
+        assert!(cfg2.notifications.new_mail);
     }
 }

@@ -732,7 +732,6 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
- "tauri-winrt-notification",
  "tempfile",
  "tokio",
  "url",

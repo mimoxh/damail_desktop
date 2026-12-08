@@ -1,11 +1,21 @@
-import type { MailNotificationItem, MailSnapshot, PendingDraftItem } from './types.ts';
+import type {
+  AccountStatusItem,
+  FailedDraftItem,
+  FollowupDueItem,
+  MailNotificationItem,
+  MailSnapshot,
+  PendingDraftItem,
+} from './types.ts';
 
 /** Real upstream DaMail API response types verified against server/src/ & web/src/api.ts */
 export interface UpstreamAccountSummary {
   id: number;
   name: string;
   email: string;
+  color?: string | null;
   enabled: boolean;
+  status?: 'connecting' | 'syncing' | 'idle' | 'error' | 'disabled' | string;
+  lastError?: string | null;
   inboxUnread: number;
   messageCount: number;
 }
@@ -13,6 +23,22 @@ export interface UpstreamAccountSummary {
 export interface UpstreamStats {
   inboxUnreadTotal?: number;
   unreadTotal?: number;
+  importantUnread?: number;
+  followUpsDue?: number;
+}
+
+export interface UpstreamFollowUpBrief {
+  id: number;
+  status: 'open' | 'due' | 'replied' | 'done' | string;
+  dueAt: string | null;
+}
+
+export interface UpstreamWaitingInfo {
+  messageId: number;
+  to: { name: string | null; address: string | null };
+  sentAt: string;
+  baselineHours: number | null;
+  followUp: UpstreamFollowUpBrief | null;
 }
 
 export interface UpstreamThreadSummary {
@@ -22,6 +48,8 @@ export interface UpstreamThreadSummary {
   snippet: string;
   from: { name: string | null; address: string | null };
   unread: boolean;
+  accountIds?: number[];
+  copyThreadIds?: string[];
   risk?: 'suspicious' | 'dangerous';
   insight: {
     category: string;
@@ -29,14 +57,19 @@ export interface UpstreamThreadSummary {
     needsReply: boolean;
     hasCode: boolean;
   } | null;
+  waiting?: UpstreamWaitingInfo;
 }
 
 export interface UpstreamDraftSummary {
   id: number;
+  accountId?: number;
+  accountEmail?: string;
   subject: string;
   status: string;
   source: string;
   note: string | null;
+  error?: string | null;
+  updatedAt?: string;
   to: Array<{ name?: string; address?: string }>;
   cc?: Array<{ name?: string; address?: string }>;
 }
@@ -98,41 +131,96 @@ export function buildMailSnapshot(input: {
   stats?: UpstreamStats | null;
   unreadThreads: UpstreamThreadSummary[];
   pendingDrafts: UpstreamDraftSummary[];
+  failedDrafts?: UpstreamDraftSummary[];
+  waitingThreads?: UpstreamThreadSummary[];
   aiCodesByMessageId: Map<number, string[]>;
 }): MailSnapshot {
   const unreadTotal = computeTotalUnread(input.accounts, input.stats);
+  const accountById = new Map(input.accounts.map((a) => [a.id, a]));
 
   const unreadItems: MailNotificationItem[] = input.unreadThreads
     .filter((t) => t.unread)
     .slice(0, 20)
     .map((t) => {
       const risk = t.risk ?? null;
+      const accountIds = Array.isArray(t.accountIds) ? t.accountIds : [];
+      const primaryAccount = accountIds.length > 0 ? accountById.get(accountIds[0]) : undefined;
       return {
         messageId: t.latestMessageId,
         threadId: t.threadId,
+        copyThreadIds: Array.isArray(t.copyThreadIds) ? t.copyThreadIds : [],
+        accountIds,
+        accountName: primaryAccount?.name ?? null,
+        accountEmail: primaryAccount?.email ?? null,
         from: (t.from?.name || t.from?.address || '(未知发件人)').trim(),
         subject: t.subject || '(无主题)',
         snippet: t.snippet || '',
         category: t.insight?.category ?? null,
+        priority: t.insight?.priority ?? null,
+        needsReply: Boolean(t.insight?.needsReply),
         risk,
         // Mirror upstream guardInsight: never pass OTP codes for dangerous phishing mail
         aiCodes: risk === 'dangerous' ? [] : (input.aiCodesByMessageId.get(t.latestMessageId) ?? []),
       };
     });
 
+  const formatToSummary = (to?: Array<{ name?: string; address?: string }>) =>
+    (to ?? [])
+      .map((r) => r.name || r.address || '')
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ');
+
   const pendingDrafts: PendingDraftItem[] = input.pendingDrafts
     .filter((d) => d.status === 'pending')
     .map((d) => ({
       id: d.id,
+      accountId: d.accountId ?? null,
+      accountEmail: d.accountEmail ?? (d.accountId ? accountById.get(d.accountId)?.email ?? null : null),
       subject: d.subject || '(无主题)',
-      toSummary: (d.to ?? [])
-        .map((r) => r.name || r.address || '')
-        .filter(Boolean)
-        .slice(0, 3)
-        .join(', '),
+      toSummary: formatToSummary(d.to),
       source: d.source || 'api',
       note: d.note ?? null,
     }));
+
+  const failedDrafts: FailedDraftItem[] = (input.failedDrafts ?? [])
+    .filter((d) => d.status === 'failed')
+    .map((d) => ({
+      id: d.id,
+      accountId: d.accountId ?? null,
+      accountEmail: d.accountEmail ?? (d.accountId ? accountById.get(d.accountId)?.email ?? null : null),
+      subject: d.subject || '(无主题)',
+      toSummary: formatToSummary(d.to),
+      error: d.error ?? null,
+      updatedAt: d.updatedAt ?? null,
+    }));
+
+  const dueFollowups: FollowupDueItem[] = (input.waitingThreads ?? [])
+    .filter((t) => t.waiting?.followUp?.status === 'due')
+    .map((t) => {
+      const fu = t.waiting!.followUp!;
+      const accountIds = Array.isArray(t.accountIds) ? t.accountIds : [];
+      const primaryAccount = accountIds.length > 0 ? accountById.get(accountIds[0]) : undefined;
+      const to = t.waiting?.to;
+      return {
+        followupId: fu.id,
+        threadId: t.threadId,
+        accountIds,
+        accountName: primaryAccount?.name ?? null,
+        accountEmail: primaryAccount?.email ?? null,
+        subject: t.subject || '(无主题)',
+        toSummary: (to?.name || to?.address || '').trim(),
+        dueAt: fu.dueAt ?? null,
+      };
+    });
+
+  const accountStatuses: AccountStatusItem[] = input.accounts.map((a) => ({
+    id: a.id,
+    name: a.name,
+    email: a.email,
+    status: a.status ?? (a.enabled ? 'idle' : 'disabled'),
+    lastError: a.lastError ?? null,
+  }));
 
   return {
     serverKey: input.serverKey,
@@ -140,6 +228,9 @@ export function buildMailSnapshot(input: {
     pendingApprovalTotal: pendingDrafts.length,
     unreadItems,
     pendingDrafts,
+    failedDrafts,
+    dueFollowups,
+    accountStatuses,
   };
 }
 

@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::CapabilityBuilder,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::NewWindowResponse,
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, Url, WebviewUrl,
@@ -41,7 +41,9 @@ use cookie_jar::ProfileCookieStore;
 use gateway::{start_gateway, ActiveUpstream, GatewayState, TauriAssetSource};
 use mailto::{parse_mailto, MailtoPayload};
 use notifications::{
-    MailSnapshot, NotificationKind, NotificationTracker, OutgoingNotification, RecentOtpEntry,
+    build_toast_payload_for_notification, make_test_notification, parse_toast_activation,
+    MailSnapshot, NotificationKind, NotificationTracker, OutgoingNotification,
+    RecentNotificationEntry, RecentOtpEntry, ToastActivation,
 };
 use probe::{probe_damail_server_with_cookie, ServerProbeResult};
 use tray_icon::{build_tray_image, TrayBadgeState};
@@ -87,6 +89,7 @@ struct DesktopStateResponse {
     upstream_repo_url: String,
     shortcut_error: Option<String>,
     recent_codes: Vec<RecentOtpEntry>,
+    recent_notifications: Vec<RecentNotificationEntry>,
     unread_total: u32,
     pending_approval_total: u32,
     autostart_actual: bool,
@@ -136,6 +139,7 @@ struct DesktopSettingsPatch {
 struct TrayHandles {
     status_item: MenuItem<tauri::Wry>,
     approvals_item: MenuItem<tauri::Wry>,
+    dnd_item: CheckMenuItem<tauri::Wry>,
 }
 
 struct AppState {
@@ -456,63 +460,249 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
         .build();
 }
 
-fn send_desktop_notification(app: &AppHandle, notif: &OutgoingNotification) {
+/// Core HTTP client helper for silent background "Mark as Read" from a Win11 Toast button.
+/// Sends `POST /api/v1/threads/batch` with `x-damail: 1` and stored session cookie, then fetches
+/// fresh `GET /api/v1/stats` to retrieve the updated `inboxUnreadTotal`.
+async fn execute_background_mark_read(
+    base_url: &str,
+    cookie_hdr: Option<&str>,
+    thread_ids: &[String],
+) -> Result<(Vec<String>, Option<u32>), String> {
+    if thread_ids.is_empty() {
+        return Ok((Vec::new(), None));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let base = base_url.trim_end_matches('/');
+    let mut req = client
+        .post(format!("{base}/api/v1/threads/batch"))
+        .header("x-damail", "1")
+        .json(&serde_json::json!({
+            "threadIds": thread_ids,
+            "action": "read",
+        }));
+    if let Some(c) = cookie_hdr {
+        req = req.header(reqwest::header::COOKIE, c);
+    }
+
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(String::from))
+        .collect();
+
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let mut stats_req = client
+        .get(format!("{base}/api/v1/stats"))
+        .header("x-damail", "1");
+    if let Some(c) = cookie_hdr {
+        stats_req = stats_req.header(reqwest::header::COOKIE, c);
+    }
+    let mut next_unread = None;
+    if let Ok(stats_resp) = stats_req.send().await {
+        if stats_resp.status().is_success() {
+            if let Ok(json) = stats_resp.json::<serde_json::Value>().await {
+                next_unread = json
+                    .get("inboxUnreadTotal")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.min(u32::MAX as u64) as u32);
+            }
+        }
+    }
+
+    Ok((set_cookies, next_unread))
+}
+
+/// Silently mark threads as read against the active upstream DaMail server using the
+/// stored DPAPI session cookie, then immediately refresh the taskbar/tray badge and notify the SPA.
+/// Never wakes or focuses the main window.
+async fn mark_threads_read_in_background(app: AppHandle, thread_ids: Vec<String>) {
+    if thread_ids.is_empty() {
+        return;
+    }
+    let (base_url, profile_id, cookie_hdr) = {
+        let state = app.state::<AppState>();
+        let Some(upstream) = state.gateway.active_upstream() else {
+            return;
+        };
+        let cookie = state.cookies.cookie_header_for(&upstream.profile_id);
+        (upstream.base_url, upstream.profile_id, cookie)
+    };
+
+    let Ok((set_cookies, next_unread)) =
+        execute_background_mark_read(&base_url, cookie_hdr.as_deref(), &thread_ids).await
+    else {
+        return;
+    };
+
+    if !set_cookies.is_empty() {
+        let state = app.state::<AppState>();
+        let _ = state.cookies.apply_set_cookies(&profile_id, &set_cookies);
+    }
+
+    if let Some(unread) = next_unread {
+        let pending = *app.state::<AppState>().pending_approval_total.lock().unwrap();
+        update_tray_and_badge(&app, unread, pending);
+    }
+
+    let _ = app.emit(
+        "desktop:mail-mutated",
+        serde_json::json!({ "reason": "mark-read", "threadIds": thread_ids }),
+    );
+}
+
+fn handle_toast_activation_event(
+    app: &AppHandle,
+    arg: Option<String>,
+    fallback_kind: &NotificationKind,
+    fallback_thread_id: Option<&str>,
+    fallback_route: Option<&str>,
+) {
+    match parse_toast_activation(arg.as_deref()) {
+        Some(ToastActivation::CopyOtp(code)) => {
+            // Silent background clipboard copy — MUST NOT steal focus!
+            let _ = win::copy_to_clipboard(&code);
+            return;
+        }
+        Some(ToastActivation::MarkRead(thread_ids)) => {
+            // Silent background mark-read — MUST NOT steal focus!
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                mark_threads_read_in_background(handle, thread_ids).await;
+            });
+            return;
+        }
+        Some(ToastActivation::TestMarkRead) => {
+            // Silent background completion for test toast — MUST NOT steal focus!
+            return;
+        }
+        Some(ToastActivation::OpenThread(tid)) => {
+            reveal_main_window(app);
+            dispatch_action(app, PendingDesktopAction::OpenThread { thread_id: tid });
+            return;
+        }
+        Some(ToastActivation::OpenPendingApprovals) => {
+            reveal_main_window(app);
+            dispatch_action(app, PendingDesktopAction::OpenPendingApprovals);
+            return;
+        }
+        Some(ToastActivation::OpenPath(path)) => {
+            reveal_main_window(app);
+            dispatch_action(app, PendingDesktopAction::OpenPath { path });
+            return;
+        }
+        Some(ToastActivation::OpenUnread) => {
+            reveal_main_window(app);
+            dispatch_action(app, PendingDesktopAction::OpenUnread);
+            return;
+        }
+        None => {}
+    }
+
+    // Fallback when toast body clicked without launch args
+    reveal_main_window(app);
+    if let Some(route) = fallback_route {
+        if route.starts_with('/') && !route.starts_with("//") {
+            dispatch_action(
+                app,
+                PendingDesktopAction::OpenPath {
+                    path: route.to_string(),
+                },
+            );
+            return;
+        }
+    }
+    match fallback_kind {
+        NotificationKind::PendingApproval => {
+            dispatch_action(app, PendingDesktopAction::OpenPendingApprovals);
+        }
+        NotificationKind::NewMail | NotificationKind::VerificationCode => {
+            if let Some(tid) = fallback_thread_id {
+                dispatch_action(
+                    app,
+                    PendingDesktopAction::OpenThread {
+                        thread_id: tid.to_string(),
+                    },
+                );
+            } else {
+                dispatch_action(app, PendingDesktopAction::OpenUnread);
+            }
+        }
+        NotificationKind::DraftFailed => {
+            dispatch_action(
+                app,
+                PendingDesktopAction::OpenPath {
+                    path: "/outbox?tab=failed".into(),
+                },
+            );
+        }
+        NotificationKind::FollowupDue => {
+            dispatch_action(
+                app,
+                PendingDesktopAction::OpenPath {
+                    path: "/mail?view=waiting".into(),
+                },
+            );
+        }
+        NotificationKind::AccountError => {
+            dispatch_action(
+                app,
+                PendingDesktopAction::OpenPath {
+                    path: "/settings/accounts".into(),
+                },
+            );
+        }
+        NotificationKind::Summary => {
+            dispatch_action(app, PendingDesktopAction::OpenUnread);
+        }
+    }
+}
+
+fn send_desktop_notification(
+    app: &AppHandle,
+    notif: &OutgoingNotification,
+    sound_enabled: bool,
+) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let app_handle = app.clone();
         let kind = notif.kind.clone();
         let thread_id = notif.thread_id.clone();
-        let otp_code = notif.otp_code.clone();
-        let action_btn = if kind == NotificationKind::VerificationCode && otp_code.is_some() {
-            Some(("复制验证码", "copy-otp"))
-        } else {
-            None
-        };
+        let route = notif.route.clone();
+        let payload = build_toast_payload_for_notification(notif, sound_enabled);
 
-        let _ = win::show_interactive_toast(
+        win::show_interactive_toast(
             &app.config().identifier,
-            &notif.title,
-            &notif.body,
-            action_btn,
+            &payload,
             move |action| {
-                if action.as_deref() == Some("copy-otp") {
-                    if let Some(code) = &otp_code {
-                        let _ = win::copy_to_clipboard(code);
-                    }
-                    return;
-                }
-                reveal_main_window(&app_handle);
-                match kind {
-                    NotificationKind::PendingApproval => {
-                        dispatch_action(&app_handle, PendingDesktopAction::OpenPendingApprovals);
-                    }
-                    NotificationKind::NewMail | NotificationKind::VerificationCode => {
-                        if let Some(tid) = &thread_id {
-                            dispatch_action(
-                                &app_handle,
-                                PendingDesktopAction::OpenThread {
-                                    thread_id: tid.clone(),
-                                },
-                            );
-                        } else {
-                            dispatch_action(&app_handle, PendingDesktopAction::OpenUnread);
-                        }
-                    }
-                    NotificationKind::Summary => {
-                        dispatch_action(&app_handle, PendingDesktopAction::OpenUnread);
-                    }
-                }
+                handle_toast_activation_event(
+                    &app_handle,
+                    action,
+                    &kind,
+                    thread_id.as_deref(),
+                    route.as_deref(),
+                );
             },
-        );
+        )
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = app
-            .notification()
+        let _ = sound_enabled;
+        app.notification()
             .builder()
             .title(&notif.title)
             .body(&notif.body)
-            .show();
+            .show()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -521,20 +711,25 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
     *state.unread_total.lock().unwrap() = unread;
     *state.pending_approval_total.lock().unwrap() = pending;
 
-    let profile_name = state
-        .config()
+    let cfg = state.config();
+    let profile_name = cfg
         .active_profile()
         .map(|p| p.name.clone())
         .unwrap_or_else(|| "未连接".into());
-
-    let tooltip = match (unread, pending) {
-        (0, 0) => format!("{APP_TITLE} · {profile_name}"),
-        (u, 0) => format!("{APP_TITLE} · {u} 封未读"),
-        (0, p) => format!("{APP_TITLE} · {p} 封待审批发信"),
-        (u, p) => format!("{APP_TITLE} · {u} 封未读 / {p} 封待审批"),
+    let dnd_suffix = if cfg.notifications.do_not_disturb {
+        "（免打扰）"
+    } else {
+        ""
     };
 
-    let status_label = format!("状态：未读 {unread} · 待审批 {pending}");
+    let tooltip = match (unread, pending) {
+        (0, 0) => format!("{APP_TITLE} · {profile_name}{dnd_suffix}"),
+        (u, 0) => format!("{APP_TITLE} · {u} 封未读{dnd_suffix}"),
+        (0, p) => format!("{APP_TITLE} · {p} 封待审批发信{dnd_suffix}"),
+        (u, p) => format!("{APP_TITLE} · {u} 封未读 / {p} 封待审批{dnd_suffix}"),
+    };
+
+    let status_label = format!("状态：未读 {unread} · 待审批 {pending}{dnd_suffix}");
     let approvals_label = if pending > 0 {
         format!("待审批发信 ({pending})")
     } else {
@@ -556,6 +751,7 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
     if let Some(handles) = state.tray_handles.lock().unwrap().as_ref() {
         let _ = handles.status_item.set_text(status_label);
         let _ = handles.approvals_item.set_text(approvals_label);
+        let _ = handles.dnd_item.set_checked(cfg.notifications.do_not_disturb);
     }
 
     if let Some(window) = app.get_webview_window("main") {
@@ -567,9 +763,11 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
         };
         let _ = window.set_title(&title);
 
+        let badge_enabled =
+            cfg.notifications.taskbar_badge && state.active_server_url().is_some();
         #[cfg(target_os = "windows")]
         if let Ok(hwnd) = window.hwnd() {
-            win::set_taskbar_overlay_badge(hwnd.0 as isize, unread, pending);
+            win::set_taskbar_overlay_badge(hwnd.0 as isize, badge_enabled, unread, pending);
         }
     }
 }
@@ -646,7 +844,10 @@ fn get_desktop_state(
     let active_server_url = state.active_server_url();
     let active_profile_name = cfg.active_profile().map(|p| p.name.clone());
     let shortcut_error = state.shortcut_error.lock().unwrap().clone();
-    let recent_codes = state.tracker.lock().unwrap().recent_codes();
+    let (recent_codes, recent_notifications) = {
+        let tracker = state.tracker.lock().unwrap();
+        (tracker.recent_codes(), tracker.recent_notifications())
+    };
     let unread_total = *state.unread_total.lock().unwrap();
     let pending_approval_total = *state.pending_approval_total.lock().unwrap();
     let autostart_actual = app.autolaunch().is_enabled().unwrap_or(cfg.autostart);
@@ -660,6 +861,7 @@ fn get_desktop_state(
         upstream_repo_url: UPSTREAM_REPO_URL.to_string(),
         shortcut_error,
         recent_codes,
+        recent_notifications,
         unread_total,
         pending_approval_total,
         autostart_actual,
@@ -801,7 +1003,7 @@ async fn activate_server(
 
     *state.runtime_server_override.lock().unwrap() = None;
     let switched = state.config().active_profile_id.as_deref() != Some(target_id.as_str());
-    if switched {
+    if switched || input.clear_session {
         state.tracker.lock().unwrap().reset();
     }
 
@@ -829,6 +1031,7 @@ async fn activate_server(
 
     state.sync_gateway_upstream();
     update_tray_and_badge(&app, 0, 0);
+    let _ = app.emit("desktop:state-changed", ());
     Ok(probe)
 }
 
@@ -852,6 +1055,7 @@ fn disconnect_server(
     })?;
     state.sync_gateway_upstream();
     update_tray_and_badge(&app, 0, 0);
+    let _ = app.emit("desktop:state-changed", ());
     Ok(cfg)
 }
 
@@ -872,6 +1076,7 @@ fn clear_active_session(
     state.gateway.bump_upstream_generation();
     state.tracker.lock().unwrap().reset();
     update_tray_and_badge(&app, 0, 0);
+    let _ = app.emit("desktop:state-changed", ());
     Ok(())
 }
 
@@ -889,7 +1094,7 @@ fn update_desktop_settings(
         apply_global_shortcut_with_rollback(&app, next_shortcuts, Some(&prev_shortcuts))?;
     }
 
-    state.update_config(|cfg| {
+    let next_cfg = state.update_config(|cfg| {
         if let Some(cb) = patch.close_behavior {
             cfg.close_behavior = cb;
         }
@@ -902,7 +1107,13 @@ fn update_desktop_settings(
         if let Some(sc) = patch.shortcuts {
             cfg.shortcuts = sc;
         }
-    })
+    })?;
+
+    // Sync tray DND checkmark, tooltip, and Windows 11 taskbar badge immediately
+    let unread = *state.unread_total.lock().unwrap();
+    let pending = *state.pending_approval_total.lock().unwrap();
+    update_tray_and_badge(&app, unread, pending);
+    Ok(next_cfg)
 }
 
 #[tauri::command]
@@ -992,9 +1203,12 @@ fn sync_mail_snapshot(
     update_tray_and_badge(&app, snapshot.unread_total, snapshot.pending_approval_total);
 
     let prefs = state.config().notifications;
+    let local_min = win::local_minute_of_day();
+    let prev_history_len = state.tracker.lock().unwrap().recent_notifications().len();
+    let prev_codes_len = state.tracker.lock().unwrap().recent_codes().len();
     let outcome = {
         let mut tracker = state.tracker.lock().unwrap();
-        tracker.process_snapshot(&snapshot, &prefs, now_ms())
+        tracker.process_snapshot(&snapshot, &prefs, now_ms(), local_min)
     };
 
     if let Some(code) = outcome.auto_copy_code {
@@ -1002,10 +1216,60 @@ fn sync_mail_snapshot(
     }
 
     for notif in &outcome.notifications {
-        send_desktop_notification(&app, notif);
+        let _ = send_desktop_notification(&app, notif, prefs.sound_enabled);
     }
 
-    Ok(state.tracker.lock().unwrap().recent_codes())
+    let (codes, next_history_len) = {
+        let tracker = state.tracker.lock().unwrap();
+        (tracker.recent_codes(), tracker.recent_notifications().len())
+    };
+    if !outcome.notifications.is_empty()
+        || outcome.baseline_seeded
+        || next_history_len != prev_history_len
+        || codes.len() != prev_codes_len
+    {
+        let _ = app.emit("desktop:state-changed", ());
+    }
+
+    Ok(codes)
+}
+
+#[tauri::command]
+fn send_test_notification(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    kind: String,
+) -> Result<RecentNotificationEntry, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let prefs = state.config().notifications;
+    let notif = make_test_notification(&kind);
+    let ts = now_ms();
+    // Always bypass DND/quiet hours so user can immediately verify Toast, sound, copy & mark-read
+    send_desktop_notification(&app, &notif, prefs.sound_enabled)?;
+    let recorded = {
+        let mut tracker = state.tracker.lock().unwrap();
+        tracker.record_notification(&notif, ts, false);
+        tracker
+            .recent_notifications()
+            .into_iter()
+            .next()
+            .expect("just recorded test notification")
+    };
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(recorded)
+}
+
+#[tauri::command]
+fn clear_recent_notifications(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    state.tracker.lock().unwrap().clear_recent_notifications();
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -1085,13 +1349,16 @@ fn window_state(
 // ───────────────────────── Tray & Window Bounds Debounce ─────────────────────────
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let initial_dnd = app.state::<AppState>().config().notifications.do_not_disturb;
     let status_item = MenuItem::with_id(app, "status", "状态：准备就绪", false, None::<&str>)?;
     let sep0 = PredefinedMenuItem::separator(app)?;
     let show_item = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
     let compose_item = MenuItem::with_id(app, "compose", "写新邮件", true, None::<&str>)?;
     let check_item = MenuItem::with_id(app, "check_now", "立即检查动态", true, None::<&str>)?;
     let approvals_item = MenuItem::with_id(app, "approvals", "待审批发信", true, None::<&str>)?;
+    let dnd_item = CheckMenuItem::with_id(app, "toggle_dnd", "免打扰模式", true, initial_dnd, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
+    let notifications_item = MenuItem::with_id(app, "notifications", "桌面通知...", true, None::<&str>)?;
     let connection_item = MenuItem::with_id(app, "connection", "服务连接...", true, None::<&str>)?;
     let settings_item = MenuItem::with_id(app, "settings", "桌面设置...", true, None::<&str>)?;
     let about_item = MenuItem::with_id(app, "about", "关于 DaMail Desktop", true, None::<&str>)?;
@@ -1107,7 +1374,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             &compose_item,
             &check_item,
             &approvals_item,
+            &dnd_item,
             &sep1,
+            &notifications_item,
             &connection_item,
             &settings_item,
             &about_item,
@@ -1119,6 +1388,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     *app.state::<AppState>().tray_handles.lock().unwrap() = Some(TrayHandles {
         status_item,
         approvals_item,
+        dnd_item,
     });
 
     TrayIconBuilder::with_id("main-tray")
@@ -1138,6 +1408,25 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "approvals" => {
                 reveal_main_window(app);
                 dispatch_action(app, PendingDesktopAction::OpenPendingApprovals);
+            }
+            "toggle_dnd" => {
+                let state = app.state::<AppState>();
+                let _ = state.update_config(|cfg| {
+                    cfg.notifications.do_not_disturb = !cfg.notifications.do_not_disturb;
+                });
+                let unread = *state.unread_total.lock().unwrap();
+                let pending = *state.pending_approval_total.lock().unwrap();
+                update_tray_and_badge(app, unread, pending);
+                let _ = app.emit("desktop:state-changed", ());
+            }
+            "notifications" => {
+                reveal_main_window(app);
+                dispatch_action(
+                    app,
+                    PendingDesktopAction::OpenDesktopSettings {
+                        tab: Some("notifications".into()),
+                    },
+                );
             }
             "connection" => {
                 reveal_main_window(app);
@@ -1302,6 +1591,8 @@ pub fn run() {
             open_external_url,
             copy_text,
             sync_mail_snapshot,
+            send_test_notification,
+            clear_recent_notifications,
             consume_pending_action,
             window_minimize,
             window_toggle_maximize,
@@ -1390,6 +1681,8 @@ pub fn run() {
                     .permission("allow-open-external-url")
                     .permission("allow-copy-text")
                     .permission("allow-sync-mail-snapshot")
+                    .permission("allow-send-test-notification")
+                    .permission("allow-clear-recent-notifications")
                     .permission("allow-consume-pending-action")
                     .permission("allow-window-minimize")
                     .permission("allow-window-toggle-maximize")
@@ -1584,4 +1877,67 @@ pub fn run() {
             flush_window_bounds_now(app_handle);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn background_mark_read_posts_real_upstream_contract_and_refreshes_stats() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let mut seen_batch = false;
+            let mut seen_stats = false;
+            for _ in 0..2 {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap();
+                let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                let lower = req_str.to_ascii_lowercase();
+                assert!(lower.contains("x-damail: 1"), "missing x-damail header");
+                assert!(
+                    lower.contains("cookie: dm_session=test-cookie"),
+                    "missing session cookie"
+                );
+                if req_str.starts_with("POST /api/v1/threads/batch ") {
+                    assert!(req_str.contains("\"action\":\"read\""));
+                    assert!(req_str.contains("\"th-42\""));
+                    seen_batch = true;
+                    let body = r#"{"updated":1}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                } else if req_str.starts_with("GET /api/v1/stats ") {
+                    seen_stats = true;
+                    let body = r#"{"inboxUnreadTotal":3}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    sock.write_all(resp.as_bytes()).await.unwrap();
+                }
+            }
+            assert!(seen_batch && seen_stats);
+        });
+
+        let base = format!("http://{addr}");
+        let (_cookies, unread) = execute_background_mark_read(
+            &base,
+            Some("dm_session=test-cookie"),
+            &["th-42".to_string()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(unread, Some(3));
+        server.await.unwrap();
+    }
 }

@@ -14,6 +14,8 @@ fn main() {
         "open_external_url",
         "copy_text",
         "sync_mail_snapshot",
+        "send_test_notification",
+        "clear_recent_notifications",
         "consume_pending_action",
         "window_minimize",
         "window_toggle_maximize",

@@ -2,6 +2,7 @@ export const DESKTOP_ROUTES = {
   connection: '/settings/connection',
   desktop: '/settings/desktop',
   desktopAbout: '/settings/desktop?section=about',
+  notifications: '/notify/desktop',
 } as const;
 
 export type DesktopSettingsRoute =
@@ -18,6 +19,13 @@ export interface DesktopSettingsNavItem {
 export interface DesktopSettingsNavGroup {
   groupTitle: string;
   items: DesktopSettingsNavItem[];
+}
+
+export interface DesktopNotifyNavItem {
+  key: typeof DESKTOP_ROUTES.notifications;
+  route: typeof DESKTOP_ROUTES.notifications;
+  icon: 'desktop-notify';
+  label: string;
 }
 
 /**
@@ -46,9 +54,26 @@ export function getDesktopSettingsNavGroup(locale: string): DesktopSettingsNavGr
 }
 
 /**
+ * Single source of truth for the native `#app-nav` item injected at the top of the
+ * left-sidebar Bell ("通知" / "Notifications") section.
+ */
+export function getDesktopNotifyNavItem(locale: string): DesktopNotifyNavItem {
+  const zh = locale === 'zh-CN';
+  return {
+    key: DESKTOP_ROUTES.notifications,
+    route: DESKTOP_ROUTES.notifications,
+    icon: 'desktop-notify',
+    label: zh ? '本机桌面通知' : 'Desktop Notifications',
+  };
+}
+
+/**
  * Map Rust tray / notification `OpenDesktopSettings` tab identifiers to exact SPA routes.
  */
 export function resolveDesktopSettingsActionRoute(tab?: string | null): string {
+  if (tab === 'notifications' || tab === 'notify') {
+    return DESKTOP_ROUTES.notifications;
+  }
   if (tab === 'connection' || tab === 'server') {
     return DESKTOP_ROUTES.connection;
   }

@@ -234,52 +234,372 @@ pub fn clear_webview_cookies_for_domain(
 ) {
 }
 
-/// Show a Windows WinRT Toast notification with an interactive activation callback.
+/// Current local time as minutes since midnight (`0..1440`) for quiet hours evaluation.
+pub fn local_minute_of_day() -> u16 {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let st = unsafe { GetLocalTime() };
+        (st.wHour as u16) * 60 + (st.wMinute as u16)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        ((secs / 60) % 1440) as u16
+    }
+}
+
+/// Strip XML 1.0 illegal control characters (`\x00-\x08`, `\x0B`, `\x0C`, `\x0E-\x1F`,
+/// `\u{FFFE}`, `\u{FFFF}`) and strictly escape `& < > " '`.
+pub fn sanitize_and_escape_xml(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let code = ch as u32;
+        let valid = matches!(
+            code,
+            0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+        );
+        if !valid {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Sanitize and XML-escape a single-line attribute value (collapses CR/LF/TAB to spaces).
+pub fn sanitize_xml_attr(input: &str) -> String {
+    let collapsed: String = input
+        .chars()
+        .map(|ch| match ch {
+            '\r' | '\n' | '\t' => ' ',
+            other => other,
+        })
+        .collect();
+    sanitize_and_escape_xml(collapsed.trim())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToastActionButton {
+    pub label: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToastPayload {
+    pub title: String,
+    pub body_lines: Vec<String>,
+    pub attribution: Option<String>,
+    pub sound_enabled: bool,
+    pub launch_args: String,
+    pub buttons: Vec<ToastActionButton>,
+}
+
+fn truncate_single_line(raw: &str, max_chars: usize) -> String {
+    let collapsed: String = raw
+        .chars()
+        .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
+        .collect();
+    let trimmed = collapsed.trim();
+    let mut out = String::new();
+    for (i, ch) in trimmed.chars().enumerate() {
+        if i >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Build a Windows 11 Adaptive `ToastGeneric` XML document with strict XML escaping,
+/// attribution line, interactive action buttons, and `sound_enabled` audio control.
+pub fn build_toast_xml(payload: &ToastPayload) -> String {
+    let launch_attr = sanitize_xml_attr(&payload.launch_args);
+    let title = sanitize_and_escape_xml(&truncate_single_line(&payload.title, 120));
+
+    let mut xml = String::with_capacity(512);
+    if launch_attr.is_empty() {
+        xml.push_str("<toast duration=\"short\">");
+    } else {
+        xml.push_str(&format!(
+            "<toast duration=\"short\" launch=\"{launch_attr}\">"
+        ));
+    }
+
+    xml.push_str("<visual><binding template=\"ToastGeneric\">");
+    xml.push_str(&format!("<text>{title}</text>"));
+
+    for line in payload
+        .body_lines
+        .iter()
+        .map(|l| truncate_single_line(l, 140))
+        .filter(|l| !l.is_empty())
+        .take(2)
+    {
+        let escaped = sanitize_and_escape_xml(&line);
+        xml.push_str(&format!("<text>{escaped}</text>"));
+    }
+
+    if let Some(attr) = payload.attribution.as_deref() {
+        let cleaned = truncate_single_line(attr, 80);
+        if !cleaned.is_empty() {
+            let escaped = sanitize_and_escape_xml(&cleaned);
+            xml.push_str(&format!("<text placement=\"attribution\">{escaped}</text>"));
+        }
+    }
+
+    xml.push_str("</binding></visual>");
+
+    if !payload.buttons.is_empty() {
+        xml.push_str("<actions>");
+        for btn in payload.buttons.iter().take(5) {
+            let label = sanitize_xml_attr(&btn.label);
+            let args = sanitize_xml_attr(&btn.arguments);
+            if !label.is_empty() && !args.is_empty() {
+                xml.push_str(&format!(
+                    "<action content=\"{label}\" arguments=\"{args}\" activationType=\"foreground\"/>"
+                ));
+            }
+        }
+        xml.push_str("</actions>");
+    }
+
+    if !payload.sound_enabled {
+        xml.push_str("<audio silent=\"true\"/>");
+    }
+
+    xml.push_str("</toast>");
+    xml
+}
+
+/// Show a Windows 11 native WinRT Adaptive Toast notification with interactive activation callback.
 #[cfg(target_os = "windows")]
 pub fn show_interactive_toast<F>(
     app_id: &str,
-    title: &str,
-    body: &str,
-    action_button: Option<(&str, &str)>,
+    payload: &ToastPayload,
     on_activate: F,
 ) -> Result<(), String>
 where
     F: Fn(Option<String>) + Send + Sync + 'static,
 {
     use std::sync::Arc;
-    use tauri_winrt_notification::{Duration, Toast};
+    use windows::{
+        core::{IInspectable, Interface, HSTRING},
+        Data::Xml::Dom::XmlDocument,
+        Foundation::TypedEventHandler,
+        UI::Notifications::{
+            ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
+        },
+    };
 
+    const POWERSHELL_AUMID: &str =
+        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+    let xml = build_toast_xml(payload);
     let handler = Arc::new(on_activate);
-    let try_show = |aumid: &str| {
+
+    let try_show = |aumid: &str| -> windows::core::Result<()> {
+        let xml_doc = XmlDocument::new()?;
+        xml_doc.LoadXml(&HSTRING::from(&xml))?;
+        let toast = ToastNotification::CreateToastNotification(&xml_doc)?;
         let cb = Arc::clone(&handler);
-        let mut toast = Toast::new(aumid)
-            .title(title)
-            .text1(body)
-            .duration(Duration::Short)
-            .on_activated(move |arg| {
-                cb(arg);
-                Ok(())
-            });
-        if let Some((label, action_id)) = action_button {
-            toast = toast.add_button(label, action_id);
-        }
-        toast.show()
+        let activated = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, insp| {
+            let arg = insp
+                .as_ref()
+                .and_then(|i| i.cast::<ToastActivatedEventArgs>().ok())
+                .and_then(|a| a.Arguments().ok())
+                .map(|s| s.to_string())
+                .filter(|s| !s.is_empty());
+            cb(arg);
+            Ok(())
+        });
+        toast.Activated(&activated)?;
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid))?;
+        notifier.Show(&toast)?;
+        Ok(())
     };
 
     if try_show(app_id).is_ok() {
         return Ok(());
     }
-    try_show(Toast::POWERSHELL_APP_ID).map_err(|e| format!("发送 Windows 通知失败: {e}"))
+    try_show(POWERSHELL_AUMID).map_err(|e| format!("发送 Windows 通知失败: {e}"))
 }
 
-/// Update the Windows taskbar overlay icon for unread / pending count.
+#[cfg(not(target_os = "windows"))]
+pub fn show_interactive_toast<F>(
+    _app_id: &str,
+    _payload: &ToastPayload,
+    _on_activate: F,
+) -> Result<(), String>
+where
+    F: Fn(Option<String>) + Send + Sync + 'static,
+{
+    Err("当前平台不支持 WinRT Toast".into())
+}
+
+/// Crisp 5x7 pixel font bitmaps for digits `'0'`..`'9'` and `'+'` (MSB = leftmost column of 5).
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch {
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        _ => [0; 7],
+    }
+}
+
+/// Format count label for the taskbar overlay badge (`1`..`99`, `99+`).
+pub fn format_badge_label(count: u32) -> String {
+    if count > 99 {
+        "99+".to_string()
+    } else {
+        count.to_string()
+    }
+}
+
+/// Render a high-DPI 32×32 BGRA anti-aliased rounded taskbar badge with crisp white numerals.
+pub fn render_taskbar_badge_bgra(count: u32, pending_highlight: bool) -> Vec<u8> {
+    const SIZE: usize = 32;
+    let mut pixels = vec![0u8; SIZE * SIZE * 4];
+    if count == 0 {
+        return pixels;
+    }
+
+    let label = format_badge_label(count);
+    let is_pill = label.len() >= 3;
+
+    // Vibrant Win11-friendly crimson for unread or warm amber when pending approval exists
+    let (fill_r, fill_g, fill_b): (f32, f32, f32) = if pending_highlight {
+        (217.0, 119.0, 6.0) // #D97706
+    } else {
+        (225.0, 29.0, 72.0) // #E11D48
+    };
+
+    // Signed distance to badge shape (rounded circle for 1-2 chars, horizontal pill for "99+")
+    let sdf = |px: f32, py: f32| -> f32 {
+        let cx = px - 16.0;
+        let cy = py - 16.0;
+        if is_pill {
+            // Pill half-width 15.0, half-height 12.5, corner radius 12.5 -> segment half-length 2.5
+            let qx = (cx.abs() - 2.5).max(0.0);
+            (qx * qx + cy * cy).sqrt() - 12.5
+        } else {
+            (cx * cx + cy * cy).sqrt() - 14.5
+        }
+    };
+
+    // 2x2 supersampled background + crisp white halo border for light/dark taskbar contrast
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let mut acc_r = 0.0f32;
+            let mut acc_g = 0.0f32;
+            let mut acc_b = 0.0f32;
+            let mut acc_a = 0.0f32;
+
+            for sy in 0..2 {
+                for sx in 0..2 {
+                    let px = x as f32 + (sx as f32 + 0.5) * 0.5;
+                    let py = y as f32 + (sy as f32 + 0.5) * 0.5;
+                    let d = sdf(px, py);
+                    if d <= -1.4 {
+                        acc_r += fill_r;
+                        acc_g += fill_g;
+                        acc_b += fill_b;
+                        acc_a += 1.0;
+                    } else if d <= 0.0 {
+                        acc_r += 255.0;
+                        acc_g += 255.0;
+                        acc_b += 255.0;
+                        acc_a += 1.0;
+                    }
+                }
+            }
+
+            if acc_a > 0.0 {
+                let idx = (y * SIZE + x) * 4;
+                let alpha = (acc_a * 0.25).clamp(0.0, 1.0);
+                pixels[idx] = (acc_b / acc_a).round().clamp(0.0, 255.0) as u8;
+                pixels[idx + 1] = (acc_g / acc_a).round().clamp(0.0, 255.0) as u8;
+                pixels[idx + 2] = (acc_r / acc_a).round().clamp(0.0, 255.0) as u8;
+                pixels[idx + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    // Draw crisp white numerals centered on the badge
+    let chars: Vec<char> = label.chars().collect();
+    let (scale_x, scale_y, gap, bold_x): (usize, usize, usize, bool) = match chars.len() {
+        1 => (2, 2, 0, true),   // 10x14 (with bold 11x14)
+        2 => (2, 2, 1, false),  // 10 + 1 + 10 = 21x14
+        _ => (1, 2, 2, true),   // 6 + 2 + 6 + 2 + 6 = 22x14 (5px widened by 1px bold)
+    };
+    let glyph_w = 5 * scale_x + usize::from(bold_x);
+    let glyph_h = 7 * scale_y;
+    let total_w = chars.len() * glyph_w + chars.len().saturating_sub(1) * gap;
+    let start_x = (SIZE.saturating_sub(total_w)) / 2;
+    let start_y = (SIZE.saturating_sub(glyph_h)) / 2;
+
+    for (ci, ch) in chars.iter().enumerate() {
+        let rows = glyph_5x7(*ch);
+        let ox = start_x + ci * (glyph_w + gap);
+        for (ry, row_bits) in rows.iter().enumerate() {
+            for rx in 0..5usize {
+                if (row_bits >> (4 - rx)) & 1 == 0 {
+                    continue;
+                }
+                let x_span = scale_x + usize::from(bold_x);
+                for dy in 0..scale_y {
+                    for dx in 0..x_span {
+                        let px = ox + rx * scale_x + dx;
+                        let py = start_y + ry * scale_y + dy;
+                        if px < SIZE && py < SIZE {
+                            let idx = (py * SIZE + px) * 4;
+                            pixels[idx] = 255;
+                            pixels[idx + 1] = 255;
+                            pixels[idx + 2] = 255;
+                            pixels[idx + 3] = 255;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pixels
+}
+
+/// Update or clear the Windows 11 taskbar numeric overlay icon (`1`–`99` / `99+`).
+/// Strictly releases every Win32 `HBITMAP` and `HICON` after `SetOverlayIcon` to prevent GDI handle leaks.
 #[cfg(target_os = "windows")]
-pub fn set_taskbar_overlay_badge(hwnd_raw: isize, unread_count: u32, pending_count: u32) {
+pub fn set_taskbar_overlay_badge(
+    hwnd_raw: isize,
+    enabled: bool,
+    unread_count: u32,
+    pending_count: u32,
+) {
+    use std::sync::{Mutex, OnceLock};
     use windows::core::HSTRING;
     use windows::Win32::Foundation::HWND;
-    use windows::Win32::Graphics::Gdi::{
-        CreateBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, SelectObject,
-    };
+    use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
@@ -288,6 +608,23 @@ pub fn set_taskbar_overlay_badge(hwnd_raw: isize, unread_count: u32, pending_cou
 
     if hwnd_raw == 0 {
         return;
+    }
+
+    let total = if enabled {
+        unread_count.saturating_add(pending_count)
+    } else {
+        0
+    };
+    let pending_highlight = enabled && pending_count > 0;
+    let key = (hwnd_raw, total, pending_highlight);
+
+    static LAST_BADGE: OnceLock<Mutex<Option<(isize, u32, bool)>>> = OnceLock::new();
+    let cache = LAST_BADGE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap();
+        if *guard == Some(key) {
+            return;
+        }
     }
 
     unsafe {
@@ -302,42 +639,29 @@ pub fn set_taskbar_overlay_badge(hwnd_raw: isize, unread_count: u32, pending_cou
         }
         let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
 
-        if unread_count == 0 && pending_count == 0 {
-            let _ = taskbar.SetOverlayIcon(hwnd, HICON::default(), &HSTRING::from(""));
+        if total == 0 {
+            if taskbar
+                .SetOverlayIcon(hwnd, HICON::default(), &HSTRING::from(""))
+                .is_ok()
+            {
+                *cache.lock().unwrap() = Some(key);
+            }
             return;
         }
 
-        let (r, g, b): (u8, u8, u8) = if pending_count > 0 {
-            (245, 158, 11)
-        } else {
-            (239, 68, 68)
-        };
-        let mut pixels = vec![0u8; 16 * 16 * 4];
-        for y in 0..16i32 {
-            for x in 0..16i32 {
-                let dx = (x as f32 + 0.5) - 8.0;
-                let dy = (y as f32 + 0.5) - 8.0;
-                let dist = (dx * dx + dy * dy).sqrt();
-                let idx = ((y * 16 + x) * 4) as usize;
-                if dist <= 6.2 {
-                    pixels[idx] = b;
-                    pixels[idx + 1] = g;
-                    pixels[idx + 2] = r;
-                    pixels[idx + 3] = 255;
-                } else if dist <= 7.6 {
-                    pixels[idx] = 255;
-                    pixels[idx + 1] = 255;
-                    pixels[idx + 2] = 255;
-                    pixels[idx + 3] = 255;
-                }
-            }
+        let pixels = render_taskbar_badge_bgra(total, pending_highlight);
+        let color_bmp = CreateBitmap(32, 32, 1, 32, Some(pixels.as_ptr() as *const _));
+        if color_bmp.is_invalid() {
+            return;
         }
 
-        let color_bmp = CreateBitmap(16, 16, 1, 32, Some(pixels.as_ptr() as *const _));
-        let mask_bytes = vec![0u8; 16 * 2];
-        let mask_bmp = CreateBitmap(16, 16, 1, 1, Some(mask_bytes.as_ptr() as *const _));
-        let dc = CreateCompatibleDC(None);
-        let _ = SelectObject(dc, color_bmp.into());
+        // 1-bpp all-zero mask (32px wide => 4 bytes per row => 128 bytes total)
+        let mask_bytes = [0u8; 32 * 4];
+        let mask_bmp = CreateBitmap(32, 32, 1, 1, Some(mask_bytes.as_ptr() as *const _));
+        if mask_bmp.is_invalid() {
+            let _ = DeleteObject(color_bmp.into());
+            return;
+        }
 
         let info = ICONINFO {
             fIcon: true.into(),
@@ -352,14 +676,106 @@ pub fn set_taskbar_overlay_badge(hwnd_raw: isize, unread_count: u32, pending_cou
             } else {
                 format!("{unread_count} 封未读邮件")
             };
-            let _ = taskbar.SetOverlayIcon(hwnd, hicon, &HSTRING::from(desc));
+            if taskbar
+                .SetOverlayIcon(hwnd, hicon, &HSTRING::from(desc))
+                .is_ok()
+            {
+                *cache.lock().unwrap() = Some(key);
+            }
             let _ = DestroyIcon(hicon);
         }
-        let _ = DeleteDC(dc);
         let _ = DeleteObject(color_bmp.into());
         let _ = DeleteObject(mask_bmp.into());
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn set_taskbar_overlay_badge(_hwnd_raw: isize, _unread_count: u32, _pending_count: u32) {}
+pub fn set_taskbar_overlay_badge(
+    _hwnd_raw: isize,
+    _enabled: bool,
+    _unread_count: u32,
+    _pending_count: u32,
+) {
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_sanitization_escapes_specials_and_strips_illegal_control_chars() {
+        let dirty = "Hello & <World> \"quoted\" 'apos'\x00\x07\x08\x0B\x0C\x1F\nLine2";
+        let escaped = sanitize_and_escape_xml(dirty);
+        assert_eq!(
+            escaped,
+            "Hello &amp; &lt;World&gt; &quot;quoted&quot; &apos;apos&apos;\nLine2"
+        );
+        assert!(!escaped.chars().any(|c| {
+            let n = c as u32;
+            n < 0x20 && n != 0x09 && n != 0x0A && n != 0x0D
+        }));
+    }
+
+    #[test]
+    fn build_toast_xml_renders_attribution_buttons_and_audio_toggle() {
+        let payload = ToastPayload {
+            title: "验证码：849201 · GitHub <noreply@github.com>\x00".into(),
+            body_lines: vec![
+                "Sign in & verify \"account\" 'now'".into(),
+                "Second line summary".into(),
+                "Third line should be dropped".into(),
+            ],
+            attribution: Some("腾讯企业邮 · work@example.com".into()),
+            sound_enabled: false,
+            launch_args: "open-thread:th-1&x=2".into(),
+            buttons: vec![
+                ToastActionButton {
+                    label: "复制验证码".into(),
+                    arguments: "copy-otp:849201".into(),
+                },
+                ToastActionButton {
+                    label: "标为已读".into(),
+                    arguments: "mark-read:th-1".into(),
+                },
+            ],
+        };
+
+        let xml = build_toast_xml(&payload);
+        assert!(xml.contains("template=\"ToastGeneric\""));
+        assert!(xml.contains("launch=\"open-thread:th-1&amp;x=2\""));
+        assert!(xml.contains("&lt;noreply@github.com&gt;"));
+        assert!(xml.contains("Sign in &amp; verify &quot;account&quot; &apos;now&apos;"));
+        assert!(xml.contains("Second line summary"));
+        assert!(!xml.contains("Third line should be dropped"));
+        assert!(xml.contains("<text placement=\"attribution\">腾讯企业邮 · work@example.com</text>"));
+        assert!(xml.contains("<action content=\"复制验证码\" arguments=\"copy-otp:849201\" activationType=\"foreground\"/>"));
+        assert!(xml.contains("<action content=\"标为已读\" arguments=\"mark-read:th-1\" activationType=\"foreground\"/>"));
+        assert!(xml.contains("<audio silent=\"true\"/>"));
+
+        let mut loud = payload;
+        loud.sound_enabled = true;
+        let xml_loud = build_toast_xml(&loud);
+        assert!(!xml_loud.contains("silent=\"true\""));
+    }
+
+    #[test]
+    fn taskbar_badge_renderer_formats_and_draws_distinct_counts() {
+        assert_eq!(format_badge_label(1), "1");
+        assert_eq!(format_badge_label(99), "99");
+        assert_eq!(format_badge_label(100), "99+");
+        assert_eq!(format_badge_label(999), "99+");
+
+        let empty = render_taskbar_badge_bgra(0, false);
+        assert_eq!(empty.len(), 32 * 32 * 4);
+        assert!(empty.iter().all(|&b| b == 0));
+
+        let b1 = render_taskbar_badge_bgra(1, false);
+        let b42 = render_taskbar_badge_bgra(42, false);
+        let b99p = render_taskbar_badge_bgra(120, true);
+        assert_eq!(b1.len(), 32 * 32 * 4);
+        assert_ne!(b1, b42);
+        assert_ne!(b42, b99p);
+        assert!(b1.chunks_exact(4).any(|px| px[3] == 255));
+        assert!(b99p.chunks_exact(4).any(|px| px[3] == 255));
+    }
+}

@@ -127,11 +127,12 @@ export function useDesktopSync(opts: {
     if (!hasTauri() || !loggedIn || !serverKey || syncInFlight.current) return;
     syncInFlight.current = true;
     try {
-      const [accountsRes, statsRes, threadsRes, pendingDraftsRes] = await Promise.all([
+      const [accountsRes, statsRes, threadsRes, pendingDraftsRes, failedDraftsRes] = await Promise.all([
         apiGet<UpstreamAccountSummary[]>('/api/v1/accounts'),
         apiGet<UpstreamStats>('/api/v1/stats'),
         apiGet<{ items: UpstreamThreadSummary[] }>('/api/v1/threads?view=unread&limit=20'),
         apiGet<UpstreamDraftSummary[]>('/api/v1/drafts?status=pending'),
+        apiGet<UpstreamDraftSummary[]>('/api/v1/drafts?status=failed'),
       ]);
 
       // HTTP 401 means session expired/revoked — never misreport as offline; fall back cleanly to login
@@ -139,7 +140,8 @@ export function useDesktopSync(opts: {
         accountsRes.status === 401 ||
         statsRes.status === 401 ||
         threadsRes.status === 401 ||
-        pendingDraftsRes.status === 401
+        pendingDraftsRes.status === 401 ||
+        failedDraftsRes.status === 401
       ) {
         await handleUnauthorizedSession();
         return;
@@ -149,6 +151,7 @@ export function useDesktopSync(opts: {
       const stats = statsRes.data;
       const threadsResp = threadsRes.data;
       const pendingDrafts = pendingDraftsRes.data;
+      const failedDrafts = failedDraftsRes.data;
 
       if (!accounts && !stats && !threadsResp) {
         const isTransportOrServerFailure =
@@ -167,6 +170,17 @@ export function useDesktopSync(opts: {
 
       consecutiveErrors.current = 0;
       setServerOffline(false);
+
+      // Fetch waiting threads only when followUpsDue > 0 (or stats didn't specify followUpsDue)
+      let waitingThreads: UpstreamThreadSummary[] = [];
+      if (stats?.followUpsDue === undefined || stats.followUpsDue > 0) {
+        const waitingRes = await apiGet<{ items: UpstreamThreadSummary[] }>('/api/v1/threads?view=waiting&limit=50');
+        if (waitingRes.status === 401) {
+          await handleUnauthorizedSession();
+          return;
+        }
+        waitingThreads = waitingRes.data?.items ?? [];
+      }
 
       const unreadThreads = threadsResp?.items ?? [];
       const needCodeIds = unreadThreads
@@ -208,6 +222,8 @@ export function useDesktopSync(opts: {
         stats,
         unreadThreads,
         pendingDrafts: pendingDrafts ?? [],
+        failedDrafts: failedDrafts ?? [],
+        waitingThreads,
         aiCodesByMessageId: aiCodesCache.current,
       });
 
@@ -348,21 +364,40 @@ export function useDesktopSync(opts: {
     }
   }, [loggedIn, triggerMailtoCompose, triggerPlainCompose]);
 
-  // Listen to Rust pending actions
+  // Listen to Rust pending actions, tray/config state changes, and background Toast mutations
   useEffect(() => {
     if (!hasTauri()) return;
     void drainActions();
-    let unlisten: (() => void) | null = null;
+    let unlistenAction: (() => void) | null = null;
+    let unlistenState: (() => void) | null = null;
+    let unlistenMutated: (() => void) | null = null;
     void listenDesktop('desktop:pending-action', () => {
       void drainActions();
       void onRefreshDesktopState();
     }).then((fn) => {
-      unlisten = fn;
+      unlistenAction = fn;
+    });
+    void listenDesktop('desktop:state-changed', () => {
+      void onRefreshDesktopState();
+    }).then((fn) => {
+      unlistenState = fn;
+    });
+    void listenDesktop('desktop:mail-mutated', () => {
+      void qc.invalidateQueries({ queryKey: ['threads'] });
+      void qc.invalidateQueries({ queryKey: ['thread'] });
+      void qc.invalidateQueries({ queryKey: ['accounts'] });
+      void qc.invalidateQueries({ queryKey: ['stats'] });
+      void qc.invalidateQueries({ queryKey: ['folders'] });
+      void syncNow();
+    }).then((fn) => {
+      unlistenMutated = fn;
     });
     return () => {
-      unlisten?.();
+      unlistenAction?.();
+      unlistenState?.();
+      unlistenMutated?.();
     };
-  }, [drainActions, onRefreshDesktopState]);
+  }, [drainActions, onRefreshDesktopState, qc, syncNow]);
 
   // Subscribe to same-origin SSE + gentle fallback poll when logged in
   useEffect(() => {
@@ -388,6 +423,7 @@ export function useDesktopSync(opts: {
       es.addEventListener('messages.new', schedule);
       es.addEventListener('messages.updated', schedule);
       es.addEventListener('drafts.updated', schedule);
+      es.addEventListener('followups.updated', schedule);
       es.addEventListener('account.status', schedule);
     } catch {
       es = null;

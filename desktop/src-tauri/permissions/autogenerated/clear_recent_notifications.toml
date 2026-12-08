@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-clear-recent-notifications"
+description = "Enables the clear_recent_notifications command without any pre-configured scope."
+commands.allow = ["clear_recent_notifications"]
+
+[[permission]]
+identifier = "deny-clear-recent-notifications"
+description = "Denies the clear_recent_notifications command without any pre-configured scope."
+commands.deny = ["clear_recent_notifications"]
