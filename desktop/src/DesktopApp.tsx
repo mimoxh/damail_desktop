@@ -38,10 +38,12 @@ import { McpAuthorizationsPage, McpOAuthSettingsPage } from '@web/pages/settings
 import { OAuthAppsPage } from '@web/pages/settings/OAuthAppsPage';
 import { ProxiesPage } from '@web/pages/settings/ProxiesPage';
 import { clearNonAuthQueries } from './cache-helpers';
+import { DESKTOP_ROUTES } from './desktop-nav';
 import { DesktopAuthPage } from './components/DesktopAuthPage';
 import { DesktopSettingsNavPortal } from './components/DesktopSettingsNavPortal';
 import { DesktopSettingsPage } from './components/DesktopSettingsPage';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
+import { ServerConnectionPage } from './components/ServerConnectionPage';
 import { desktopApi, hasTauri } from './desktop-api';
 import { useDesktopSync } from './hooks/useDesktopSync';
 import type { DesktopState } from './types';
@@ -131,6 +133,10 @@ export function DesktopApp() {
   return <DesktopMainApp />;
 }
 
+// Persists across `<DesktopApp key={locale} />` remounts so switching language never
+// falsely looks like a server switch or races `PUT /api/auth/locale` with a stale `['auth']` refetch.
+let lastObservedServerUrl: string | null | undefined = undefined;
+
 function DesktopMainApp() {
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -152,7 +158,6 @@ function DesktopMainApp() {
   }, [refreshDesktopState]);
 
   const activeServerUrl = desktopState?.activeServerUrl ?? null;
-  const prevServerRef = useRef<string | null>(null);
 
   const status = useQuery({
     queryKey: ['auth'],
@@ -163,8 +168,12 @@ function DesktopMainApp() {
 
   useEffect(() => {
     if (desktopState === null) return;
-    if (prevServerRef.current !== activeServerUrl) {
-      prevServerRef.current = activeServerUrl;
+    if (lastObservedServerUrl === undefined) {
+      lastObservedServerUrl = activeServerUrl;
+      return;
+    }
+    if (lastObservedServerUrl !== activeServerUrl) {
+      lastObservedServerUrl = activeServerUrl;
       // Immediately evict non-auth queries when active server changes so zero Server A data can bleed into Server B
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
       void clearNonAuthQueries(qc).then(() => qc.invalidateQueries({ queryKey: ['auth'] }));
@@ -205,7 +214,7 @@ function DesktopMainApp() {
         surface={surface}
         serverLabel={loggedIn ? serverLabel : null}
         serverOffline={serverOffline}
-        onClickServerNode={() => navigate('/settings/desktop')}
+        onClickServerNode={() => navigate(DESKTOP_ROUTES.connection)}
       />
 
       {loggedIn && serverOffline && (
@@ -226,7 +235,7 @@ function DesktopMainApp() {
               size="small"
               type="primary"
               onClick={() => {
-                setSwitchingServer(true);
+                navigate(DESKTOP_ROUTES.connection);
               }}
             >
               {zh ? '切换服务器' : 'Switch Server'}
@@ -287,12 +296,23 @@ function DesktopMainApp() {
                 <Route path="/settings/appearance" element={<AppearancePage />} />
                 <Route path="/settings/language" element={<LanguagePage />} />
                 <Route
-                  path="/settings/desktop"
+                  path={DESKTOP_ROUTES.connection}
+                  element={
+                    <ServerConnectionPage
+                      desktopState={desktopState}
+                      serverOffline={serverOffline}
+                      onRefreshDesktopState={refreshDesktopState}
+                      onRetrySync={retrySync}
+                      onSwitchToAuth={() => setSwitchingServer(true)}
+                    />
+                  }
+                />
+                <Route
+                  path={DESKTOP_ROUTES.desktop}
                   element={
                     <DesktopSettingsPage
                       desktopState={desktopState}
                       onRefreshDesktopState={refreshDesktopState}
-                      onSwitchToAuth={() => setSwitchingServer(true)}
                     />
                   }
                 />

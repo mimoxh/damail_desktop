@@ -24,7 +24,9 @@
    - 100% 沿用上游 `AuthPage` 左侧点阵底纹、手绘动态信封线稿、打字机标题与下划线表单胶囊按钮；
    - 第一项输入或下拉选择服务器地址，防抖自动探测（支持 `http`→`https` 301 最终落地地址修正）；若本地 DPAPI Cookie 仓存在有效会话，一步点击「直接进入邮箱」免密秒进；全新服务端自动切为初始化管理员模式。
 3. **无外挂悬浮球，设置 100% 内生融入**：
-   - 彻底移除右下角 Shadow DOM 浮窗，在主界面「设置 → 桌面与服务连接」（`/settings/desktop`）中以原生 Ant Design 6 设置页管理多服务器节点、Windows 托盘/自启/快捷键、通知与验证码助手及社区衍生更新检查。
+   - 彻底移除右下角 Shadow DOM 浮窗，在主界面「设置 → 桌面客户端」分组下以原生 Ant Design 6 设置页拆分为两项独立入口：
+     - **服务连接**（`/settings/connection`）：当前服务器状态与延迟测速、多服务器节点管理与一键无刷新切换、Phase 2 本机模式预留；
+     - **桌面设置**（`/settings/desktop`）：Windows 开机自启/静默托盘/关闭行为、原生通知与验证码自动复制助手、全局快捷键及社区衍生更新检查。
 4. **Windows 原生体验与安全红线**：
    - 启动时免 UAC 注册每用户 `HKCU\Software\Classes\AppUserModelId\app.damail.desktop.community`，便携版与安装版均可正常显示 `DaMail Desktop` 原生 WinRT Toast 并支持点击跳转待审批/邮件会话或按钮复制验证码；
    - 严格跳过危险钓鱼邮件（`risk === 'dangerous'`）的验证码提取与自动复制；

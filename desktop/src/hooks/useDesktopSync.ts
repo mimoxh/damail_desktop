@@ -11,6 +11,7 @@ import {
   type UpstreamThreadSummary,
 } from '../bridge-helpers';
 import { clearNonAuthQueries } from '../cache-helpers';
+import { resolveDesktopSettingsActionRoute } from '../desktop-nav';
 import { desktopApi, hasTauri, listenDesktop } from '../desktop-api';
 import type { MailtoPayload, PendingDesktopAction } from '../types';
 
@@ -305,9 +306,7 @@ export function useDesktopSync(opts: {
             break;
           case 'openDesktopSettings':
             if (loggedIn) {
-              navigate(
-                action.tab === 'about' ? '/settings/desktop?section=about' : '/settings/desktop',
-              );
+              navigate(resolveDesktopSettingsActionRoute(action.tab));
             }
             break;
           case 'openPath':

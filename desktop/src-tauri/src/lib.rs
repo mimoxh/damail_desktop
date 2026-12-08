@@ -1092,7 +1092,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let check_item = MenuItem::with_id(app, "check_now", "立即检查动态", true, None::<&str>)?;
     let approvals_item = MenuItem::with_id(app, "approvals", "待审批发信", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let settings_item = MenuItem::with_id(app, "settings", "桌面与服务连接...", true, None::<&str>)?;
+    let connection_item = MenuItem::with_id(app, "connection", "服务连接...", true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, "settings", "桌面设置...", true, None::<&str>)?;
     let about_item = MenuItem::with_id(app, "about", "关于 DaMail Desktop", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出 DaMail Desktop", true, None::<&str>)?;
@@ -1107,6 +1108,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             &check_item,
             &approvals_item,
             &sep1,
+            &connection_item,
             &settings_item,
             &about_item,
             &sep2,
@@ -1136,6 +1138,15 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "approvals" => {
                 reveal_main_window(app);
                 dispatch_action(app, PendingDesktopAction::OpenPendingApprovals);
+            }
+            "connection" => {
+                reveal_main_window(app);
+                dispatch_action(
+                    app,
+                    PendingDesktopAction::OpenDesktopSettings {
+                        tab: Some("connection".into()),
+                    },
+                );
             }
             "settings" => {
                 reveal_main_window(app);
