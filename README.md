@@ -1,3 +1,5 @@
+> **Community Windows Desktop Derivative**: This repository (`mimoxh/damail_desktop`) is an unofficial community derivative of [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail) (MIT, Copyright (c) 2026 Karen) adding an isolated Tauri v2 Windows desktop client in [`desktop/`](desktop/README.md). Please report Windows desktop client issues to [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues).
+
 <div align="center">
 
 <img src="website/public/favicon.svg" width="80" height="80" alt="DaMail logo" />

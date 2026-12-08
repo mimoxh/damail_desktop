@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bridge-open-launcher"
+description = "Enables the bridge_open_launcher command without any pre-configured scope."
+commands.allow = ["bridge_open_launcher"]
+
+[[permission]]
+identifier = "deny-bridge-open-launcher"
+description = "Denies the bridge_open_launcher command without any pre-configured scope."
+commands.deny = ["bridge_open_launcher"]

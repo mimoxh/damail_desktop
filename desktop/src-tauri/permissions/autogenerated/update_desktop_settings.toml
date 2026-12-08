@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-desktop-settings"
+description = "Enables the update_desktop_settings command without any pre-configured scope."
+commands.allow = ["update_desktop_settings"]
+
+[[permission]]
+identifier = "deny-update-desktop-settings"
+description = "Denies the update_desktop_settings command without any pre-configured scope."
+commands.deny = ["update_desktop_settings"]

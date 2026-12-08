@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DaMail Desktop",
+  "mainBinaryName": "damail-desktop",
+  "version": "0.1.0",
+  "identifier": "app.damail.desktop.community",
+  "build": {
+    "beforeDevCommand": "pnpm run build:bridge && pnpm exec vite",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm run build:frontend",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "publisher": "DaMail Desktop Community (mimoxh)",
+    "copyright": "MIT License. Upstream DaMail Copyright (c) 2026 Karen.",
+    "shortDescription": "Unofficial community Windows desktop client for DaMail",
+    "longDescription": "DaMail Desktop is a community Windows desktop client built with Tauri v2 for connecting to self-hosted DaMail servers with native tray, notifications, OTP helper, and mailto integration.",
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": false,
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "damail-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DaMail Desktop — Unofficial community Windows desktop client for DaMail (Tauri v2, Mode C)",
+  "license": "MIT",
+  "scripts": {
+    "build:bridge": "esbuild src/bridge.ts --bundle --format=iife --target=es2022 --outfile=src-tauri/assets/bridge.js",
+    "build:ui": "vite build",
+    "build:frontend": "pnpm run typecheck && pnpm run build:bridge && pnpm run build:ui",
+    "dev": "pnpm run build:bridge && tauri dev",
+    "build": "pnpm run build:frontend && tauri build",
+    "typecheck": "tsc --noEmit",
+    "test:ui": "node --test test/*.test.ts",
+    "test:rust": "pnpm run build:bridge && cargo test --manifest-path src-tauri/Cargo.toml",
+    "test": "pnpm run typecheck && pnpm run test:ui && pnpm run test:rust",
+    "check": "pnpm run build:frontend && cargo check --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5"
+  }
+}

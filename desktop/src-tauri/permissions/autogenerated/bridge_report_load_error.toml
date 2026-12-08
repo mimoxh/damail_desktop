@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bridge-report-load-error"
+description = "Enables the bridge_report_load_error command without any pre-configured scope."
+commands.allow = ["bridge_report_load_error"]
+
+[[permission]]
+identifier = "deny-bridge-report-load-error"
+description = "Denies the bridge_report_load_error command without any pre-configured scope."
+commands.deny = ["bridge_report_load_error"]

@@ -1,3 +1,5 @@
+> **社区非官方 Windows 桌面衍生版**：本仓库（`mimoxh/damail_desktop`）基于上游开源项目 [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail)（MIT 许可，Copyright (c) 2026 Karen）衍生，在独立目录 [`desktop/`](desktop/README.md) 中提供 Tauri v2 Windows 桌面客户端。桌面端相关问题请反馈至 [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues)。
+
 <div align="center">
 
 <img src="website/public/favicon.svg" width="80" height="80" alt="DaMail logo" />

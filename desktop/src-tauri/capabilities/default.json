@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "launcher-default",
+  "description": "Capabilities strictly for the built-in local DaMail Desktop launcher & settings UI",
+  "local": true,
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-launcher-state",
+    "allow-probe-server",
+    "allow-save-profile",
+    "allow-delete-profile",
+    "allow-connect-profile",
+    "allow-retry-active-profile",
+    "allow-update-desktop-settings",
+    "allow-check-desktop-updates",
+    "allow-open-external-url",
+    "allow-get-recent-codes",
+    "allow-copy-code-from-launcher",
+    "allow-set-autostart-enabled",
+    "allow-register-global-shortcut"
+  ]
+}
