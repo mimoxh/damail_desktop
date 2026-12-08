@@ -384,9 +384,56 @@ pub fn build_toast_xml(payload: &ToastPayload) -> String {
     xml
 }
 
+const MAX_LIVE_TOASTS: usize = 64;
+
+/// Bounded FIFO tracker for active WinRT Toast handles.
+/// Callers prune already-detached entries and evict the oldest live entries *outside* the queue lock.
+#[derive(Debug)]
+struct BoundedToastQueue<T> {
+    entries: std::collections::VecDeque<T>,
+    max_len: usize,
+}
+
+impl<T> BoundedToastQueue<T> {
+    fn new(max_len: usize) -> Self {
+        Self {
+            entries: std::collections::VecDeque::with_capacity(max_len),
+            max_len,
+        }
+    }
+
+    fn push_and_evict(&mut self, entry: T, mut is_live: impl FnMut(&T) -> bool) -> Vec<T> {
+        self.entries.retain(|item| is_live(item));
+        self.entries.push_back(entry);
+        let mut evicted = Vec::new();
+        while self.entries.len() > self.max_len {
+            if let Some(old) = self.entries.pop_front() {
+                evicted.push(old);
+            }
+        }
+        evicted
+    }
+}
+
+/// Only detach WinRT Toast handlers when the user explicitly dismissed the toast or the app hid it.
+/// `ToastDismissalReason::TimedOut` means the banner slid into Windows 11 Action Center (`Win + N`)
+/// or Focus Assist silenced it — its `Activated` callback MUST remain attached so Action Center
+/// clicks and buttons continue to work.
+#[cfg(target_os = "windows")]
+fn should_detach_on_dismiss(
+    reason: Option<windows::UI::Notifications::ToastDismissalReason>,
+) -> bool {
+    use windows::UI::Notifications::ToastDismissalReason;
+    matches!(
+        reason,
+        Some(ToastDismissalReason::UserCanceled | ToastDismissalReason::ApplicationHidden)
+    )
+}
+
 /// Show a Windows 11 native WinRT Adaptive Toast notification with interactive activation callback.
-/// Registers `Activated`, `Dismissed`, and `Failed` event tokens and unregisters all handlers
-/// as soon as any terminal event fires (or if `Show` fails) to avoid accumulating closures/COM refs.
+/// Preserves `Activated` handlers when a toast times out into Windows 11 Action Center (`Win + N`),
+/// detaches on `Activated` / `Failed` / `UserCanceled` / `ApplicationHidden`, and caps live handles
+/// via a bounded 64-entry queue with lock-free handler teardown.
 #[cfg(target_os = "windows")]
 pub fn show_interactive_toast<F>(
     app_id: &str,
@@ -396,7 +443,7 @@ pub fn show_interactive_toast<F>(
 where
     F: Fn(Option<String>) + Send + Sync + 'static,
 {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use windows::{
         core::{IInspectable, Interface, HSTRING},
         Data::Xml::Dom::XmlDocument,
@@ -417,6 +464,13 @@ where
         failed: Option<i64>,
         cleaned: bool,
     }
+
+    struct LiveToastEntry {
+        toast: ToastNotification,
+        tokens: Arc<Mutex<ToastEventTokens>>,
+    }
+
+    static LIVE_TOASTS: OnceLock<Mutex<BoundedToastQueue<LiveToastEntry>>> = OnceLock::new();
 
     fn detach_toast_handlers(
         sender: Option<&ToastNotification>,
@@ -474,8 +528,11 @@ where
         let tokens_dis = Arc::clone(&tokens);
         let dismissed =
             TypedEventHandler::<ToastNotification, ToastDismissedEventArgs>::new(
-                move |sender, _| {
-                    detach_toast_handlers(sender.as_ref(), &tokens_dis);
+                move |sender, args| {
+                    let reason = args.as_ref().and_then(|a| a.Reason().ok());
+                    if should_detach_on_dismiss(reason) {
+                        detach_toast_handlers(sender.as_ref(), &tokens_dis);
+                    }
                     Ok(())
                 },
             );
@@ -525,6 +582,24 @@ where
             detach_toast_handlers(Some(&toast), &tokens);
             return Err(e);
         }
+
+        // Track live toast in bounded 64-entry queue; evict oldest entries AFTER dropping queue lock.
+        let evicted = {
+            let queue = LIVE_TOASTS
+                .get_or_init(|| Mutex::new(BoundedToastQueue::new(MAX_LIVE_TOASTS)));
+            let mut guard = queue.lock().unwrap();
+            guard.push_and_evict(
+                LiveToastEntry {
+                    toast,
+                    tokens: Arc::clone(&tokens),
+                },
+                |entry| !entry.tokens.lock().unwrap().cleaned,
+            )
+        };
+        for old in evicted {
+            detach_toast_handlers(Some(&old.toast), &old.tokens);
+        }
+
         Ok(())
     };
 
@@ -955,5 +1030,75 @@ mod tests {
         *cache.lock().unwrap() = Some((12345, 3, false));
         invalidate_taskbar_overlay_cache();
         assert_eq!(*cache.lock().unwrap(), None);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn should_detach_on_dismiss_preserves_timed_out_action_center_toasts() {
+        use windows::UI::Notifications::ToastDismissalReason;
+        assert!(!should_detach_on_dismiss(Some(
+            ToastDismissalReason::TimedOut
+        )));
+        assert!(!should_detach_on_dismiss(None));
+        assert!(should_detach_on_dismiss(Some(
+            ToastDismissalReason::UserCanceled
+        )));
+        assert!(should_detach_on_dismiss(Some(
+            ToastDismissalReason::ApplicationHidden
+        )));
+    }
+
+    #[test]
+    fn bounded_toast_queue_prunes_cleaned_entries_and_evicts_oldest_over_cap() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        struct FakeToast {
+            id: usize,
+            cleaned: Arc<AtomicBool>,
+        }
+
+        let mut q = BoundedToastQueue::new(MAX_LIVE_TOASTS);
+        let mut flags = Vec::new();
+        for i in 0..MAX_LIVE_TOASTS {
+            let f = Arc::new(AtomicBool::new(false));
+            flags.push(Arc::clone(&f));
+            let evicted = q.push_and_evict(
+                FakeToast { id: i, cleaned: f },
+                |t| !t.cleaned.load(Ordering::Relaxed),
+            );
+            assert!(evicted.is_empty());
+        }
+
+        // Mark entries 1 and 2 as already cleaned (e.g. user clicked or canceled them)
+        flags[1].store(true, Ordering::Relaxed);
+        flags[2].store(true, Ordering::Relaxed);
+
+        // Pushing 2 new live entries prunes the 2 cleaned ones without evicting live entry 0
+        for id in [100, 101] {
+            let evicted = q.push_and_evict(
+                FakeToast {
+                    id,
+                    cleaned: Arc::new(AtomicBool::new(false)),
+                },
+                |t| !t.cleaned.load(Ordering::Relaxed),
+            );
+            assert!(evicted.is_empty());
+        }
+        assert_eq!(q.entries.len(), MAX_LIVE_TOASTS);
+        assert_eq!(q.entries.front().unwrap().id, 0);
+
+        // Pushing 1 more live entry exceeds 64 -> evicts oldest live entry (id 0)
+        let evicted = q.push_and_evict(
+            FakeToast {
+                id: 102,
+                cleaned: Arc::new(AtomicBool::new(false)),
+            },
+            |t| !t.cleaned.load(Ordering::Relaxed),
+        );
+        assert_eq!(evicted.len(), 1);
+        assert_eq!(evicted[0].id, 0);
+        assert_eq!(q.entries.len(), MAX_LIVE_TOASTS);
+        assert_eq!(q.entries.front().unwrap().id, 3);
     }
 }
