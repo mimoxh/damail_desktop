@@ -2,10 +2,13 @@ import {
   ArrowRightOutlined,
   CheckOutlined,
   CloudServerOutlined,
+  DesktopOutlined,
   DisconnectOutlined,
   DownOutlined,
   ExclamationCircleFilled,
+  FileTextOutlined,
   LockOutlined,
+  PlayCircleOutlined,
   ReloadOutlined,
   StopOutlined,
   SwapOutlined,
@@ -13,7 +16,7 @@ import {
   WarningFilled,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { Button, Dropdown, Flex, Form, Input, Segmented, Tag, Typography } from 'antd';
+import { Button, Drawer, Dropdown, Flex, Form, Input, InputNumber, Segmented, Space, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, ApiError } from '@web/api';
 import { getLocale, t } from '@web/i18n';
@@ -23,6 +26,11 @@ import '@web/pages/auth/auth.css';
 import { validateServerUrlInput } from '../bridge-helpers';
 import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi } from '../desktop-api';
+import {
+  formatStandaloneStatusLabel,
+  isStandaloneBusy,
+  validateStandalonePortInput,
+} from '../standalone-helpers';
 import type { ConnectionMode, DesktopState, ServerProbeResult, ServerProfile } from '../types';
 
 const stagger = (i: number) => ({ '--i': i }) as CSSProperties;
@@ -96,7 +104,7 @@ interface AuthErrorState {
 }
 
 interface FormValues {
-  serverUrl: string;
+  serverUrl?: string;
   username?: string;
   password?: string;
 }
@@ -109,8 +117,10 @@ interface DesktopAuthPageProps {
 
 /**
  * Native All-in-One Connection + Login page (100% visually aligned with upstream AuthPage + auth.css).
- * Merges remote server URL + live debounced probe + saved DPAPI session quick-enter + credentials
- * into a single frictionless React screen with zero full-page reload into <AppLayout>.
+ * Supports seamless dual-mode operation:
+ * - Remote Server: live debounced probe + multi-server selector + DPAPI saved session quick-enter
+ * - Standalone Local Engine: zero-Docker portable PostgreSQL 17 + embedded Node.js 22 with live
+ *   stage status, automatic first-run admin setup detection, port conflict recovery, and DPAPI auto-login
  */
 export function DesktopAuthPage({
   desktopState,
@@ -126,23 +136,46 @@ export function DesktopAuthPage({
   const initialProfile =
     profiles.find((p) => p.id === desktopState.config.activeProfileId) ?? profiles[0] ?? null;
 
-  const [connMode, setConnMode] = useState<ConnectionMode>('remote');
+  const [connMode, setConnMode] = useState<ConnectionMode>(desktopState.config.mode);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(initialProfile?.id ?? null);
   const [serverUrl, setServerUrl] = useState<string>(initialProfile?.url ?? '');
-  const [probe, setProbe] = useState<ServerProbeResult | null>(null);
-  const [probing, setProbing] = useState(false);
-  const [forceCredentials, setForceCredentials] = useState(false);
+  const [remoteProbe, setRemoteProbe] = useState<ServerProbeResult | null>(null);
+  const [probingRemote, setProbingRemote] = useState(false);
 
+  const [standaloneProbe, setStandaloneProbe] = useState<ServerProbeResult | null>(null);
+  const [probingStandalone, setProbingStandalone] = useState(false);
+  const [standalonePortInput, setStandalonePortInput] = useState<number>(
+    desktopState.config.standalone.port,
+  );
+  const [showPortEdit, setShowPortEdit] = useState(false);
+  const [startingStandalone, setStartingStandalone] = useState(false);
+  const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
+  const [engineLogs, setEngineLogs] = useState<string[]>([]);
+
+  const [forceCredentials, setForceCredentials] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
   const [error, setError] = useState<AuthErrorState | null>(null);
   const [lockUntil, setLockUntil] = useState(0);
   const [now, setNow] = useState(Date.now());
   const [caps, setCaps] = useState(false);
   const probeSeq = useRef(0);
+  const autoStartAttemptedRef = useRef(false);
 
   const zh = getLocale() === 'zh-CN';
-  const setupMode = Boolean(probe?.ok && probe.needsSetup);
-  const hasSavedSession = Boolean(probe?.ok && probe.loggedIn && probe.username && !forceCredentials);
+  const standaloneInfo = desktopState.standalone;
+  const standaloneStatus = standaloneInfo.status;
+  const standaloneRunning = standaloneStatus.state === 'running';
+  const standaloneBusy = startingStandalone || isStandaloneBusy(standaloneStatus);
+
+  const activeProbe = connMode === 'standalone' ? standaloneProbe : remoteProbe;
+  const setupMode = Boolean(activeProbe?.ok && activeProbe.needsSetup);
+  const hasSavedSession = Boolean(
+    activeProbe?.ok && activeProbe.loggedIn && activeProbe.username && !forceCredentials,
+  );
+
+  useEffect(() => {
+    setStandalonePortInput(desktopState.config.standalone.port);
+  }, [desktopState.config.standalone.port]);
 
   useEffect(() => {
     form.setFieldValue('serverUrl', serverUrl);
@@ -182,17 +215,17 @@ export function DesktopAuthPage({
 
   const lockLeft = lockUntil ? Math.max(0, lockUntil - now) : 0;
 
-  const runProbe = useCallback(async (raw: string, pid: string | null) => {
+  const runRemoteProbe = useCallback(async (raw: string, pid: string | null) => {
     const trimmed = raw.trim();
     if (!trimmed) {
-      setProbe(null);
-      setProbing(false);
+      setRemoteProbe(null);
+      setProbingRemote(false);
       return;
     }
     const checked = validateServerUrlInput(trimmed);
     if (!checked.ok) {
-      setProbing(false);
-      setProbe({
+      setProbingRemote(false);
+      setRemoteProbe({
         ok: false,
         normalizedUrl: trimmed,
         isDamail: false,
@@ -207,14 +240,14 @@ export function DesktopAuthPage({
     }
 
     const seq = ++probeSeq.current;
-    setProbing(true);
+    setProbingRemote(true);
     try {
       const res = await desktopApi.probeServer(checked.url, pid);
       if (seq !== probeSeq.current) return;
-      setProbe(res);
+      setRemoteProbe(res);
     } catch (e) {
       if (seq !== probeSeq.current) return;
-      setProbe({
+      setRemoteProbe({
         ok: false,
         normalizedUrl: checked.url,
         isDamail: false,
@@ -226,24 +259,114 @@ export function DesktopAuthPage({
         error: String(e),
       });
     } finally {
-      if (seq === probeSeq.current) setProbing(false);
+      if (seq === probeSeq.current) setProbingRemote(false);
     }
   }, []);
 
-  // Debounced silent connectivity probe whenever serverUrl changes
+  const runStandaloneProbe = useCallback(async () => {
+    setProbingStandalone(true);
+    try {
+      const res = await desktopApi.probeStandalone();
+      setStandaloneProbe(res);
+    } catch (e) {
+      setStandaloneProbe({
+        ok: false,
+        normalizedUrl: `http://127.0.0.1:${desktopState.config.standalone.port}`,
+        isDamail: false,
+        latencyMs: 0,
+        needsSetup: null,
+        loggedIn: false,
+        username: null,
+        httpStatus: null,
+        error: String(e),
+      });
+    } finally {
+      setProbingStandalone(false);
+    }
+  }, [desktopState.config.standalone.port]);
+
+  const handleStartStandalone = useCallback(
+    async (overridePort?: number) => {
+      const targetPort = overridePort ?? standalonePortInput;
+      const checked = validateStandalonePortInput(targetPort);
+      if (!checked.ok) {
+        setError({ kind: 'other', message: checked.error, at: Date.now() });
+        setPhase('error');
+        return;
+      }
+      setStartingStandalone(true);
+      setError(null);
+      setPhase('idle');
+      try {
+        await desktopApi.standaloneStart(checked.port);
+        await onRefreshDesktopState();
+        await runStandaloneProbe();
+        setShowPortEdit(false);
+      } catch (e) {
+        const msg = (e as Error).message || String(e);
+        setError({ kind: 'network', message: msg, at: Date.now() });
+        setPhase('error');
+        await onRefreshDesktopState();
+      } finally {
+        setStartingStandalone(false);
+      }
+    },
+    [onRefreshDesktopState, runStandaloneProbe, standalonePortInput],
+  );
+
+  // Debounced silent connectivity probe whenever remote serverUrl changes
   useEffect(() => {
     if (connMode !== 'remote') return;
     const trimmed = serverUrl.trim();
     if (!trimmed) {
-      setProbe(null);
-      setProbing(false);
+      setRemoteProbe(null);
+      setProbingRemote(false);
       return;
     }
     const timer = window.setTimeout(() => {
-      void runProbe(trimmed, selectedProfileId);
+      void runRemoteProbe(trimmed, selectedProfileId);
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [connMode, serverUrl, selectedProfileId, runProbe]);
+  }, [connMode, serverUrl, selectedProfileId, runRemoteProbe]);
+
+  // When Standalone tab is active: auto-start if stopped (once), or probe immediately when running
+  useEffect(() => {
+    if (connMode !== 'standalone') {
+      autoStartAttemptedRef.current = false;
+      return;
+    }
+    if (standaloneStatus.state === 'running') {
+      void runStandaloneProbe();
+      return;
+    }
+    if (
+      standaloneStatus.state === 'stopped' &&
+      standaloneInfo.runtimeAvailable &&
+      !startingStandalone &&
+      !autoStartAttemptedRef.current
+    ) {
+      autoStartAttemptedRef.current = true;
+      void handleStartStandalone(desktopState.config.standalone.port);
+    }
+  }, [
+    connMode,
+    standaloneStatus.state,
+    standaloneInfo.runtimeAvailable,
+    startingStandalone,
+    desktopState.config.standalone.port,
+    handleStartStandalone,
+    runStandaloneProbe,
+  ]);
+
+  const openLogsDrawer = async () => {
+    setLogsDrawerOpen(true);
+    try {
+      const lines = await desktopApi.standaloneGetLogs();
+      setEngineLogs(lines);
+    } catch {
+      setEngineLogs([]);
+    }
+  };
 
   const selectSavedProfile = (p: ServerProfile) => {
     setSelectedProfileId(p.id);
@@ -283,7 +406,21 @@ export function DesktopAuthPage({
     setError(null);
     const started = Date.now();
     try {
-      const targetUrl = probe?.ok ? probe.normalizedUrl : serverUrl.trim();
+      if (connMode === 'standalone') {
+        const res = await desktopApi.activateStandalone({
+          port: standalonePortInput,
+          clearSession: false,
+        });
+        if (!res.ok) {
+          await wait(450 - (Date.now() - started));
+          fail('network', res.error || (zh ? '无法连接到本机服务' : 'Unable to reach local engine'));
+          return;
+        }
+        await completeEntry(started);
+        return;
+      }
+
+      const targetUrl = remoteProbe?.ok ? remoteProbe.normalizedUrl : serverUrl.trim();
       const res = await desktopApi.activateServer({
         profileId: selectedProfileId,
         url: targetUrl,
@@ -303,6 +440,50 @@ export function DesktopAuthPage({
 
   const handleSubmit = async (values: FormValues) => {
     if (phase === 'loading' || phase === 'success' || lockLeft > 0) return;
+
+    if (connMode === 'standalone') {
+      const checkedPort = validateStandalonePortInput(standalonePortInput);
+      if (!checkedPort.ok) {
+        fail('other', checkedPort.error);
+        return;
+      }
+      setPhase('loading');
+      setError(null);
+      const started = Date.now();
+      try {
+        const act = await desktopApi.activateStandalone({
+          port: checkedPort.port,
+          clearSession: forceCredentials,
+        });
+        if (!act.ok) {
+          setStandaloneProbe(act);
+          await wait(450 - (Date.now() - started));
+          fail('network', act.error || (zh ? '无法连接到本机服务' : 'Cannot reach local engine'));
+          return;
+        }
+        const isSetup = Boolean(act.needsSetup);
+        await api(isSetup ? '/api/auth/setup' : '/api/auth/login', {
+          method: 'POST',
+          body: isSetup
+            ? { username: values.username, password: values.password, locale: getLocale() }
+            : { username: values.username, password: values.password },
+        });
+        await completeEntry(started);
+      } catch (e) {
+        await wait(450 - (Date.now() - started));
+        if (e instanceof ApiError) {
+          if (e.status === 401) fail('wrong', e.message);
+          else if (e.status === 429) fail('locked', e.message);
+          else if (e.status >= 502 && e.status <= 504) fail('network', e.message);
+          else fail('other', e.message);
+          if (e.status === 409) void runStandaloneProbe();
+        } else {
+          fail('network', (e as Error).message || String(e));
+        }
+      }
+      return;
+    }
+
     const rawUrl = (values.serverUrl || serverUrl).trim();
     const checked = validateServerUrlInput(rawUrl);
     if (!checked.ok) {
@@ -321,7 +502,7 @@ export function DesktopAuthPage({
         clearSession: forceCredentials,
       });
       if (!act.ok) {
-        setProbe(act);
+        setRemoteProbe(act);
         await wait(450 - (Date.now() - started));
         fail('network', act.error || (zh ? '无法连接到 DaMail 服务器' : 'Cannot reach DaMail server'));
         return;
@@ -343,7 +524,7 @@ export function DesktopAuthPage({
         else if (e.status === 429) fail('locked', e.message);
         else if (e.status >= 502 && e.status <= 504) fail('network', e.message);
         else fail('other', e.message);
-        if (e.status === 409) void runProbe(checked.url, selectedProfileId);
+        if (e.status === 409) void runRemoteProbe(checked.url, selectedProfileId);
       } else {
         fail('network', (e as Error).message || String(e));
       }
@@ -379,6 +560,10 @@ export function DesktopAuthPage({
     ),
     onClick: () => selectSavedProfile(p),
   }));
+
+  const standaloneErrorStage = standaloneStatus.state === 'error' ? standaloneStatus.stage : null;
+  const showStandaloneCredentials =
+    connMode === 'standalone' && standaloneRunning && !probingStandalone && !hasSavedSession;
 
   return (
     <div className={`auth-page phase-${phase}`}>
@@ -418,97 +603,322 @@ export function DesktopAuthPage({
             value={connMode}
             onChange={(val) => {
               setConnMode(val);
+              setForceCredentials(false);
               setError(null);
               setPhase('idle');
             }}
             options={[
-              { value: 'remote', label: zh ? '远程服务器' : 'Remote Server' },
-              { value: 'standalone', label: zh ? '本机服务（Phase 2）' : 'Standalone (Phase 2)' },
+              {
+                value: 'remote',
+                icon: <CloudServerOutlined />,
+                label: zh ? '远程服务器' : 'Remote Server',
+              },
+              {
+                value: 'standalone',
+                icon: <DesktopOutlined />,
+                label: zh ? '本机服务' : 'Local Engine',
+              },
             ]}
           />
           <LangSwitch />
         </div>
 
-        {connMode === 'standalone' ? (
-          <div className="auth-form auth-enter-form">
-            <div className="auth-compact-logo">
-              <LogoMark />
-              DaMail
-            </div>
-            <h2 className="auth-title">{zh ? '本机独立运行模式' : 'Standalone Local Engine'}</h2>
-            <p className="auth-subtitle">
-              {zh
-                ? '无需 Docker，在 Windows 本机直接启动内置 DaMail 服务与本地 MCP。'
-                : 'Run DaMail locally on Windows with embedded runtime and local MCP without Docker.'}
-            </p>
-            <div className="desktop-standalone-card">
-              <Flex align="center" justify="space-between" style={{ marginBottom: 10 }}>
-                <Typography.Text strong>
-                  {zh ? '内置 Node + 便携 PostgreSQL 17 Sidecar' : 'Embedded Node + Portable PostgreSQL 17'}
-                </Typography.Text>
-                <Tag color="gold">{zh ? 'Phase 2 规划中' : 'Phase 2 Planned'}</Tag>
-              </Flex>
-              <Typography.Paragraph type="secondary" style={{ fontSize: 13, marginBottom: 14 }}>
-                {zh
-                  ? `本机架构槽位（默认端口 ${desktopState.config.standalone.port}）已预留。当前 Phase 1 版本聚焦连接你已部署在 NAS / Docker / VPS 上的 DaMail 服务端。`
-                  : `Local engine slot (default port ${desktopState.config.standalone.port}) is reserved for Phase 2. Switch back to Remote Server to connect your self-hosted DaMail server now.`}
-              </Typography.Paragraph>
-              <Button type="primary" block onClick={() => setConnMode('remote')}>
-                {zh ? '返回连接远程服务器' : 'Back to Remote Server'}
-              </Button>
-            </div>
+        <div ref={shakeRef} className="auth-form auth-enter-form" data-phase={phase}>
+          <div className="auth-compact-logo">
+            <LogoMark />
+            DaMail
           </div>
-        ) : (
-          <div ref={shakeRef} className="auth-form auth-enter-form" data-phase={phase}>
-            <div className="auth-compact-logo">
-              <LogoMark />
-              DaMail
-            </div>
-            <h2 className="auth-title">
-              {setupMode ? t.auth.setupTitle : t.auth.welcome}
-            </h2>
-            <p className="auth-subtitle">
-              {setupMode
-                ? t.auth.setupHint
+          <h2 className="auth-title">
+            {setupMode
+              ? t.auth.setupTitle
+              : connMode === 'standalone'
+                ? zh
+                  ? '本机独立服务'
+                  : 'Standalone Local Engine'
+                : t.auth.welcome}
+          </h2>
+          <p className="auth-subtitle">
+            {setupMode
+              ? t.auth.setupHint
+              : connMode === 'standalone'
+                ? zh
+                  ? '免 Docker 内置便携 PostgreSQL 17 与 DaMail 引擎，数据与密钥完全保存在本机。'
+                  : 'Zero-Docker embedded PostgreSQL 17 & DaMail server running privately on 127.0.0.1.'
                 : zh
                   ? '输入 DaMail 服务器地址并登录，已存节点自动保持加密会话。'
                   : 'Connect your self-hosted DaMail server with encrypted local session persistence.'}
-            </p>
+          </p>
 
-            {error && (
-              <div
-                key={error.at}
-                className={`auth-alert auth-alert-${error.kind}`}
-                role="alert"
-                aria-live="assertive"
-              >
-                <span className="auth-alert-icon">{ERROR_ICON[error.kind]}</span>
-                <div className="auth-alert-body">
-                  <b>
-                    {error.kind === 'wrong'
-                      ? t.auth.errors.wrongTitle
-                      : error.kind === 'locked'
-                        ? t.auth.errors.lockedTitle
-                        : error.kind === 'network'
-                          ? t.auth.errors.networkTitle
-                          : setupMode
-                            ? t.auth.errors.setupTitle
-                            : t.auth.errors.otherTitle}
-                  </b>
-                  <span>
-                    {error.kind === 'wrong'
-                      ? t.auth.errors.wrongDesc
-                      : error.kind === 'locked'
-                        ? t.auth.errors.lockedDesc
-                        : error.message}
+          {error && (
+            <div
+              key={error.at}
+              className={`auth-alert auth-alert-${error.kind}`}
+              role="alert"
+              aria-live="assertive"
+            >
+              <span className="auth-alert-icon">{ERROR_ICON[error.kind]}</span>
+              <div className="auth-alert-body">
+                <b>
+                  {error.kind === 'wrong'
+                    ? t.auth.errors.wrongTitle
+                    : error.kind === 'locked'
+                      ? t.auth.errors.lockedTitle
+                      : error.kind === 'network'
+                        ? t.auth.errors.networkTitle
+                        : setupMode
+                          ? t.auth.errors.setupTitle
+                          : t.auth.errors.otherTitle}
+                </b>
+                <span>
+                  {error.kind === 'wrong'
+                    ? t.auth.errors.wrongDesc
+                    : error.kind === 'locked'
+                      ? t.auth.errors.lockedDesc
+                      : error.message}
+                </span>
+              </div>
+              {error.kind === 'locked' && lockLeft > 0 && (
+                <span className="auth-alert-timer">{fmtLeft(lockLeft)}</span>
+              )}
+            </div>
+          )}
+
+          {connMode === 'standalone' ? (
+            <>
+              {/* Live standalone engine status bar */}
+              <div className="desktop-standalone-card" style={{ marginBottom: 16 }}>
+                <Flex align="center" justify="space-between" gap={8} wrap>
+                  <span
+                    className={`desktop-probe-status ${
+                      standaloneRunning
+                        ? 'ok'
+                        : standaloneStatus.state === 'error' || !standaloneInfo.runtimeAvailable
+                          ? 'err'
+                          : standaloneBusy
+                            ? 'loading'
+                            : ''
+                    }`}
+                    style={{ fontSize: 13, fontWeight: 500, flex: 1 }}
+                  >
+                    <span className="desktop-probe-dot" />
+                    <span>
+                      {!standaloneInfo.runtimeAvailable
+                        ? standaloneInfo.runtimeError ||
+                          (zh ? '当前安装包缺少本机运行时组件' : 'Standalone runtime missing')
+                        : formatStandaloneStatusLabel(standaloneStatus, zh)}
+                      {standaloneRunning && standaloneProbe?.ok && standaloneProbe.needsSetup
+                        ? zh
+                          ? ' · 首次初始化'
+                          : ' · First-run setup'
+                        : ''}
+                    </span>
                   </span>
-                </div>
-                {error.kind === 'locked' && lockLeft > 0 && (
-                  <span className="auth-alert-timer">{fmtLeft(lockLeft)}</span>
+
+                  <Space size={4}>
+                    {standaloneRunning && (
+                      <Tag color="success" style={{ marginInlineEnd: 0 }}>
+                        MCP
+                      </Tag>
+                    )}
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<FileTextOutlined />}
+                      onClick={() => void openLogsDrawer()}
+                    >
+                      {zh ? '日志' : 'Logs'}
+                    </Button>
+                  </Space>
+                </Flex>
+
+                {(standaloneStatus.state === 'error' ||
+                  standaloneStatus.state === 'stopped' ||
+                  showPortEdit) &&
+                  standaloneInfo.runtimeAvailable && (
+                    <Flex
+                      align="center"
+                      justify="space-between"
+                      gap={8}
+                      wrap
+                      style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--ant-color-border-secondary)' }}
+                    >
+                      <Space size={6}>
+                        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                          {zh ? '本地端口' : 'Port'}
+                        </Typography.Text>
+                        <InputNumber
+                          size="small"
+                          min={1024}
+                          max={65535}
+                          value={standalonePortInput}
+                          disabled={standaloneBusy}
+                          style={{ width: 92 }}
+                          onChange={(v) => {
+                            if (typeof v === 'number') setStandalonePortInput(v);
+                          }}
+                        />
+                      </Space>
+                      <Button
+                        type="primary"
+                        size="small"
+                        icon={standaloneStatus.state === 'error' ? <ReloadOutlined /> : <PlayCircleOutlined />}
+                        loading={standaloneBusy}
+                        onClick={() => void handleStartStandalone(standalonePortInput)}
+                      >
+                        {standaloneErrorStage === 'port_conflict'
+                          ? zh
+                            ? '使用新端口启动'
+                            : 'Start on New Port'
+                          : standaloneStatus.state === 'error'
+                            ? zh
+                              ? '重试启动'
+                              : 'Retry Start'
+                            : zh
+                              ? '启动本机服务'
+                              : 'Start Local Engine'}
+                      </Button>
+                    </Flex>
+                  )}
+
+                {standaloneRunning && !showPortEdit && (
+                  <Flex align="center" justify="space-between" style={{ marginTop: 6 }}>
+                    <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+                      {zh
+                        ? `本地 MCP：${standaloneInfo.mcpUrl}`
+                        : `Local MCP: ${standaloneInfo.mcpUrl}`}
+                    </Typography.Text>
+                    <Button
+                      type="link"
+                      size="small"
+                      style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
+                      onClick={() => setShowPortEdit(true)}
+                    >
+                      {zh ? '改端口' : 'Port'}
+                    </Button>
+                  </Flex>
                 )}
               </div>
-            )}
 
+              {standaloneRunning && hasSavedSession && standaloneProbe?.username ? (
+                <div className="desktop-session-card">
+                  <Flex align="center" justify="space-between" gap={12} style={{ marginBottom: 12 }}>
+                    <div>
+                      <Typography.Text strong style={{ display: 'block' }}>
+                        {zh
+                          ? `本机已保持登录 · ${standaloneProbe.username}`
+                          : `Saved local session · ${standaloneProbe.username}`}
+                      </Typography.Text>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                        {zh ? '通过 Windows DPAPI 本地加密保存，点击直接进入' : 'Protected via Windows DPAPI'}
+                      </Typography.Text>
+                    </div>
+                    <Tag color="success">{zh ? '已就绪' : 'Ready'}</Tag>
+                  </Flex>
+                  <Button
+                    type="primary"
+                    block
+                    loading={phase === 'loading'}
+                    color={phase === 'success' ? 'green' : 'primary'}
+                    variant="solid"
+                    icon={phase === 'success' ? <CheckOutlined className="auth-check" /> : undefined}
+                    className={`auth-submit ${phase === 'success' ? 'is-success' : ''}`}
+                    onClick={() => void handleQuickEnter()}
+                  >
+                    {phase === 'success'
+                      ? t.auth.signedIn
+                      : zh
+                        ? `一键进入本机邮箱（${standaloneProbe.username}）`
+                        : `Enter Local Mailbox (${standaloneProbe.username})`}
+                    {phase !== 'loading' && phase !== 'success' && <ArrowRightOutlined className="auth-arrow" />}
+                  </Button>
+                  <Flex justify="center" style={{ marginTop: 8 }}>
+                    <Button
+                      type="link"
+                      size="small"
+                      icon={<SwapOutlined />}
+                      onClick={() => {
+                        setForceCredentials(true);
+                        setError(null);
+                        setPhase('idle');
+                      }}
+                    >
+                      {zh ? '切换其他账号登录' : 'Sign in with another account'}
+                    </Button>
+                  </Flex>
+                </div>
+              ) : showStandaloneCredentials ? (
+                <Form
+                  form={form}
+                  layout="vertical"
+                  onFinish={handleSubmit}
+                  onValuesChange={() => {
+                    if (phase === 'error' && error?.kind === 'wrong') setPhase('idle');
+                  }}
+                  requiredMark={false}
+                  size="large"
+                  disabled={busy}
+                >
+                  <Form.Item
+                    name="username"
+                    label={t.auth.username}
+                    rules={[{ required: true, message: t.auth.usernameRequired }]}
+                    validateStatus={wrong ? 'error' : undefined}
+                  >
+                    <Input
+                      variant="underlined"
+                      prefix={<UserOutlined />}
+                      placeholder={t.auth.usernamePlaceholder}
+                      autoComplete="username"
+                    />
+                  </Form.Item>
+                  <Form.Item
+                    name="password"
+                    label={t.auth.password}
+                    rules={[
+                      { required: true, message: t.auth.passwordRequired },
+                      ...(setupMode ? [{ min: 8, message: t.auth.passwordMin }] : []),
+                    ]}
+                    validateStatus={wrong ? 'error' : undefined}
+                    extra={
+                      caps ? (
+                        <span className="auth-caps">
+                          <WarningFilled /> {t.auth.capsLock}
+                        </span>
+                      ) : undefined
+                    }
+                  >
+                    <Input.Password
+                      variant="underlined"
+                      prefix={<LockOutlined />}
+                      placeholder={setupMode ? t.auth.setupPasswordPlaceholder : t.auth.passwordPlaceholder}
+                      autoComplete={setupMode ? 'new-password' : 'current-password'}
+                      onKeyDown={(e) => setCaps(e.getModifierState('CapsLock'))}
+                      onKeyUp={(e) => setCaps(e.getModifierState('CapsLock'))}
+                      onBlur={() => setCaps(false)}
+                    />
+                  </Form.Item>
+                  <Button
+                    type="primary"
+                    htmlType="submit"
+                    block
+                    disabled={locked(lockLeft)}
+                    loading={phase === 'loading'}
+                    color={phase === 'success' ? 'green' : 'primary'}
+                    variant="solid"
+                    icon={phase === 'success' ? <CheckOutlined className="auth-check" /> : undefined}
+                    className={`auth-submit ${phase === 'success' ? 'is-success' : ''}`}
+                  >
+                    {submitLabel}
+                    {phase !== 'loading' && phase !== 'success' && <ArrowRightOutlined className="auth-arrow" />}
+                  </Button>
+                  <div className={`auth-progress ${phase === 'loading' ? 'on' : ''}`} aria-hidden="true" />
+                  {phase === 'success' && <p className="auth-entering">{t.auth.entering}</p>}
+                </Form>
+              ) : (
+                <div className={`auth-progress ${standaloneBusy || probingStandalone ? 'on' : ''}`} aria-hidden="true" />
+              )}
+            </>
+          ) : (
             <Form
               form={form}
               layout="vertical"
@@ -558,26 +968,29 @@ export function DesktopAuthPage({
 
               {/* Live connectivity probe feedback line */}
               <div className="desktop-probe-line" style={{ marginTop: -8, marginBottom: 14 }}>
-                {probing ? (
+                {probingRemote ? (
                   <span className="desktop-probe-status loading">
                     <span className="desktop-probe-dot" />
                     <span>{zh ? '正在探测 DaMail 服务...' : 'Probing DaMail server...'}</span>
                   </span>
-                ) : probe?.ok ? (
+                ) : remoteProbe?.ok ? (
                   <span className="desktop-probe-status ok">
                     <span className="desktop-probe-dot" />
                     <span>
                       {zh
-                        ? `已连通 · ${probe.latencyMs} ms${probe.needsSetup ? ' · 需初始化管理员' : ''}`
-                        : `Connected · ${probe.latencyMs} ms${probe.needsSetup ? ' · Setup required' : ''}`}
+                        ? `已连通 · ${remoteProbe.latencyMs} ms${remoteProbe.needsSetup ? ' · 需初始化管理员' : ''}`
+                        : `Connected · ${remoteProbe.latencyMs} ms${remoteProbe.needsSetup ? ' · Setup required' : ''}`}
                     </span>
                   </span>
-                ) : probe && !probe.ok ? (
+                ) : remoteProbe && !remoteProbe.ok ? (
                   <Flex align="center" justify="space-between" gap={8} style={{ width: '100%' }}>
                     <span className="desktop-probe-status err" style={{ flex: 1 }}>
                       <span className="desktop-probe-dot" />
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={probe.error ?? ''}>
-                        {probe.error}
+                      <span
+                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                        title={remoteProbe.error ?? ''}
+                      >
+                        {remoteProbe.error}
                       </span>
                     </span>
                     <Button
@@ -585,7 +998,7 @@ export function DesktopAuthPage({
                       size="small"
                       icon={<ReloadOutlined />}
                       style={{ padding: 0, height: 'auto', fontSize: 12 }}
-                      onClick={() => void runProbe(serverUrl, selectedProfileId)}
+                      onClick={() => void runRemoteProbe(serverUrl, selectedProfileId)}
                     >
                       {zh ? '重试' : 'Retry'}
                     </Button>
@@ -597,12 +1010,12 @@ export function DesktopAuthPage({
                 )}
               </div>
 
-              {hasSavedSession && probe?.username ? (
+              {hasSavedSession && remoteProbe?.username ? (
                 <div className="desktop-session-card">
                   <Flex align="center" justify="space-between" gap={12} style={{ marginBottom: 12 }}>
                     <div>
                       <Typography.Text strong style={{ display: 'block' }}>
-                        {zh ? `已保持登录会话 · ${probe.username}` : `Saved session · ${probe.username}`}
+                        {zh ? `已保持登录会话 · ${remoteProbe.username}` : `Saved session · ${remoteProbe.username}`}
                       </Typography.Text>
                       <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                         {zh ? '通过 Windows DPAPI 本地加密保存，无需重复输入密码' : 'Protected locally via Windows DPAPI'}
@@ -623,8 +1036,8 @@ export function DesktopAuthPage({
                     {phase === 'success'
                       ? t.auth.signedIn
                       : zh
-                        ? `直接进入邮箱（${probe.username}）`
-                        : `Enter Mailbox (${probe.username})`}
+                        ? `直接进入邮箱（${remoteProbe.username}）`
+                        : `Enter Mailbox (${remoteProbe.username})`}
                     {phase !== 'loading' && phase !== 'success' && <ArrowRightOutlined className="auth-arrow" />}
                   </Button>
                   <Flex justify="center" style={{ marginTop: 8 }}>
@@ -703,13 +1116,37 @@ export function DesktopAuthPage({
               <div className={`auth-progress ${phase === 'loading' ? 'on' : ''}`} aria-hidden="true" />
               {phase === 'success' && <p className="auth-entering">{t.auth.entering}</p>}
             </Form>
-          </div>
-        )}
+          )}
+        </div>
 
         <div className="auth-main-foot">
           DaMail Desktop v{desktopState.desktopVersion} · {t.auth.selfHosted}
         </div>
       </main>
+
+      <Drawer
+        open={logsDrawerOpen}
+        title={zh ? '本机引擎运行日志（已自动脱敏）' : 'Local Engine Logs (Redacted)'}
+        width={680}
+        onClose={() => setLogsDrawerOpen(false)}
+        extra={
+          <Button
+            size="small"
+            icon={<ReloadOutlined />}
+            onClick={() => void openLogsDrawer()}
+          >
+            {zh ? '刷新' : 'Refresh'}
+          </Button>
+        }
+      >
+        <pre className="desktop-log-viewer">
+          {engineLogs.length > 0
+            ? engineLogs.join('\n')
+            : zh
+              ? '暂无日志输出。'
+              : 'No log entries yet.'}
+        </pre>
+      </Drawer>
     </div>
   );
 }

@@ -45,9 +45,10 @@ import { DesktopSettingsNavPortal } from './components/DesktopSettingsNavPortal'
 import { DesktopSettingsPage } from './components/DesktopSettingsPage';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { ServerConnectionPage } from './components/ServerConnectionPage';
-import { desktopApi, hasTauri } from './desktop-api';
+import { desktopApi, hasTauri, listenDesktop } from './desktop-api';
 import { useDesktopSync } from './hooks/useDesktopSync';
-import type { DesktopState } from './types';
+import { formatTitleBarServerLabel } from './standalone-helpers';
+import type { DesktopState, StandaloneStatus } from './types';
 
 type AuthStatus = {
   needsSetup: boolean;
@@ -158,6 +159,34 @@ function DesktopMainApp() {
     void refreshDesktopState();
   }, [refreshDesktopState]);
 
+  useEffect(() => {
+    if (!hasTauri()) return;
+    let unlisten: (() => void) | null = null;
+    void listenDesktop<StandaloneStatus>('desktop:standalone-status', (nextStatus) => {
+      setDesktopState((prev) =>
+        prev
+          ? {
+              ...prev,
+              standalone: {
+                ...prev.standalone,
+                status: nextStatus,
+                mcpUrl:
+                  nextStatus.state === 'running' ? nextStatus.mcpUrl : prev.standalone.mcpUrl,
+              },
+            }
+          : prev,
+      );
+      if (nextStatus.state === 'running' || nextStatus.state === 'stopped' || nextStatus.state === 'error') {
+        void refreshDesktopState();
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [refreshDesktopState]);
+
   const activeServerUrl = desktopState?.activeServerUrl ?? null;
 
   const status = useQuery({
@@ -223,8 +252,20 @@ function DesktopMainApp() {
     (!status.isPending && !status.data?.user);
 
   const surface: 'auth' | 'shell' = showAuthScreen ? 'auth' : 'shell';
-  const serverLabel = desktopState?.activeProfileName || desktopState?.activeServerUrl || null;
   const zh = getLocale() === 'zh-CN';
+  const standalonePort =
+    desktopState?.standalone.status.state === 'running'
+      ? desktopState.standalone.status.port
+      : desktopState?.config.standalone.port ?? 8787;
+  const serverLabel = desktopState
+    ? formatTitleBarServerLabel({
+        mode: desktopState.config.mode,
+        standalonePort,
+        activeProfileName: desktopState.activeProfileName,
+        activeServerUrl: desktopState.activeServerUrl,
+        zh,
+      })
+    : null;
 
   return (
     <div className="desktop-root">

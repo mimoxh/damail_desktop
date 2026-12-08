@@ -30,7 +30,10 @@
     "publisher": "DaMail Desktop Community (mimoxh)",
     "copyright": "MIT License. Upstream DaMail Copyright (c) 2026 Karen.",
     "shortDescription": "Unofficial community Windows desktop client for DaMail",
-    "longDescription": "DaMail Desktop is a native all-in-one community Windows desktop client built with Tauri v2 for self-hosted DaMail servers with local loopback gateway, DPAPI cookie persistence, Windows 11 Fluent titlebar, tray, notifications, OTP helper, and mailto integration.",
+    "longDescription": "DaMail Desktop is a native all-in-one community Windows desktop client built with Tauri v2 supporting both remote self-hosted DaMail servers and a zero-Docker local standalone engine (embedded Node.js 22 + portable PostgreSQL 17 with pg_trgm and local MCP), with loopback gateway, DPAPI encryption, Windows 11 Fluent titlebar, tray, notifications, OTP helper, and mailto integration.",
+    "resources": {
+      "resources/standalone": "standalone"
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper",

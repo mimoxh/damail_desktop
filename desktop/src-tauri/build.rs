@@ -21,6 +21,16 @@ fn main() {
         "window_toggle_maximize",
         "window_close",
         "window_state",
+        "standalone_get_info",
+        "standalone_get_logs",
+        "standalone_start",
+        "standalone_stop",
+        "standalone_restart",
+        "activate_standalone",
+        "probe_standalone",
+        "standalone_update_port",
+        "standalone_export_master_key",
+        "standalone_open_data_dir",
     ];
 
     let attributes = tauri_build::Attributes::new()

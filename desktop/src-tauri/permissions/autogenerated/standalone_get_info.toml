@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-standalone-get-info"
+description = "Enables the standalone_get_info command without any pre-configured scope."
+commands.allow = ["standalone_get_info"]
+
+[[permission]]
+identifier = "deny-standalone-get-info"
+description = "Denies the standalone_get_info command without any pre-configured scope."
+commands.deny = ["standalone_get_info"]

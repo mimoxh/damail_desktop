@@ -10,6 +10,8 @@ import type {
   RecentOtpEntry,
   ServerProbeResult,
   ShortcutSettings,
+  StandaloneInfo,
+  StandaloneStatus,
   WindowStatePayload,
 } from './types';
 
@@ -52,6 +54,7 @@ export const desktopApi = {
     url: string;
     note?: string;
     clearSession?: boolean;
+    stopStandalone?: boolean;
   }) =>
     invokeDesktop<ServerProbeResult>('activate_server', {
       input: {
@@ -60,6 +63,7 @@ export const desktopApi = {
         url: input.url,
         note: input.note ?? '',
         clearSession: Boolean(input.clearSession),
+        stopStandalone: input.stopStandalone ?? true,
       },
     }),
   disconnectServer: (clearSession = false) =>
@@ -87,4 +91,21 @@ export const desktopApi = {
   windowToggleMaximize: () => invokeDesktop<boolean>('window_toggle_maximize'),
   windowClose: () => invokeDesktop<void>('window_close'),
   windowState: () => invokeDesktop<WindowStatePayload>('window_state'),
+  standaloneGetInfo: () => invokeDesktop<StandaloneInfo>('standalone_get_info'),
+  standaloneGetLogs: () => invokeDesktop<string[]>('standalone_get_logs'),
+  standaloneStart: (port?: number | null) =>
+    invokeDesktop<StandaloneStatus>('standalone_start', { port: port ?? null }),
+  standaloneStop: () => invokeDesktop<StandaloneStatus>('standalone_stop'),
+  standaloneRestart: (port?: number | null) =>
+    invokeDesktop<StandaloneStatus>('standalone_restart', { port: port ?? null }),
+  activateStandalone: (input?: { port?: number | null; clearSession?: boolean }) =>
+    invokeDesktop<ServerProbeResult>('activate_standalone', {
+      port: input?.port ?? null,
+      clearSession: Boolean(input?.clearSession),
+    }),
+  probeStandalone: () => invokeDesktop<ServerProbeResult>('probe_standalone'),
+  standaloneUpdatePort: (port: number) =>
+    invokeDesktop<DesktopConfig>('standalone_update_port', { port }),
+  standaloneExportMasterKey: () => invokeDesktop<string>('standalone_export_master_key'),
+  standaloneOpenDataDir: () => invokeDesktop<void>('standalone_open_data_dir'),
 };

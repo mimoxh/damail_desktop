@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-standalone-restart"
+description = "Enables the standalone_restart command without any pre-configured scope."
+commands.allow = ["standalone_restart"]
+
+[[permission]]
+identifier = "deny-standalone-restart"
+description = "Denies the standalone_restart command without any pre-configured scope."
+commands.deny = ["standalone_restart"]

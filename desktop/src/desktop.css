@@ -137,7 +137,7 @@ body,
   align-items: center;
   gap: 6px;
   cursor: pointer;
-  max-width: 240px;
+  max-width: 280px;
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 .win-node-pill:hover {
@@ -301,10 +301,25 @@ body,
 }
 
 .desktop-standalone-card {
-  padding: 20px;
-  border-radius: calc(14px * var(--mh-r));
-  border: 1px dashed var(--ant-color-border);
+  padding: 16px 18px;
+  border-radius: calc(12px * var(--mh-r));
+  border: 1px solid var(--ant-color-border-secondary);
   background: var(--ant-color-fill-quaternary);
+}
+
+.desktop-log-viewer {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--ant-color-border-secondary);
+  background: var(--ant-color-fill-quaternary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Cascadia Mono', monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 68vh;
+  overflow: auto;
 }
 
 /* ───────────────────── Native Desktop Settings Page ───────────────────── */

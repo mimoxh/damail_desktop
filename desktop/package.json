@@ -6,9 +6,10 @@
   "description": "DaMail Desktop — Native all-in-one community Windows desktop client for DaMail (Tauri v2)",
   "license": "MIT",
   "scripts": {
+    "prepare:runtime": "node scripts/prepare-standalone-runtime.mjs",
     "build:frontend": "pnpm run typecheck && vite build",
     "dev": "tauri dev",
-    "build": "pnpm run build:frontend && tauri build",
+    "build": "pnpm run prepare:runtime && pnpm run build:frontend && tauri build",
     "typecheck": "tsc --noEmit",
     "test:ui": "node --test test/*.test.ts",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",

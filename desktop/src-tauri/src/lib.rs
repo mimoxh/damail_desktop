@@ -5,6 +5,7 @@ pub mod gateway;
 pub mod mailto;
 pub mod notifications;
 pub mod probe;
+pub mod standalone;
 pub mod tray_icon;
 pub mod updates;
 pub mod url_guard;
@@ -46,6 +47,10 @@ use notifications::{
     RecentNotificationEntry, RecentOtpEntry, ToastActivation,
 };
 use probe::{probe_damail_server_with_cookie, ServerProbeResult};
+use standalone::{
+    validate_standalone_port, StandaloneInfo, StandaloneManager, StandaloneStatus,
+    STANDALONE_PROFILE_ID,
+};
 use tray_icon::{build_tray_image, TrayBadgeState};
 use updates::{
     check_for_desktop_update, DesktopUpdateInfo, DESKTOP_ISSUES_URL, DESKTOP_RELEASES_URL,
@@ -95,6 +100,7 @@ struct DesktopStateResponse {
     autostart_actual: bool,
     active_server_url: Option<String>,
     active_profile_name: Option<String>,
+    standalone: StandaloneInfo,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -125,6 +131,9 @@ struct ActivateServerInput {
     /// When true, clears this profile's saved DPAPI session cookie first (used by "Switch account").
     #[serde(default)]
     clear_session: bool,
+    /// When switching from Standalone to Remote, stop the local engine to free RAM (defaults to true).
+    #[serde(default)]
+    stop_standalone: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -147,6 +156,7 @@ struct AppState {
     config_path: PathBuf,
     gateway: Arc<GatewayState>,
     cookies: Arc<ProfileCookieStore>,
+    standalone: Arc<StandaloneManager>,
     /// Ephemeral runtime-only server URL override (used ONLY under `smoke-test` feature; never persisted).
     runtime_server_override: Mutex<Option<String>>,
     shortcut_error: Mutex<Option<String>>,
@@ -169,11 +179,11 @@ impl AppState {
         if let Some(ephemeral) = self.runtime_server_override.lock().unwrap().clone() {
             return Some(ephemeral);
         }
-        self.config
-            .lock()
-            .unwrap()
-            .active_profile()
-            .map(|p| p.url.clone())
+        let cfg = self.config();
+        match cfg.mode {
+            ConnectionMode::Standalone => self.standalone.running_base_url(),
+            ConnectionMode::Remote => cfg.active_profile().map(|p| p.url.clone()),
+        }
     }
 
     fn update_config(&self, f: impl FnOnce(&mut DesktopConfig)) -> Result<DesktopConfig, String> {
@@ -192,13 +202,24 @@ impl AppState {
             return;
         }
         let cfg = self.config();
-        if cfg.mode == ConnectionMode::Remote {
-            if let Some(profile) = cfg.active_profile() {
-                self.gateway.set_active_upstream(Some(ActiveUpstream {
-                    profile_id: profile.id.clone(),
-                    base_url: profile.url.clone(),
-                }));
-                return;
+        match cfg.mode {
+            ConnectionMode::Standalone => {
+                if let Some(base_url) = self.standalone.running_base_url() {
+                    self.gateway.set_active_upstream(Some(ActiveUpstream {
+                        profile_id: STANDALONE_PROFILE_ID.into(),
+                        base_url,
+                    }));
+                    return;
+                }
+            }
+            ConnectionMode::Remote => {
+                if let Some(profile) = cfg.active_profile() {
+                    self.gateway.set_active_upstream(Some(ActiveUpstream {
+                        profile_id: profile.id.clone(),
+                        base_url: profile.url.clone(),
+                    }));
+                    return;
+                }
             }
         }
         self.gateway.set_active_upstream(None);
@@ -731,10 +752,19 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
     *state.pending_approval_total.lock().unwrap() = pending;
 
     let cfg = state.config();
-    let profile_name = cfg
-        .active_profile()
-        .map(|p| p.name.clone())
-        .unwrap_or_else(|| "未连接".into());
+    let profile_name = match cfg.mode {
+        ConnectionMode::Standalone => {
+            if state.standalone.running_base_url().is_some() {
+                format!("本机服务 · 127.0.0.1:{}", cfg.standalone.port)
+            } else {
+                "本机服务（未启动）".into()
+            }
+        }
+        ConnectionMode::Remote => cfg
+            .active_profile()
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "未连接".into()),
+    };
     let dnd_suffix = if cfg.notifications.do_not_disturb {
         "（免打扰）"
     } else {
@@ -861,7 +891,16 @@ fn get_desktop_state(
     ensure_main_gateway_origin(&window, &state)?;
     let cfg = state.config();
     let active_server_url = state.active_server_url();
-    let active_profile_name = cfg.active_profile().map(|p| p.name.clone());
+    let standalone_info = state
+        .standalone
+        .info(cfg.standalone.port, cfg.standalone.data_dir.as_deref());
+    let active_profile_name = match cfg.mode {
+        ConnectionMode::Standalone => Some(format!("127.0.0.1:{}", match standalone_info.status {
+            StandaloneStatus::Running { port, .. } => port,
+            _ => cfg.standalone.port,
+        })),
+        ConnectionMode::Remote => cfg.active_profile().map(|p| p.name.clone()),
+    };
     let shortcut_error = state.shortcut_error.lock().unwrap().clone();
     let (recent_codes, recent_notifications) = {
         let tracker = state.tracker.lock().unwrap();
@@ -886,6 +925,7 @@ fn get_desktop_state(
         autostart_actual,
         active_server_url,
         active_profile_name,
+        standalone: standalone_info,
     })
 }
 
@@ -1032,7 +1072,10 @@ async fn activate_server(
         });
 
     *state.runtime_server_override.lock().unwrap() = None;
-    let switched = state.config().active_profile_id.as_deref() != Some(target_id.as_str());
+    let prev_cfg = state.config();
+    let was_standalone = prev_cfg.mode == ConnectionMode::Standalone;
+    let switched = was_standalone
+        || prev_cfg.active_profile_id.as_deref() != Some(target_id.as_str());
     if switched || input.clear_session {
         state.tracker.lock().unwrap().reset();
     }
@@ -1060,6 +1103,9 @@ async fn activate_server(
     });
 
     state.sync_gateway_upstream();
+    if was_standalone && input.stop_standalone.unwrap_or(true) {
+        let _ = state.standalone.stop().await;
+    }
     update_tray_and_badge(&app, 0, 0);
     let _ = app.emit("desktop:state-changed", ());
     Ok(probe)
@@ -1073,17 +1119,31 @@ fn disconnect_server(
     clear_session: Option<bool>,
 ) -> Result<DesktopConfig, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    let prev = state.config();
     if clear_session.unwrap_or(false) {
-        if let Some(pid) = state.config().active_profile_id {
-            let _ = state.cookies.clear_profile(&pid);
+        match prev.mode {
+            ConnectionMode::Standalone => {
+                let _ = state.cookies.clear_profile(STANDALONE_PROFILE_ID);
+            }
+            ConnectionMode::Remote => {
+                if let Some(pid) = prev.active_profile_id {
+                    let _ = state.cookies.clear_profile(&pid);
+                }
+            }
         }
     }
     *state.runtime_server_override.lock().unwrap() = None;
     state.tracker.lock().unwrap().reset();
     let cfg = state.update_config(|cfg| {
-        cfg.active_profile_id = None;
+        if cfg.mode == ConnectionMode::Remote {
+            cfg.active_profile_id = None;
+        }
     })?;
-    state.sync_gateway_upstream();
+    if cfg.mode == ConnectionMode::Standalone {
+        state.gateway.bump_upstream_generation();
+    } else {
+        state.sync_gateway_upstream();
+    }
     update_tray_and_badge(&app, 0, 0);
     let _ = app.emit("desktop:state-changed", ());
     Ok(cfg)
@@ -1377,6 +1437,223 @@ fn window_state(
     })
 }
 
+// ───────────────────────── Standalone Local Engine Commands ─────────────────────────
+
+#[tauri::command]
+fn standalone_get_info(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<StandaloneInfo, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let cfg = state.config();
+    Ok(state
+        .standalone
+        .info(cfg.standalone.port, cfg.standalone.data_dir.as_deref()))
+}
+
+#[tauri::command]
+fn standalone_get_logs(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    Ok(state.standalone.logs())
+}
+
+#[tauri::command]
+async fn standalone_start(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    port: Option<u16>,
+) -> Result<StandaloneStatus, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    if let Some(p) = port {
+        let valid = validate_standalone_port(p)?;
+        state.update_config(|cfg| {
+            cfg.standalone.port = valid;
+        })?;
+    }
+    let cfg = state.config();
+    let status = state
+        .standalone
+        .start(cfg.standalone.port, cfg.standalone.data_dir.as_deref())
+        .await?;
+    state.sync_gateway_upstream();
+    let unread = *state.unread_total.lock().unwrap();
+    let pending = *state.pending_approval_total.lock().unwrap();
+    update_tray_and_badge(&app, unread, pending);
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(status)
+}
+
+#[tauri::command]
+async fn standalone_stop(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<StandaloneStatus, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let status = state.standalone.stop().await;
+    if state.config().mode == ConnectionMode::Standalone {
+        state.tracker.lock().unwrap().reset();
+        state.sync_gateway_upstream();
+        update_tray_and_badge(&app, 0, 0);
+    }
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(status)
+}
+
+#[tauri::command]
+async fn standalone_restart(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    port: Option<u16>,
+) -> Result<StandaloneStatus, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    if let Some(p) = port {
+        let valid = validate_standalone_port(p)?;
+        state.update_config(|cfg| {
+            cfg.standalone.port = valid;
+        })?;
+    }
+    let cfg = state.config();
+    let status = state
+        .standalone
+        .restart(cfg.standalone.port, cfg.standalone.data_dir.as_deref())
+        .await?;
+    state.sync_gateway_upstream();
+    let unread = *state.unread_total.lock().unwrap();
+    let pending = *state.pending_approval_total.lock().unwrap();
+    update_tray_and_badge(&app, unread, pending);
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(status)
+}
+
+#[tauri::command]
+async fn probe_standalone(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<ServerProbeResult, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let Some(base_url) = state.standalone.running_base_url() else {
+        let port = state.config().standalone.port;
+        return Ok(ServerProbeResult {
+            ok: false,
+            normalized_url: format!("http://127.0.0.1:{port}"),
+            is_damail: false,
+            latency_ms: 0,
+            needs_setup: None,
+            logged_in: false,
+            username: None,
+            http_status: None,
+            error: Some("本机引擎尚未运行".into()),
+        });
+    };
+    let cookie_hdr = state.cookies.cookie_header_for(STANDALONE_PROFILE_ID);
+    Ok(probe_damail_server_with_cookie(&base_url, cookie_hdr.as_deref()).await)
+}
+
+#[tauri::command]
+async fn activate_standalone(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    port: Option<u16>,
+    clear_session: Option<bool>,
+) -> Result<ServerProbeResult, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    if let Some(p) = port {
+        let valid = validate_standalone_port(p)?;
+        state.update_config(|cfg| {
+            cfg.standalone.port = valid;
+        })?;
+    }
+
+    let clear = clear_session.unwrap_or(false);
+    if clear {
+        let _ = state.cookies.clear_profile(STANDALONE_PROFILE_ID);
+        state.gateway.bump_upstream_generation();
+    }
+
+    let prev_cfg = state.config();
+    let switched = prev_cfg.mode != ConnectionMode::Standalone;
+
+    let status = state
+        .standalone
+        .start(
+            prev_cfg.standalone.port,
+            prev_cfg.standalone.data_dir.as_deref(),
+        )
+        .await?;
+
+    let base_url = status
+        .running_base_url()
+        .ok_or_else(|| "本机引擎未能进入运行状态".to_string())?;
+
+    let cookie_hdr = state.cookies.cookie_header_for(STANDALONE_PROFILE_ID);
+    let probe = probe_damail_server_with_cookie(&base_url, cookie_hdr.as_deref()).await;
+    if !probe.ok {
+        return Ok(probe);
+    }
+
+    *state.runtime_server_override.lock().unwrap() = None;
+    if switched || clear {
+        state.tracker.lock().unwrap().reset();
+    }
+
+    let _ = state.update_config(|cfg| {
+        cfg.mode = ConnectionMode::Standalone;
+    });
+
+    state.sync_gateway_upstream();
+    update_tray_and_badge(&app, 0, 0);
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(probe)
+}
+
+#[tauri::command]
+fn standalone_update_port(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    port: u16,
+) -> Result<DesktopConfig, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let valid = validate_standalone_port(port)?;
+    let cfg = state.update_config(|cfg| {
+        cfg.standalone.port = valid;
+    })?;
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn standalone_export_master_key(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let cfg = state.config();
+    state
+        .standalone
+        .export_master_key(cfg.standalone.data_dir.as_deref())
+}
+
+#[tauri::command]
+fn standalone_open_data_dir(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let cfg = state.config();
+    let dir = state
+        .standalone
+        .resolve_data_dir(cfg.standalone.data_dir.as_deref());
+    win::open_folder_in_explorer(&dir)
+}
+
 // ───────────────────────── Tray & Window Bounds Debounce ─────────────────────────
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -1629,6 +1906,16 @@ pub fn run() {
             window_toggle_maximize,
             window_close,
             window_state,
+            standalone_get_info,
+            standalone_get_logs,
+            standalone_start,
+            standalone_stop,
+            standalone_restart,
+            activate_standalone,
+            probe_standalone,
+            standalone_update_port,
+            standalone_export_master_key,
+            standalone_open_data_dir,
         ])
         .setup(move |app| {
             // Register portable per-user HKCU AppUserModelId + icon so WinRT Toast works even uninstalled
@@ -1650,7 +1937,10 @@ pub fn run() {
                 icon_cache.as_deref(),
             );
 
-            let config_dir = app.path().app_config_dir()?;
+            let config_dir = std::env::var_os("DAMAIL_DESKTOP_DATA_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or(app.path().app_config_dir()?);
             let config_path = config_dir.join("desktop-config.json");
             let cookies_path = config_dir.join("cookies.dpapi");
 
@@ -1718,14 +2008,39 @@ pub fn run() {
                     .permission("allow-window-minimize")
                     .permission("allow-window-toggle-maximize")
                     .permission("allow-window-close")
-                    .permission("allow-window-state"),
+                    .permission("allow-window-state")
+                    .permission("allow-standalone-get-info")
+                    .permission("allow-standalone-get-logs")
+                    .permission("allow-standalone-start")
+                    .permission("allow-standalone-stop")
+                    .permission("allow-standalone-restart")
+                    .permission("allow-activate-standalone")
+                    .permission("allow-probe-standalone")
+                    .permission("allow-standalone-update-port")
+                    .permission("allow-standalone-export-master-key")
+                    .permission("allow-standalone-open-data-dir"),
             )?;
+
+            let standalone_dir = config_dir.join("standalone");
+            let resource_dir = app.path().resource_dir().ok();
+            let standalone = Arc::new(StandaloneManager::new(standalone_dir, resource_dir));
+            let app_handle_status = app.handle().clone();
+            standalone.set_status_callback(Arc::new(move |status| {
+                let _ = app_handle_status.emit("desktop:standalone-status", status);
+                let _ = app_handle_status.emit("desktop:state-changed", ());
+            }));
+
+            let should_autostart_standalone =
+                cfg.mode == ConnectionMode::Standalone && runtime_override.is_none();
+            let standalone_autostart_port = cfg.standalone.port;
+            let standalone_autostart_dir = cfg.standalone.data_dir.clone();
 
             let app_state = AppState {
                 config: Mutex::new(cfg),
                 config_path,
                 gateway: Arc::clone(&gateway),
                 cookies,
+                standalone: Arc::clone(&standalone),
                 runtime_server_override: Mutex::new(runtime_override),
                 shortcut_error: Mutex::new(None),
                 tracker: Mutex::new(NotificationTracker::default()),
@@ -1744,6 +2059,26 @@ pub fn run() {
             }
 
             app.manage(app_state);
+
+            // Auto-start standalone local engine on cold launch when Standalone mode was active
+            if should_autostart_standalone {
+                let boot_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = boot_handle.state::<AppState>();
+                    let start_res = state
+                        .standalone
+                        .start(
+                            standalone_autostart_port,
+                            standalone_autostart_dir.as_deref(),
+                        )
+                        .await;
+                    if start_res.is_ok() {
+                        state.sync_gateway_upstream();
+                        update_tray_and_badge(&boot_handle, 0, 0);
+                    }
+                    let _ = boot_handle.emit("desktop:state-changed", ());
+                });
+            }
 
             let gw_origin_nav = gateway_origin.clone();
             let gw_origin_new = gateway_origin.clone();
@@ -1907,6 +2242,7 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             flush_window_bounds_now(app_handle);
+            app_handle.state::<AppState>().standalone.stop_blocking_for_exit();
         }
     });
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-standalone-export-master-key"
+description = "Enables the standalone_export_master_key command without any pre-configured scope."
+commands.allow = ["standalone_export_master_key"]
+
+[[permission]]
+identifier = "deny-standalone-export-master-key"
+description = "Denies the standalone_export_master_key command without any pre-configured scope."
+commands.deny = ["standalone_export_master_key"]

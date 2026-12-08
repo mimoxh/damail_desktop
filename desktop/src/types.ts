@@ -40,6 +40,33 @@ export interface StandaloneReservation {
   dataDir: string | null;
 }
 
+export type StandaloneStatus =
+  | { state: 'stopped' }
+  | { state: 'initializingDb' }
+  | { state: 'startingPostgres' }
+  | { state: 'startingServer' }
+  | {
+      state: 'running';
+      port: number;
+      pgPort: number;
+      pid: number;
+      mcpUrl: string;
+      startedAt: number;
+    }
+  | { state: 'stopping' }
+  | { state: 'error'; stage: string; message: string };
+
+export interface StandaloneInfo {
+  status: StandaloneStatus;
+  runtimeAvailable: boolean;
+  runtimeError: string | null;
+  configuredPort: number;
+  dataDir: string;
+  dataSizeBytes: number;
+  mcpUrl: string;
+  hasMasterKey: boolean;
+}
+
 export interface DesktopConfig {
   schemaVersion: number;
   mode: ConnectionMode;
@@ -99,6 +126,7 @@ export interface DesktopState {
   autostartActual: boolean;
   activeServerUrl: string | null;
   activeProfileName: string | null;
+  standalone: StandaloneInfo;
 }
 
 export interface WindowStatePayload {

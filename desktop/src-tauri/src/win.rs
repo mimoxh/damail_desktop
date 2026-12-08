@@ -42,6 +42,48 @@ pub fn open_external_browser(raw_url: &str) -> Result<(), String> {
     }
 }
 
+/// Open a local folder in Windows File Explorer via `ShellExecuteW` (creating it if missing).
+pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        std::fs::create_dir_all(path)
+            .map_err(|e| format!("无法创建目录 {}: {e}", path.display()))?;
+    }
+    if !path.is_dir() {
+        return Err(format!("目标路径不是文件夹: {}", path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::{HSTRING, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb = HSTRING::from("explore");
+        let target = HSTRING::from(path.as_os_str());
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (result.0 as isize) <= 32 {
+            return Err(format!(
+                "无法打开文件资源管理器（ShellExecuteW 返回 {:?}）",
+                result.0
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err("当前构建仅支持 Windows 文件资源管理器打开".into())
+    }
+}
+
 /// Atomically replace `dst` with `src` without an intermediate delete window.
 /// On Windows uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
 pub fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {

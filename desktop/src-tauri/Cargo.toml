@@ -32,7 +32,7 @@ percent-encoding = "2"
 regex = "1"
 png = "0.17"
 arboard = "3"
-tokio = { version = "1", features = ["macros", "time", "net", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["macros", "time", "net", "rt-multi-thread", "sync", "process", "io-util"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 http = "1"
@@ -55,8 +55,10 @@ windows = { version = "0.62", features = [
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_JobObjects",
   "Win32_System_Memory",
   "Win32_System_SystemInformation",
+  "Win32_System_Threading",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

@@ -28,3 +28,6 @@ desktop/node_modules/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 desktop/src-tauri/assets/bridge.js
+desktop/.runtime-cache/
+desktop/src-tauri/resources/standalone/*
+!desktop/src-tauri/resources/standalone/.gitkeep

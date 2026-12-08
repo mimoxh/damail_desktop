@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-standalone-get-logs"
+description = "Enables the standalone_get_logs command without any pre-configured scope."
+commands.allow = ["standalone_get_logs"]
+
+[[permission]]
+identifier = "deny-standalone-get-logs"
+description = "Denies the standalone_get_logs command without any pre-configured scope."
+commands.deny = ["standalone_get_logs"]
