@@ -1,0 +1,303 @@
+import { DisconnectOutlined, WarningOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Button, Flex, Result, Space, Spin, Typography } from 'antd';
+import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
+import { api, type CurrentUser } from '@web/api';
+import { getLocale, isLocale, setLocale } from '@web/i18n';
+import { AppLayout } from '@web/components/AppLayout';
+import { ContactsPage } from '@web/pages/ContactsPage';
+import { DashboardPage } from '@web/pages/DashboardPage';
+import { MailPage } from '@web/pages/MailPage';
+import { OAuthResultPage } from '@web/pages/OAuthResultPage';
+import { OutboxPage } from '@web/pages/OutboxPage';
+import { OverviewPage } from '@web/pages/OverviewPage';
+import { ReportsPage } from '@web/pages/ReportsPage';
+import { SubscriptionsPage } from '@web/pages/SubscriptionsPage';
+import { AiSettingsPage } from '@web/pages/ai/AiSettingsPage';
+import { AiRequestsPage, AiStatsPage } from '@web/pages/ai/AiUsage';
+import { AnalysisPage } from '@web/pages/ai/AnalysisPage';
+import { ChannelsPage } from '@web/pages/ai/ChannelsPage';
+import { LabelsPage } from '@web/pages/ai/LabelsPage';
+import { PromptsPage } from '@web/pages/ai/PromptsPage';
+import { RulesPage } from '@web/pages/ai/RulesPage';
+import { SecurityBrandsPage } from '@web/pages/ai/security/BrandsPage';
+import { SecurityModePage } from '@web/pages/ai/security/ModePage';
+import { SecurityRulesPage } from '@web/pages/ai/security/RulesPage';
+import { SecurityTrustedPage } from '@web/pages/ai/security/TrustedPage';
+import { DeliveriesPage } from '@web/pages/notify/DeliveriesPage';
+import { AboutPage } from '@web/pages/settings/AboutPage';
+import { AccountsPage } from '@web/pages/settings/AccountsPage';
+import { ApiKeysPage } from '@web/pages/settings/ApiKeysPage';
+import { AppearancePage } from '@web/pages/settings/AppearancePage';
+import { AuditLogsPage } from '@web/pages/settings/AuditLogsPage';
+import { ChangelogPage } from '@web/pages/settings/ChangelogPage';
+import { LanguagePage } from '@web/pages/settings/LanguagePage';
+import { McpConnectPage } from '@web/pages/settings/McpConnectPage';
+import { McpAuthorizationsPage, McpOAuthSettingsPage } from '@web/pages/settings/McpOAuthPages';
+import { OAuthAppsPage } from '@web/pages/settings/OAuthAppsPage';
+import { ProxiesPage } from '@web/pages/settings/ProxiesPage';
+import { DesktopAuthPage } from './components/DesktopAuthPage';
+import { DesktopSettingsNavPortal } from './components/DesktopSettingsNavPortal';
+import { DesktopSettingsPage } from './components/DesktopSettingsPage';
+import { DesktopTitleBar } from './components/DesktopTitleBar';
+import { desktopApi, hasTauri } from './desktop-api';
+import { useDesktopSync } from './hooks/useDesktopSync';
+import type { DesktopState } from './types';
+
+type AuthStatus = {
+  needsSetup: boolean;
+  user: CurrentUser | null;
+  desktopNoServer?: boolean;
+};
+
+interface ErrorBoundaryProps {
+  children: ReactNode;
+  onReset: () => void;
+  onSwitchServer: () => void;
+}
+
+interface ErrorBoundaryState {
+  error: Error | null;
+}
+
+class DesktopErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('[DaMail Desktop] Render error:', error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    const zh = getLocale() === 'zh-CN';
+    return (
+      <Flex align="center" justify="center" style={{ height: '100%', padding: 24, overflow: 'auto' }}>
+        <Result
+          icon={<WarningOutlined style={{ color: 'var(--ant-color-warning)' }} />}
+          title={zh ? '界面渲染出现异常' : 'Something went wrong'}
+          subTitle={this.state.error.message}
+          extra={
+            <Space>
+              <Button
+                type="primary"
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onReset();
+                }}
+              >
+                {zh ? '重试' : 'Retry'}
+              </Button>
+              <Button
+                onClick={() => {
+                  this.setState({ error: null });
+                  this.props.onSwitchServer();
+                }}
+              >
+                {zh ? '切换服务器' : 'Switch Server'}
+              </Button>
+            </Space>
+          }
+        />
+      </Flex>
+    );
+  }
+}
+
+export function DesktopApp() {
+  const { pathname } = useLocation();
+  // OAuth result popup window: render directly without frameless main titlebar chrome
+  if (pathname === '/oauth/result') {
+    return <OAuthResultPage />;
+  }
+  return <DesktopMainApp />;
+}
+
+function DesktopMainApp() {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
+  const [switchingServer, setSwitchingServer] = useState(false);
+
+  const refreshDesktopState = useCallback(async () => {
+    if (!hasTauri()) return;
+    try {
+      const next = await desktopApi.getState();
+      setDesktopState(next);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshDesktopState();
+  }, [refreshDesktopState]);
+
+  const activeServerUrl = desktopState?.activeServerUrl ?? null;
+
+  const status = useQuery({
+    queryKey: ['auth'],
+    queryFn: () => api<AuthStatus>('/api/auth/status'),
+    enabled: !hasTauri() || desktopState !== null,
+    retry: 0,
+  });
+
+  useEffect(() => {
+    if (desktopState !== null) {
+      void qc.invalidateQueries({ queryKey: ['auth'] });
+    }
+  }, [activeServerUrl, desktopState !== null, qc]);
+
+  const savedLocale = status.data?.user?.locale;
+  useEffect(() => {
+    if (isLocale(savedLocale) && savedLocale !== getLocale()) {
+      setLocale(savedLocale);
+    }
+  }, [savedLocale]);
+
+  const loggedIn = Boolean(
+    !switchingServer && !status.data?.desktopNoServer && status.data?.user && desktopState?.activeServerUrl,
+  );
+
+  const { serverOffline, retrySync } = useDesktopSync({
+    loggedIn,
+    serverKey: desktopState?.activeServerUrl ?? null,
+    onRefreshDesktopState: refreshDesktopState,
+    onSwitchServer: () => setSwitchingServer(true),
+  });
+
+  const showAuthScreen =
+    switchingServer ||
+    !desktopState?.activeServerUrl ||
+    status.data?.desktopNoServer ||
+    (!status.isPending && !status.data?.user);
+
+  const surface: 'auth' | 'shell' = showAuthScreen ? 'auth' : 'shell';
+  const serverLabel = desktopState?.activeProfileName || desktopState?.activeServerUrl || null;
+  const zh = getLocale() === 'zh-CN';
+
+  return (
+    <div className="desktop-root">
+      <DesktopTitleBar
+        surface={surface}
+        serverLabel={loggedIn ? serverLabel : null}
+        serverOffline={serverOffline}
+        onClickServerNode={() => navigate('/settings/desktop')}
+      />
+
+      {loggedIn && serverOffline && (
+        <div className="desktop-offline-banner" role="status">
+          <Space size={8}>
+            <DisconnectOutlined style={{ color: 'var(--ant-color-warning)' }} />
+            <Typography.Text style={{ fontSize: 12.5 }}>
+              {zh
+                ? `与 DaMail 服务器（${serverLabel ?? ''}）暂时断开连接`
+                : `Connection lost to DaMail server (${serverLabel ?? ''})`}
+            </Typography.Text>
+          </Space>
+          <Space size={8}>
+            <Button size="small" onClick={() => void retrySync()}>
+              {zh ? '立即重试' : 'Retry'}
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              onClick={() => {
+                setSwitchingServer(true);
+              }}
+            >
+              {zh ? '切换服务器' : 'Switch Server'}
+            </Button>
+          </Space>
+        </div>
+      )}
+
+      <div className="desktop-stage">
+        <DesktopErrorBoundary
+          onReset={() => {
+            navigate('/');
+            void qc.invalidateQueries();
+          }}
+          onSwitchServer={() => setSwitchingServer(true)}
+        >
+        {!desktopState || (status.isPending && !switchingServer && desktopState.activeServerUrl) ? (
+          <Flex align="center" justify="center" style={{ height: '100%' }}>
+            <Spin size="large" />
+          </Flex>
+        ) : showAuthScreen ? (
+          <DesktopAuthPage
+            desktopState={desktopState}
+            onRefreshDesktopState={refreshDesktopState}
+            onEntered={() => {
+              setSwitchingServer(false);
+              void qc.invalidateQueries({ queryKey: ['auth'] });
+            }}
+          />
+        ) : (
+          <>
+            <DesktopSettingsNavPortal />
+            <Routes>
+              <Route path="/settings/ai" element={<Navigate to="/ai/models" replace />} />
+              <Route path="/settings/analysis" element={<Navigate to="/ai/analysis" replace />} />
+              <Route path="/settings/channels" element={<Navigate to="/notify/channels" replace />} />
+              <Route path="/ai/channels" element={<Navigate to="/notify/channels" replace />} />
+              <Route path="/settings/rules" element={<Navigate to="/ai/rules" replace />} />
+              <Route path="/settings/audit" element={<Navigate to="/audit" replace />} />
+              <Route element={<AppLayout username={status.data!.user!.username} />}>
+                <Route path="/" element={<OverviewPage username={status.data!.user!.username} />} />
+                <Route path="/mail" element={<MailPage />} />
+                <Route path="/outbox" element={<OutboxPage />} />
+                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route path="/subscriptions" element={<SubscriptionsPage />} />
+                <Route path="/contacts" element={<ContactsPage />} />
+                <Route path="/reports" element={<ReportsPage />} />
+                <Route path="/reports/:id" element={<ReportsPage />} />
+                <Route path="/settings/appearance" element={<AppearancePage />} />
+                <Route path="/settings/language" element={<LanguagePage />} />
+                <Route
+                  path="/settings/desktop"
+                  element={
+                    <DesktopSettingsPage
+                      desktopState={desktopState}
+                      onRefreshDesktopState={refreshDesktopState}
+                      onSwitchToAuth={() => setSwitchingServer(true)}
+                    />
+                  }
+                />
+                <Route path="/settings/accounts" element={<AccountsPage />} />
+                <Route path="/settings/oauth" element={<OAuthAppsPage />} />
+                <Route path="/settings/proxies" element={<ProxiesPage />} />
+                <Route path="/settings/mcp" element={<McpConnectPage />} />
+                <Route path="/settings/api" element={<ApiKeysPage />} />
+                <Route path="/settings/mcp-oauth" element={<McpOAuthSettingsPage />} />
+                <Route path="/settings/mcp-authorizations" element={<McpAuthorizationsPage />} />
+                <Route path="/settings/about" element={<AboutPage />} />
+                <Route path="/settings/changelog" element={<ChangelogPage />} />
+                <Route path="/audit" element={<AuditLogsPage />} />
+                <Route path="/ai/models" element={<AiSettingsPage />} />
+                <Route path="/ai/analysis" element={<AnalysisPage />} />
+                <Route path="/ai/labels" element={<LabelsPage />} />
+                <Route path="/ai/prompts" element={<PromptsPage />} />
+                <Route path="/ai/rules" element={<RulesPage />} />
+                <Route path="/ai/requests" element={<AiRequestsPage />} />
+                <Route path="/ai/stats" element={<AiStatsPage />} />
+                <Route path="/security" element={<SecurityModePage />} />
+                <Route path="/security/rules" element={<SecurityRulesPage />} />
+                <Route path="/security/brands" element={<SecurityBrandsPage />} />
+                <Route path="/security/trusted" element={<SecurityTrustedPage />} />
+                <Route path="/notify/channels" element={<ChannelsPage />} />
+                <Route path="/notify/deliveries" element={<DeliveriesPage />} />
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Route>
+            </Routes>
+          </>
+        )}
+        </DesktopErrorBoundary>
+      </div>
+    </div>
+  );
+}

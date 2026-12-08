@@ -1,0 +1,371 @@
+/*
+ * DaMail Desktop Native All-in-One Frame & Windows 11 Segoe Fluent Caption Controls.
+ * Strictly complements upstream ../web/src/styles.css without modifying upstream files.
+ */
+
+html,
+body,
+#root {
+  height: 100vh;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+.desktop-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--ant-color-bg-container);
+}
+
+.desktop-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+/* Ensure upstream .auth-page fits cleanly inside .desktop-stage (100% height, zero double scroll) */
+.desktop-stage .auth-page {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* ───────────────────── Windows 11 Fluent Titlebar (32px) ───────────────────── */
+
+.win-titlebar {
+  position: relative;
+  z-index: 1200;
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  justify-content: space-between;
+  width: 100%;
+  height: 32px;
+  padding: 0;
+  margin: 0;
+  user-select: none;
+  -webkit-user-select: none;
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', -apple-system, sans-serif;
+  color: rgba(0, 0, 0, 0.85);
+  transition: background-color 0.16s ease, color 0.12s ease;
+}
+
+/* Surface blending: Auth page vs Main App Shell */
+.win-titlebar.surface-auth {
+  background: var(--ant-color-bg-container);
+}
+.win-titlebar.surface-shell {
+  background: #eceef2;
+}
+:root[data-theme='dark'] .win-titlebar {
+  color: rgba(255, 255, 255, 0.88);
+}
+:root[data-theme='dark'] .win-titlebar.surface-auth {
+  background: var(--ant-color-bg-container);
+}
+:root[data-theme='dark'] .win-titlebar.surface-shell {
+  background: #0b0b0c;
+}
+
+/* Unfocused window visual dimming (authentic Win11 behavior) */
+.win-titlebar.is-unfocused .win-titlebar-brand,
+.win-titlebar.is-unfocused .win-caption-btn {
+  color: rgba(0, 0, 0, 0.36);
+}
+:root[data-theme='dark'] .win-titlebar.is-unfocused .win-titlebar-brand,
+:root[data-theme='dark'] .win-titlebar.is-unfocused .win-caption-btn {
+  color: rgba(255, 255, 255, 0.4);
+}
+.win-titlebar.is-unfocused .win-caption-btn:hover {
+  color: rgba(0, 0, 0, 0.88);
+}
+:root[data-theme='dark'] .win-titlebar.is-unfocused .win-caption-btn:hover {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.win-titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 12px;
+}
+
+.win-titlebar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.win-titlebar-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: block;
+}
+
+.win-titlebar-drag {
+  flex: 1 1 auto;
+  min-width: 48px;
+  height: 32px;
+}
+
+/* Server node pill in shell titlebar (interactive, non-draggable) */
+.win-node-pill {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ant-color-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  max-width: 240px;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.win-node-pill:hover {
+  background: rgba(0, 0, 0, 0.06);
+  color: var(--ant-color-text);
+}
+:root[data-theme='dark'] .win-node-pill:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.92);
+}
+.win-node-pill-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.win-node-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: #16a34a;
+}
+.win-node-dot.offline {
+  background: #f59e0b;
+}
+
+/* Flush-top, flush-right Windows 11 Caption Controls (46x32 each, zero radius, zero gap) */
+.win-caption-controls {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+}
+
+.win-caption-btn {
+  appearance: none;
+  border: none;
+  border-radius: 0;
+  margin: 0;
+  padding: 0;
+  width: 46px;
+  height: 32px;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  outline: none;
+  transition: background-color 0.08s ease, color 0.08s ease;
+}
+
+.win-caption-btn svg {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+
+.win-caption-btn:hover {
+  background: rgba(0, 0, 0, 0.055);
+}
+.win-caption-btn:active {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+:root[data-theme='dark'] .win-caption-btn:hover {
+  background: rgba(255, 255, 255, 0.075);
+}
+:root[data-theme='dark'] .win-caption-btn:active {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+/* Official Windows 11 Close button red hover & active states */
+.win-caption-btn.win-caption-close:hover {
+  background: #c42b1c !important;
+  color: #ffffff !important;
+}
+.win-caption-btn.win-caption-close:active {
+  background: rgba(196, 43, 28, 0.88) !important;
+  color: rgba(255, 255, 255, 0.75) !important;
+}
+
+/* ───────────────────── Inline Disconnect Banner (AntD native) ───────────────────── */
+
+.desktop-offline-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px;
+  font-size: 12.5px;
+  background: var(--ant-color-warning-bg);
+  border-bottom: 1px solid var(--ant-color-warning-border);
+  color: var(--ant-color-text);
+  flex: none;
+}
+
+/* ───────────────────── Unified Desktop Auth Page Additions ───────────────────── */
+
+.desktop-auth-topbar {
+  position: absolute;
+  top: 20px;
+  right: 24px;
+  left: 24px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  pointer-events: none;
+}
+.desktop-auth-topbar > * {
+  pointer-events: auto;
+}
+
+.desktop-probe-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+  min-height: 20px;
+}
+
+.desktop-probe-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.desktop-probe-status.ok {
+  color: #16a34a;
+}
+.desktop-probe-status.err {
+  color: var(--ant-color-error);
+}
+.desktop-probe-status.loading {
+  color: var(--ant-color-text-secondary);
+}
+
+.desktop-probe-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: currentColor;
+}
+.desktop-probe-status.loading .desktop-probe-dot {
+  animation: auth-blink 1.2s ease-in-out infinite;
+}
+
+.desktop-session-card {
+  margin: 12px 0 6px;
+  padding: 16px;
+  border-radius: calc(12px * var(--mh-r));
+  border: 1px solid color-mix(in srgb, var(--mh-accent) 28%, var(--ant-color-border));
+  background: color-mix(in srgb, var(--mh-accent) 5%, var(--ant-color-bg-container));
+}
+
+.desktop-standalone-card {
+  padding: 20px;
+  border-radius: calc(14px * var(--mh-r));
+  border: 1px dashed var(--ant-color-border);
+  background: var(--ant-color-fill-quaternary);
+}
+
+/* ───────────────────── Native Desktop Settings Page ───────────────────── */
+
+.desktop-settings-wrap {
+  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.desktop-settings-section {
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: calc(12px * var(--mh-r));
+  padding: 16px 18px;
+  background: var(--ant-color-bg-container);
+}
+
+.desktop-settings-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.desktop-profile-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: calc(8px * var(--mh-r));
+  border: 1px solid var(--ant-color-border-secondary);
+  margin-bottom: 8px;
+}
+.desktop-profile-row:last-child {
+  margin-bottom: 0;
+}
+.desktop-profile-row.active {
+  border-color: color-mix(in srgb, var(--mh-accent) 36%, var(--ant-color-border-secondary));
+  background: color-mix(in srgb, var(--mh-accent) 7%, var(--ant-color-bg-container));
+}
+
+.desktop-otp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: calc(8px * var(--mh-r));
+  background: var(--ant-color-fill-quaternary);
+  margin-bottom: 8px;
+}
+.desktop-otp-row:last-child {
+  margin-bottom: 0;
+}
+.desktop-otp-code {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--ant-color-primary);
+}

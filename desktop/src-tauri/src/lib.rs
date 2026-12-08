@@ -1,5 +1,7 @@
 pub mod cli;
 pub mod config;
+pub mod cookie_jar;
+pub mod gateway;
 pub mod mailto;
 pub mod notifications;
 pub mod probe;
@@ -9,11 +11,11 @@ pub mod url_guard;
 pub mod win;
 pub mod window_state;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -35,76 +37,67 @@ use config::{
     CloseBehavior, ConnectionMode, DesktopConfig, NotificationSettings, ServerProfile,
     ShortcutSettings, WindowBounds,
 };
+use cookie_jar::ProfileCookieStore;
+use gateway::{start_gateway, ActiveUpstream, GatewayState, TauriAssetSource};
 use mailto::{parse_mailto, MailtoPayload};
 use notifications::{
     MailSnapshot, NotificationKind, NotificationTracker, OutgoingNotification, RecentOtpEntry,
 };
-use probe::{probe_damail_server, ServerProbeResult};
+use probe::{probe_damail_server_with_cookie, ServerProbeResult};
 use tray_icon::{build_tray_image, TrayBadgeState};
 use updates::{
     check_for_desktop_update, DesktopUpdateInfo, DESKTOP_ISSUES_URL, DESKTOP_RELEASES_URL,
     DESKTOP_REPO, UPSTREAM_REPO_URL,
 };
 use url_guard::{
-    canonical_origin, classify_navigation, is_launcher_url, is_safe_popup_navigation,
-    is_workspace_origin_allowed, normalize_server_url, NavigationDecision,
+    canonical_origin, classify_navigation, is_gateway_origin, is_oauth_start_path,
+    is_safe_popup_navigation, normalize_server_url, NavigationDecision,
 };
 use window_state::{
     sanitize_window_bounds, MonitorRect, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH,
 };
 
 const APP_TITLE: &str = "DaMail Desktop";
-const BRIDGE_INIT_SCRIPT: &str = include_str!("../assets/bridge.js");
+const EMBEDDED_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 static POPUP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Pending action queued by Rust (from tray, toast notification click, or `mailto:` URI) for the WebView bridge.
+/// Pending desktop action dispatched from tray, WinRT toast click, or `mailto:` URI into the SPA.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum PendingBridgeAction {
+pub enum PendingDesktopAction {
     Compose,
     Mailto { payload: MailtoPayload },
     OpenPendingApprovals,
     OpenThread { thread_id: String },
     OpenUnread,
+    OpenDesktopSettings { tab: Option<String> },
+    SwitchServer,
     CheckNow,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ConnectionDiagnostic {
-    profile_id: Option<String>,
-    profile_name: Option<String>,
-    url: String,
-    message: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LauncherStateResponse {
+struct DesktopStateResponse {
     config: DesktopConfig,
-    view: String,
     desktop_version: String,
     desktop_repo: String,
     desktop_issues_url: String,
     desktop_releases_url: String,
     upstream_repo_url: String,
     shortcut_error: Option<String>,
-    diagnostic: Option<ConnectionDiagnostic>,
     recent_codes: Vec<RecentOtpEntry>,
     unread_total: u32,
     pending_approval_total: u32,
     autostart_actual: bool,
+    active_server_url: Option<String>,
+    active_profile_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct BridgeStatusResponse {
-    desktop_version: String,
-    profile_id: Option<String>,
-    profile_name: Option<String>,
-    server_url: Option<String>,
-    notifications: NotificationSettings,
-    recent_codes: Vec<RecentOtpEntry>,
+struct WindowStatePayload {
+    maximized: bool,
+    focused: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +108,19 @@ struct ProfileInput {
     url: String,
     #[serde(default)]
     note: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivateServerInput {
+    profile_id: Option<String>,
+    name: Option<String>,
+    url: String,
+    #[serde(default)]
+    note: String,
+    /// When true, clears this profile's saved DPAPI session cookie first (used by "Switch account").
+    #[serde(default)]
+    clear_session: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,15 +140,13 @@ struct TrayHandles {
 struct AppState {
     config: Mutex<DesktopConfig>,
     config_path: PathBuf,
+    gateway: Arc<GatewayState>,
+    cookies: Arc<ProfileCookieStore>,
     /// Ephemeral runtime-only server URL override (used ONLY under `smoke-test` feature; never persisted).
     runtime_server_override: Mutex<Option<String>>,
-    launcher_url: Mutex<Option<Url>>,
-    launcher_view: Mutex<String>,
-    diagnostic: Mutex<Option<ConnectionDiagnostic>>,
     shortcut_error: Mutex<Option<String>>,
-    granted_origins: Mutex<HashSet<String>>,
     tracker: Mutex<NotificationTracker>,
-    pending_actions: Mutex<VecDeque<PendingBridgeAction>>,
+    pending_actions: Mutex<VecDeque<PendingDesktopAction>>,
     unread_total: Mutex<u32>,
     pending_approval_total: Mutex<u32>,
     tray_handles: Mutex<Option<TrayHandles>>,
@@ -174,7 +178,28 @@ impl AppState {
         Ok(cfg.clone())
     }
 
-    fn enqueue_action(&self, action: PendingBridgeAction) {
+    fn sync_gateway_upstream(&self) {
+        if let Some(ephemeral) = self.runtime_server_override.lock().unwrap().clone() {
+            self.gateway.set_active_upstream(Some(ActiveUpstream {
+                profile_id: "__ephemeral__".into(),
+                base_url: ephemeral,
+            }));
+            return;
+        }
+        let cfg = self.config();
+        if cfg.mode == ConnectionMode::Remote {
+            if let Some(profile) = cfg.active_profile() {
+                self.gateway.set_active_upstream(Some(ActiveUpstream {
+                    profile_id: profile.id.clone(),
+                    base_url: profile.url.clone(),
+                }));
+                return;
+            }
+        }
+        self.gateway.set_active_upstream(None);
+    }
+
+    fn enqueue_action(&self, action: PendingDesktopAction) {
         let mut q = self.pending_actions.lock().unwrap();
         if q.len() >= 16 {
             q.pop_front();
@@ -198,34 +223,19 @@ fn app_version(app: &AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-/// Strictly verify caller is the main window on the built-in local launcher UI.
-fn ensure_launcher_origin(window: &WebviewWindow) -> Result<(), String> {
+/// Strictly verify caller is the main window running on our authenticated local loopback gateway origin.
+fn ensure_main_gateway_origin(window: &WebviewWindow, state: &AppState) -> Result<(), String> {
     if window.label() != "main" {
         return Err("安全策略拒绝：受限子窗口无权调用桌面端命令".into());
     }
     let current = window
         .url()
         .map_err(|_| "无法验证调用窗口来源".to_string())?;
-    if is_launcher_url(&current) {
+    let expected = state.gateway.origin();
+    if is_gateway_origin(&current, &expected) {
         Ok(())
     } else {
-        Err("安全策略拒绝：该命令仅允许在本地桌面设置页调用".into())
-    }
-}
-
-/// Strictly verify caller is the main window on either the local launcher OR active saved DaMail server.
-fn ensure_workspace_origin(window: &WebviewWindow, state: &AppState) -> Result<(), String> {
-    if window.label() != "main" {
-        return Err("安全策略拒绝：受限子窗口无权调用桌面端命令".into());
-    }
-    let current = window
-        .url()
-        .map_err(|_| "无法验证调用窗口来源".to_string())?;
-    let active = state.active_server_url();
-    if is_workspace_origin_allowed(&current, active.as_deref()) {
-        Ok(())
-    } else {
-        Err("安全策略拒绝：调用方 Origin 不在已保存的 DaMail 服务器白名单内".into())
+        Err("安全策略拒绝：调用方 Origin 与本地桌面网关不匹配".into())
     }
 }
 
@@ -251,124 +261,9 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
-fn show_launcher(app: &AppHandle, view: &str, diagnostic: Option<ConnectionDiagnostic>) {
-    let state = app.state::<AppState>();
-    *state.launcher_view.lock().unwrap() = view.to_string();
-    *state.diagnostic.lock().unwrap() = diagnostic;
-
-    let url = state
-        .launcher_url
-        .lock()
-        .unwrap()
-        .clone()
-        .unwrap_or_else(|| {
-            #[cfg(debug_assertions)]
-            {
-                Url::parse("http://localhost:1420/").expect("dev launcher url")
-            }
-            #[cfg(not(debug_assertions))]
-            {
-                Url::parse("http://tauri.localhost/").expect("prod launcher url")
-            }
-        });
-
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.navigate(url);
-        let _ = app.emit("desktop:launcher-view", view.to_string());
-    }
-}
-
-/// Grant narrow, origin-scoped bridge permissions on `main` and navigate to the saved DaMail server.
-fn navigate_to_workspace(app: &AppHandle, normalized_url: &str) -> Result<(), String> {
-    let url = Url::parse(normalized_url).map_err(|_| "无效的服务器地址".to_string())?;
-    let origin = canonical_origin(&url).ok_or_else(|| "无法解析服务器 Origin".to_string())?;
-    let state = app.state::<AppState>();
-
-    let first_time = state.granted_origins.lock().unwrap().insert(origin.clone());
-    if first_time {
-        let cap_id = format!(
-            "damail-workspace-{}",
-            state.granted_origins.lock().unwrap().len()
-        );
-        app.add_capability(
-            CapabilityBuilder::new(cap_id)
-                .local(false)
-                .window("main")
-                .remote(format!("{origin}/*"))
-                .permission("core:event:allow-listen")
-                .permission("core:event:allow-unlisten")
-                .permission("allow-bridge-get-status")
-                .permission("allow-bridge-sync-snapshot")
-                .permission("allow-bridge-copy-text")
-                .permission("allow-bridge-open-launcher")
-                .permission("allow-bridge-consume-pending-action")
-                .permission("allow-bridge-report-load-error"),
-        )
-        .map_err(|e| format!("注册远程安全权限失败: {e}"))?;
-    }
-
-    *state.diagnostic.lock().unwrap() = None;
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "主窗口不存在".to_string())?;
-    window
-        .navigate(url)
-        .map_err(|e| format!("加载 DaMail 服务器页面失败: {e}"))?;
-    Ok(())
-}
-
-/// Spawn a zero-capability restricted popup `WebviewWindow` (`popup-<id>`) for same-origin
-/// `_blank` / `window.open` flows (such as OAuth `/api/oauth/:provider/start` and `?inline=1` preview).
-///
-/// Security properties:
-/// - Shares `main`'s WebView2 cookie jar (`dm_session`) and `BroadcastChannel('damail.oauth')`.
-/// - Has ZERO Tauri IPC capabilities (label `popup-*` is excluded from all capabilities and guards).
-/// - Does NOT inject `bridge.js`.
-/// - Strictly blocks dangerous schemes (`javascript:`, `file:`, `data:`) and local launcher URLs.
-fn open_restricted_popup(app: &AppHandle, target_url: &str) {
-    let Ok(url) = Url::parse(target_url) else {
-        return;
-    };
-    if !is_safe_popup_navigation(&url) {
-        return;
-    }
-    let id = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let label = format!("popup-{id}");
-    let app_handle = app.clone();
-    let _ = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
-        .title("DaMail")
-        .inner_size(920.0, 720.0)
-        .min_inner_size(480.0, 480.0)
-        .center()
-        .on_navigation(|nav_url| is_safe_popup_navigation(nav_url))
-        .on_new_window(move |new_url, _features| {
-            if matches!(new_url.scheme(), "http" | "https") && !is_launcher_url(&new_url) {
-                let _ = win::open_external_browser(new_url.as_str());
-            } else if new_url.scheme() == "mailto" {
-                handle_mailto_uri(&app_handle, new_url.as_str());
-            }
-            NewWindowResponse::Deny
-        })
-        .build();
-}
-
-/// Enqueue a workspace action and, if `main` is currently sitting on the local Launcher page
-/// while a remote DaMail server is configured, automatically navigate back to the workspace
-/// so the action is never stuck waiting indefinitely.
-fn dispatch_action_to_workspace(app: &AppHandle, action: PendingBridgeAction) {
+fn dispatch_action(app: &AppHandle, action: PendingDesktopAction) {
     let state = app.state::<AppState>();
     state.enqueue_action(action);
-
-    let active_url = state.active_server_url();
-    if let (Some(window), Some(server_url)) = (app.get_webview_window("main"), active_url) {
-        if let Ok(current_url) = window.url() {
-            if is_launcher_url(&current_url) {
-                let _ = navigate_to_workspace(app, &server_url);
-                return;
-            }
-        }
-    }
-
     let _ = app.emit("desktop:pending-action", ());
 }
 
@@ -377,7 +272,126 @@ fn handle_mailto_uri(app: &AppHandle, uri: &str) {
         return;
     };
     reveal_main_window(app);
-    dispatch_action_to_workspace(app, PendingBridgeAction::Mailto { payload });
+    dispatch_action(app, PendingDesktopAction::Mailto { payload });
+}
+
+/// Spawn a zero-capability restricted popup `WebviewWindow` (`popup-<id>`) for:
+/// 1. OAuth flow (`/api/oauth/:provider/start`): seeds the active profile's DPAPI `dm_session`
+///    cookie into WebView2 for the remote DaMail server, opens `<remote>/api/oauth/:provider/start`,
+///    and intercepts the final `<remote>/oauth/result?...` redirect back into the local loopback
+///    gateway `/oauth/result?...` so `BroadcastChannel('damail.oauth')` stays same-origin with `main`!
+/// 2. Same-origin inline previews (`?inline=1`): opens cleanly on the loopback gateway origin.
+fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
+    let state = app.state::<AppState>();
+    let gw_origin = state.gateway.origin();
+
+    if is_oauth_start_path(target_url) {
+        let Some(upstream) = state.gateway.active_upstream() else {
+            return;
+        };
+        let pq = target_url
+            .path()
+            .to_string()
+            + &target_url
+                .query()
+                .map(|q| format!("?{q}"))
+                .unwrap_or_default();
+        let remote_start_str = format!("{}{}", upstream.base_url.trim_end_matches('/'), pq);
+        let Ok(remote_start_url) = Url::parse(&remote_start_str) else {
+            return;
+        };
+        let remote_origin = canonical_origin(&remote_start_url).unwrap_or_default();
+        let remote_host = remote_start_url.host_str().unwrap_or("").to_string();
+        let profile_cookies = state.cookies.cookies_for(&upstream.profile_id);
+
+        let id = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let label = format!("popup-{id}");
+        let gw_for_nav = Arc::clone(&state.gateway);
+        let app_for_nav = app.clone();
+        let app_for_new = app.clone();
+        let label_for_nav = label.clone();
+
+        // Start on about:blank -> seed remote dm_session cookie -> navigate to remote OAuth start
+        if let Ok(popup) = WebviewWindowBuilder::new(
+            app,
+            label,
+            WebviewUrl::External(Url::parse("about:blank").unwrap()),
+        )
+        .title("DaMail · OAuth")
+        .inner_size(640.0, 740.0)
+        .min_inner_size(460.0, 520.0)
+        .center()
+        .on_navigation(move |nav_url| {
+            if !is_safe_popup_navigation(nav_url) {
+                return false;
+            }
+            // When OAuth finishes on remote `/oauth/result?...`, bounce back to local loopback
+            // gateway so `OAuthResultPage` shares `BroadcastChannel('damail.oauth')` with `main`.
+            if !remote_origin.is_empty()
+                && canonical_origin(nav_url)
+                    .map(|o| o.eq_ignore_ascii_case(&remote_origin))
+                    .unwrap_or(false)
+                && nav_url.path() == "/oauth/result"
+            {
+                let next = format!(
+                    "/oauth/result{}",
+                    nav_url
+                        .query()
+                        .map(|q| format!("?{q}"))
+                        .unwrap_or_default()
+                );
+                let boot = gw_for_nav.bootstrap_url(&next);
+                if let (Some(win), Ok(boot_url)) = (
+                    app_for_nav.get_webview_window(&label_for_nav),
+                    Url::parse(&boot),
+                ) {
+                    let _ = win.navigate(boot_url);
+                }
+                return false;
+            }
+            true
+        })
+        .on_new_window(move |new_url, _features| {
+            if matches!(new_url.scheme(), "http" | "https") {
+                let _ = win::open_external_browser(new_url.as_str());
+            } else if new_url.scheme() == "mailto" {
+                handle_mailto_uri(&app_for_new, new_url.as_str());
+            }
+            NewWindowResponse::Deny
+        })
+        .build()
+        {
+            win::seed_webview_cookies(&popup, remote_host, profile_cookies);
+            let _ = popup.navigate(remote_start_url);
+        }
+        return;
+    }
+
+    // Regular same-origin inline preview (e.g. `?inline=1` PDF / image)
+    if !is_safe_popup_navigation(target_url) {
+        return;
+    }
+    let id = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let label = format!("popup-{id}");
+    let app_handle = app.clone();
+    let _ = WebviewWindowBuilder::new(app, label, WebviewUrl::External(target_url.clone()))
+        .title("DaMail")
+        .inner_size(960.0, 740.0)
+        .min_inner_size(480.0, 480.0)
+        .center()
+        .on_navigation(move |nav_url| {
+            is_safe_popup_navigation(nav_url)
+                && (is_gateway_origin(nav_url, &gw_origin) || nav_url.scheme() == "about")
+        })
+        .on_new_window(move |new_url, _features| {
+            if matches!(new_url.scheme(), "http" | "https") {
+                let _ = win::open_external_browser(new_url.as_str());
+            } else if new_url.scheme() == "mailto" {
+                handle_mailto_uri(&app_handle, new_url.as_str());
+            }
+            NewWindowResponse::Deny
+        })
+        .build();
 }
 
 fn send_desktop_notification(app: &AppHandle, notif: &OutgoingNotification) {
@@ -408,28 +422,22 @@ fn send_desktop_notification(app: &AppHandle, notif: &OutgoingNotification) {
                 reveal_main_window(&app_handle);
                 match kind {
                     NotificationKind::PendingApproval => {
-                        dispatch_action_to_workspace(
-                            &app_handle,
-                            PendingBridgeAction::OpenPendingApprovals,
-                        );
+                        dispatch_action(&app_handle, PendingDesktopAction::OpenPendingApprovals);
                     }
                     NotificationKind::NewMail | NotificationKind::VerificationCode => {
                         if let Some(tid) = &thread_id {
-                            dispatch_action_to_workspace(
+                            dispatch_action(
                                 &app_handle,
-                                PendingBridgeAction::OpenThread {
+                                PendingDesktopAction::OpenThread {
                                     thread_id: tid.clone(),
                                 },
                             );
                         } else {
-                            dispatch_action_to_workspace(
-                                &app_handle,
-                                PendingBridgeAction::OpenUnread,
-                            );
+                            dispatch_action(&app_handle, PendingDesktopAction::OpenUnread);
                         }
                     }
                     NotificationKind::Summary => {
-                        dispatch_action_to_workspace(&app_handle, PendingBridgeAction::OpenUnread);
+                        dispatch_action(&app_handle, PendingDesktopAction::OpenUnread);
                     }
                 }
             },
@@ -530,8 +538,6 @@ fn register_shortcut_raw(app: &AppHandle, settings: &ShortcutSettings) -> Result
     Ok(())
 }
 
-/// Apply new shortcut settings; if registration fails, automatically roll back to `previous`
-/// so an existing working shortcut is never lost on a collision.
 fn apply_global_shortcut_with_rollback(
     app: &AppHandle,
     next: &ShortcutSettings,
@@ -552,48 +558,76 @@ fn apply_global_shortcut_with_rollback(
     }
 }
 
-// ───────────────────────── Launcher Commands (Local Origin Only) ─────────────────────────
+fn emit_window_state(app: &AppHandle, window: &tauri::Window) {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let focused = window.is_focused().unwrap_or(true);
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        win::apply_win11_dwm_corners(hwnd.0 as isize, maximized);
+    }
+    let _ = app.emit(
+        "desktop:window-state",
+        WindowStatePayload { maximized, focused },
+    );
+}
+
+// ───────────────────────── Native Desktop Commands (Main Gateway Origin Only) ─────────────────────────
 
 #[tauri::command]
-fn get_launcher_state(
+fn get_desktop_state(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
-) -> Result<LauncherStateResponse, String> {
-    ensure_launcher_origin(&window)?;
-    if let Ok(url) = window.url() {
-        *state.launcher_url.lock().unwrap() = Some(url);
-    }
+) -> Result<DesktopStateResponse, String> {
+    ensure_main_gateway_origin(&window, &state)?;
     let cfg = state.config();
-    let view = state.launcher_view.lock().unwrap().clone();
-    let diagnostic = state.diagnostic.lock().unwrap().clone();
+    let active_server_url = state.active_server_url();
+    let active_profile_name = cfg.active_profile().map(|p| p.name.clone());
     let shortcut_error = state.shortcut_error.lock().unwrap().clone();
     let recent_codes = state.tracker.lock().unwrap().recent_codes();
     let unread_total = *state.unread_total.lock().unwrap();
     let pending_approval_total = *state.pending_approval_total.lock().unwrap();
     let autostart_actual = app.autolaunch().is_enabled().unwrap_or(cfg.autostart);
 
-    Ok(LauncherStateResponse {
+    Ok(DesktopStateResponse {
         config: cfg,
-        view,
         desktop_version: app_version(&app),
         desktop_repo: DESKTOP_REPO.to_string(),
         desktop_issues_url: DESKTOP_ISSUES_URL.to_string(),
         desktop_releases_url: DESKTOP_RELEASES_URL.to_string(),
         upstream_repo_url: UPSTREAM_REPO_URL.to_string(),
         shortcut_error,
-        diagnostic,
         recent_codes,
         unread_total,
         pending_approval_total,
         autostart_actual,
+        active_server_url,
+        active_profile_name,
     })
 }
 
 #[tauri::command]
-async fn probe_server(window: WebviewWindow, url: String) -> Result<ServerProbeResult, String> {
-    ensure_launcher_origin(&window)?;
-    Ok(probe_damail_server(&url).await)
+async fn probe_server(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    url: String,
+    profile_id: Option<String>,
+) -> Result<ServerProbeResult, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    // If probing a known saved profile (or matching URL), attach its DPAPI cookie to detect active session
+    let effective_pid = profile_id.or_else(|| {
+        let norm = normalize_server_url(&url).ok()?;
+        state
+            .config()
+            .profiles
+            .into_iter()
+            .find(|p| p.url.eq_ignore_ascii_case(&norm))
+            .map(|p| p.id)
+    });
+    let cookie_hdr = effective_pid
+        .as_deref()
+        .and_then(|pid| state.cookies.cookie_header_for(pid));
+    Ok(probe_damail_server_with_cookie(&url, cookie_hdr.as_deref()).await)
 }
 
 #[tauri::command]
@@ -602,19 +636,18 @@ fn save_profile(
     state: State<'_, AppState>,
     input: ProfileInput,
 ) -> Result<DesktopConfig, String> {
-    ensure_launcher_origin(&window)?;
+    ensure_main_gateway_origin(&window, &state)?;
     let normalized = normalize_server_url(&input.url)?;
     let name = input.name.trim();
     if name.is_empty() {
         return Err("请填写服务器配置名称".into());
     }
-
     let id = input
         .id
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("srv-{}", now_ms()));
 
-    state.update_config(|cfg| {
+    let cfg = state.update_config(|cfg| {
         let prev = cfg.profiles.iter().find(|p| p.id == id).cloned();
         let profile = ServerProfile {
             id: id.clone(),
@@ -628,7 +661,9 @@ fn save_profile(
         if cfg.active_profile_id.is_none() {
             cfg.active_profile_id = Some(id);
         }
-    })
+    })?;
+    state.sync_gateway_upstream();
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -637,87 +672,124 @@ fn delete_profile(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<DesktopConfig, String> {
-    ensure_launcher_origin(&window)?;
-    state.update_config(|cfg| {
+    ensure_main_gateway_origin(&window, &state)?;
+    let _ = state.cookies.clear_profile(&id);
+    let cfg = state.update_config(|cfg| {
         cfg.remove_profile(&id);
-    })
+    })?;
+    state.sync_gateway_upstream();
+    Ok(cfg)
 }
 
+/// Probe, save/upsert, and activate a DaMail server node in the loopback proxy gateway
+/// without reloading the WebView (zero white-screen, seamless React SPA transition).
 #[tauri::command]
-async fn connect_profile(
+async fn activate_server(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
-    id: String,
+    input: ActivateServerInput,
 ) -> Result<ServerProbeResult, String> {
-    ensure_launcher_origin(&window)?;
-    let profile = state
-        .config()
-        .profiles
-        .into_iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| "未找到指定的服务器配置".to_string())?;
+    ensure_main_gateway_origin(&window, &state)?;
+    let normalized_req = normalize_server_url(&input.url)?;
 
-    let probe = probe_damail_server(&profile.url).await;
+    let existing_id = input.profile_id.filter(|s| !s.trim().is_empty()).or_else(|| {
+        state
+            .config()
+            .profiles
+            .into_iter()
+            .find(|p| p.url.eq_ignore_ascii_case(&normalized_req))
+            .map(|p| p.id)
+    });
+
+    if input.clear_session {
+        if let Some(ref pid) = existing_id {
+            let _ = state.cookies.clear_profile(pid);
+        }
+    }
+
+    let cookie_hdr = existing_id
+        .as_deref()
+        .and_then(|pid| state.cookies.cookie_header_for(pid));
+    let probe = probe_damail_server_with_cookie(&normalized_req, cookie_hdr.as_deref()).await;
     if !probe.ok {
-        let err_msg = probe
-            .error
-            .clone()
-            .unwrap_or_else(|| "无法连接到目标 DaMail 服务器".into());
-        let _ = state.update_config(|cfg| {
-            if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == id) {
-                p.last_status = Some(format!("error: {err_msg}"));
-            }
-        });
-        *state.diagnostic.lock().unwrap() = Some(ConnectionDiagnostic {
-            profile_id: Some(profile.id.clone()),
-            profile_name: Some(profile.name.clone()),
-            url: profile.url.clone(),
-            message: err_msg,
-        });
         return Ok(probe);
     }
 
-    // Clear ephemeral override once user explicitly chooses a saved profile
-    *state.runtime_server_override.lock().unwrap() = None;
+    let target_id = existing_id.unwrap_or_else(|| format!("srv-{}", now_ms()));
+    let derived_name = input
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            state
+                .config()
+                .profiles
+                .into_iter()
+                .find(|p| p.id == target_id)
+                .map(|p| p.name)
+        })
+        .unwrap_or_else(|| {
+            Url::parse(&probe.normalized_url)
+                .ok()
+                .and_then(|u| u.host_str().map(String::from))
+                .unwrap_or_else(|| "DaMail 服务器".into())
+        });
 
-    // Reset notification baseline & recent OTP cache when switching active server
-    let switched = state.config().active_profile_id.as_deref() != Some(id.as_str());
+    *state.runtime_server_override.lock().unwrap() = None;
+    let switched = state.config().active_profile_id.as_deref() != Some(target_id.as_str());
     if switched {
         state.tracker.lock().unwrap().reset();
     }
 
     let _ = state.update_config(|cfg| {
         cfg.mode = ConnectionMode::Remote;
-        cfg.active_profile_id = Some(id.clone());
-        if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == id) {
-            p.url = probe.normalized_url.clone();
-            p.last_connected_at = Some(iso_now_approx());
-            p.last_status = Some(format!("ok ({}ms)", probe.latency_ms));
-        }
+        cfg.active_profile_id = Some(target_id.clone());
+        let note = if input.note.trim().is_empty() {
+            cfg.profiles
+                .iter()
+                .find(|p| p.id == target_id)
+                .map(|p| p.note.clone())
+                .unwrap_or_default()
+        } else {
+            input.note.trim().to_string()
+        };
+        cfg.upsert_profile(ServerProfile {
+            id: target_id.clone(),
+            name: derived_name,
+            url: probe.normalized_url.clone(),
+            note,
+            last_connected_at: Some(iso_now_approx()),
+            last_status: Some(format!("ok ({}ms)", probe.latency_ms)),
+        });
     });
 
-    navigate_to_workspace(&app, &probe.normalized_url)?;
+    state.sync_gateway_upstream();
     update_tray_and_badge(&app, 0, 0);
     Ok(probe)
 }
 
 #[tauri::command]
-async fn retry_active_profile(
+fn disconnect_server(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
-) -> Result<ServerProbeResult, String> {
-    ensure_launcher_origin(&window)?;
-    let target_id = state
-        .diagnostic
-        .lock()
-        .unwrap()
-        .as_ref()
-        .and_then(|d| d.profile_id.clone())
-        .or_else(|| state.config().active_profile_id)
-        .ok_or_else(|| "当前没有可重试的服务器配置".to_string())?;
-    connect_profile(app, window, state, target_id).await
+    clear_session: Option<bool>,
+) -> Result<DesktopConfig, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    if clear_session.unwrap_or(false) {
+        if let Some(pid) = state.config().active_profile_id {
+            let _ = state.cookies.clear_profile(&pid);
+        }
+    }
+    *state.runtime_server_override.lock().unwrap() = None;
+    state.tracker.lock().unwrap().reset();
+    let cfg = state.update_config(|cfg| {
+        cfg.active_profile_id = None;
+    })?;
+    state.sync_gateway_upstream();
+    update_tray_and_badge(&app, 0, 0);
+    Ok(cfg)
 }
 
 #[tauri::command]
@@ -727,7 +799,7 @@ fn update_desktop_settings(
     state: State<'_, AppState>,
     patch: DesktopSettingsPatch,
 ) -> Result<DesktopConfig, String> {
-    ensure_launcher_origin(&window)?;
+    ensure_main_gateway_origin(&window, &state)?;
     let prev_shortcuts = state.config().shortcuts;
 
     if let Some(ref next_shortcuts) = patch.shortcuts {
@@ -757,7 +829,7 @@ fn set_autostart_enabled(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<bool, String> {
-    ensure_launcher_origin(&window)?;
+    ensure_main_gateway_origin(&window, &state)?;
     let manager = app.autolaunch();
     if enabled {
         manager
@@ -783,7 +855,7 @@ fn register_global_shortcut(
     enabled: bool,
     shortcut: String,
 ) -> Result<ShortcutSettings, String> {
-    ensure_launcher_origin(&window)?;
+    ensure_main_gateway_origin(&window, &state)?;
     let prev = state.config().shortcuts;
     let next = ShortcutSettings {
         enabled,
@@ -800,63 +872,40 @@ fn register_global_shortcut(
 async fn check_desktop_updates(
     app: AppHandle,
     window: WebviewWindow,
+    state: State<'_, AppState>,
 ) -> Result<DesktopUpdateInfo, String> {
-    ensure_launcher_origin(&window)?;
+    ensure_main_gateway_origin(&window, &state)?;
     Ok(check_for_desktop_update(&app_version(&app)).await)
 }
 
 #[tauri::command]
-fn open_external_url(window: WebviewWindow, url: String) -> Result<(), String> {
-    ensure_launcher_origin(&window)?;
+fn open_external_url(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    url: String,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
     win::open_external_browser(&url)
 }
 
 #[tauri::command]
-fn get_recent_codes(
+fn copy_text(
     window: WebviewWindow,
     state: State<'_, AppState>,
-) -> Result<Vec<RecentOtpEntry>, String> {
-    ensure_launcher_origin(&window)?;
-    Ok(state.tracker.lock().unwrap().recent_codes())
-}
-
-#[tauri::command]
-fn copy_code_from_launcher(window: WebviewWindow, text: String) -> Result<(), String> {
-    ensure_launcher_origin(&window)?;
+    text: String,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
     win::copy_to_clipboard(&text)
 }
 
-// ───────────────────────── Workspace Bridge Commands (Strict Origin Allowlist) ─────────────────────────
-
 #[tauri::command]
-fn bridge_get_status(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-) -> Result<BridgeStatusResponse, String> {
-    ensure_workspace_origin(&window, &state)?;
-    let cfg = state.config();
-    let active = cfg.active_profile().cloned();
-    let server_url = state.active_server_url();
-    let recent_codes = state.tracker.lock().unwrap().recent_codes();
-    Ok(BridgeStatusResponse {
-        desktop_version: app_version(&app),
-        profile_id: active.as_ref().map(|p| p.id.clone()),
-        profile_name: active.as_ref().map(|p| p.name.clone()),
-        server_url,
-        notifications: cfg.notifications,
-        recent_codes,
-    })
-}
-
-#[tauri::command]
-fn bridge_sync_snapshot(
+fn sync_mail_snapshot(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     snapshot: MailSnapshot,
 ) -> Result<Vec<RecentOtpEntry>, String> {
-    ensure_workspace_origin(&window, &state)?;
+    ensure_main_gateway_origin(&window, &state)?;
     update_tray_and_badge(&app, snapshot.unread_total, snapshot.pending_approval_total);
 
     let prefs = state.config().notifications;
@@ -877,61 +926,77 @@ fn bridge_sync_snapshot(
 }
 
 #[tauri::command]
-fn bridge_copy_text(
+fn consume_pending_action(
     window: WebviewWindow,
     state: State<'_, AppState>,
-    text: String,
-) -> Result<(), String> {
-    ensure_workspace_origin(&window, &state)?;
-    win::copy_to_clipboard(&text)
-}
-
-#[tauri::command]
-fn bridge_open_launcher(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-    view: Option<String>,
-) -> Result<(), String> {
-    ensure_workspace_origin(&window, &state)?;
-    let target_view = match view.as_deref() {
-        Some("settings") => "settings",
-        Some("about") => "about",
-        _ => "servers",
-    };
-    show_launcher(&app, target_view, None);
-    Ok(())
-}
-
-#[tauri::command]
-fn bridge_consume_pending_action(
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-) -> Result<Option<PendingBridgeAction>, String> {
-    ensure_workspace_origin(&window, &state)?;
+) -> Result<Option<PendingDesktopAction>, String> {
+    ensure_main_gateway_origin(&window, &state)?;
     Ok(state.pending_actions.lock().unwrap().pop_front())
 }
 
+// ───────────────────────── Windows 11 Caption Controls ─────────────────────────
+
 #[tauri::command]
-fn bridge_report_load_error(
+fn window_minimize(window: WebviewWindow, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    window.minimize().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn window_toggle_maximize(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
-    message: String,
-) -> Result<(), String> {
-    ensure_workspace_origin(&window, &state)?;
-    let active = state.config().active_profile().cloned();
-    show_launcher(
-        &app,
-        "servers",
-        Some(ConnectionDiagnostic {
-            profile_id: active.as_ref().map(|p| p.id.clone()),
-            profile_name: active.as_ref().map(|p| p.name.clone()),
-            url: state.active_server_url().unwrap_or_default(),
-            message,
-        }),
+) -> Result<bool, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let is_max = window.is_maximized().unwrap_or(false);
+    if is_max {
+        window.unmaximize().map_err(|e| e.to_string())?;
+    } else {
+        window.maximize().map_err(|e| e.to_string())?;
+    }
+    let next = !is_max;
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        win::apply_win11_dwm_corners(hwnd.0 as isize, next);
+    }
+    let _ = app.emit(
+        "desktop:window-state",
+        WindowStatePayload {
+            maximized: next,
+            focused: window.is_focused().unwrap_or(true),
+        },
     );
-    Ok(())
+    Ok(next)
+}
+
+#[tauri::command]
+fn window_close(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    flush_window_bounds_now(&app);
+    if state.config().close_behavior == CloseBehavior::MinimizeToTray {
+        window.hide().map_err(|e| e.to_string())
+    } else {
+        state.quitting.store(true, Ordering::SeqCst);
+        app.exit(0);
+        Ok(())
+    }
+}
+
+#[tauri::command]
+fn window_state(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<WindowStatePayload, String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    Ok(WindowStatePayload {
+        maximized: window.is_maximized().unwrap_or(false),
+        focused: window.is_focused().unwrap_or(true),
+    })
 }
 
 // ───────────────────────── Tray & Window Bounds Debounce ─────────────────────────
@@ -944,7 +1009,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let check_item = MenuItem::with_id(app, "check_now", "立即检查动态", true, None::<&str>)?;
     let approvals_item = MenuItem::with_id(app, "approvals", "待审批发信", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let settings_item = MenuItem::with_id(app, "settings", "连接与桌面设置...", true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, "settings", "桌面与服务连接...", true, None::<&str>)?;
     let about_item = MenuItem::with_id(app, "about", "关于 DaMail Desktop", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出 DaMail Desktop", true, None::<&str>)?;
@@ -980,22 +1045,32 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             "show" => reveal_main_window(app),
             "compose" => {
                 reveal_main_window(app);
-                dispatch_action_to_workspace(app, PendingBridgeAction::Compose);
+                dispatch_action(app, PendingDesktopAction::Compose);
             }
             "check_now" => {
-                dispatch_action_to_workspace(app, PendingBridgeAction::CheckNow);
+                dispatch_action(app, PendingDesktopAction::CheckNow);
             }
             "approvals" => {
                 reveal_main_window(app);
-                dispatch_action_to_workspace(app, PendingBridgeAction::OpenPendingApprovals);
+                dispatch_action(app, PendingDesktopAction::OpenPendingApprovals);
             }
             "settings" => {
-                show_launcher(app, "settings", None);
                 reveal_main_window(app);
+                dispatch_action(
+                    app,
+                    PendingDesktopAction::OpenDesktopSettings {
+                        tab: Some("desktop".into()),
+                    },
+                );
             }
             "about" => {
-                show_launcher(app, "about", None);
                 reveal_main_window(app);
+                dispatch_action(
+                    app,
+                    PendingDesktopAction::OpenDesktopSettings {
+                        tab: Some("about".into()),
+                    },
+                );
             }
             "quit" => {
                 flush_window_bounds_now(app);
@@ -1088,7 +1163,12 @@ fn schedule_persist_window_bounds(window: &tauri::Window) {
     let handle = window.app_handle().clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-        if handle.state::<AppState>().bounds_save_gen.load(Ordering::SeqCst) == gen {
+        if handle
+            .state::<AppState>()
+            .bounds_save_gen
+            .load(Ordering::SeqCst)
+            == gen
+        {
             flush_window_bounds_now(&handle);
         }
     });
@@ -1104,7 +1184,7 @@ pub fn run() {
             reveal_main_window(app);
             let incoming = parse_cli_args(&args);
             if let Some(mailto) = incoming.mailto {
-                dispatch_action_to_workspace(app, PendingBridgeAction::Mailto { payload: mailto });
+                dispatch_action(app, PendingDesktopAction::Mailto { payload: mailto });
             }
         }))
         .plugin(tauri_plugin_notification::init())
@@ -1114,30 +1194,51 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
-            get_launcher_state,
+            get_desktop_state,
             probe_server,
             save_profile,
             delete_profile,
-            connect_profile,
-            retry_active_profile,
+            activate_server,
+            disconnect_server,
             update_desktop_settings,
-            check_desktop_updates,
-            open_external_url,
-            get_recent_codes,
-            copy_code_from_launcher,
             set_autostart_enabled,
             register_global_shortcut,
-            bridge_get_status,
-            bridge_sync_snapshot,
-            bridge_copy_text,
-            bridge_open_launcher,
-            bridge_consume_pending_action,
-            bridge_report_load_error,
+            check_desktop_updates,
+            open_external_url,
+            copy_text,
+            sync_mail_snapshot,
+            consume_pending_action,
+            window_minimize,
+            window_toggle_maximize,
+            window_close,
+            window_state,
         ])
         .setup(move |app| {
-            let config_path = app.path().app_config_dir()?.join("desktop-config.json");
-            let cfg = DesktopConfig::load(&config_path);
+            // Register portable per-user HKCU AppUserModelId + icon so WinRT Toast works even uninstalled
+            let icon_cache = app
+                .path()
+                .app_local_data_dir()
+                .ok()
+                .map(|dir| {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let icon_file = dir.join("damail-desktop-icon.png");
+                    if !icon_file.exists() {
+                        let _ = std::fs::write(&icon_file, EMBEDDED_ICON_PNG);
+                    }
+                    icon_file
+                });
+            win::ensure_portable_aumid(
+                &app.config().identifier,
+                APP_TITLE,
+                icon_cache.as_deref(),
+            );
 
+            let config_dir = app.path().app_config_dir()?;
+            let config_path = config_dir.join("desktop-config.json");
+            let cookies_path = config_dir.join("cookies.dpapi");
+
+            let cfg = DesktopConfig::load(&config_path);
+            let cookies = Arc::new(ProfileCookieStore::load(cookies_path));
             let start_hidden =
                 parsed_cli.minimized || (parsed_cli.autostart && cfg.start_minimized);
 
@@ -1152,25 +1253,61 @@ pub fn run() {
             let saved_bounds = cfg.window_bounds.clone();
             let shortcut_cfg = cfg.shortcuts.clone();
 
-            let boot_target: Option<(Option<String>, Option<String>, String)> =
-                if let Some(ref url) = runtime_override {
-                    Some((None, Some("Smoke Server".into()), url.clone()))
-                } else if cfg.mode == ConnectionMode::Remote {
-                    cfg.active_profile()
-                        .map(|p| (Some(p.id.clone()), Some(p.name.clone()), p.url.clone()))
-                } else {
-                    None
-                };
+            // Start local loopback gateway (`127.0.0.1:0`) before building main window
+            let dev_origin = if cfg!(debug_assertions) {
+                Some("http://127.0.0.1:1420".to_string())
+            } else {
+                None
+            };
+            let assets = Arc::new(TauriAssetSource::new(app.handle().clone()));
+            let gateway = tauri::async_runtime::block_on(start_gateway(
+                Arc::clone(&cookies),
+                assets,
+                dev_origin,
+            ))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+            let gateway_origin = gateway.origin();
+            let bootstrap_url = Url::parse(&gateway.bootstrap_url("/"))
+                .expect("valid loopback gateway bootstrap URL");
+
+            // Grant Tauri IPC capabilities STRICTLY to `main` window on our loopback gateway origin
+            app.add_capability(
+                CapabilityBuilder::new("desktop-gateway")
+                    .local(false)
+                    .window("main")
+                    .remote(format!("{gateway_origin}/*"))
+                    .permission("core:window:allow-start-dragging")
+                    .permission("core:window:allow-internal-toggle-maximize")
+                    .permission("core:event:allow-listen")
+                    .permission("core:event:allow-unlisten")
+                    .permission("allow-get-desktop-state")
+                    .permission("allow-probe-server")
+                    .permission("allow-save-profile")
+                    .permission("allow-delete-profile")
+                    .permission("allow-activate-server")
+                    .permission("allow-disconnect-server")
+                    .permission("allow-update-desktop-settings")
+                    .permission("allow-set-autostart-enabled")
+                    .permission("allow-register-global-shortcut")
+                    .permission("allow-check-desktop-updates")
+                    .permission("allow-open-external-url")
+                    .permission("allow-copy-text")
+                    .permission("allow-sync-mail-snapshot")
+                    .permission("allow-consume-pending-action")
+                    .permission("allow-window-minimize")
+                    .permission("allow-window-toggle-maximize")
+                    .permission("allow-window-close")
+                    .permission("allow-window-state"),
+            )?;
 
             let app_state = AppState {
                 config: Mutex::new(cfg),
                 config_path,
+                gateway: Arc::clone(&gateway),
+                cookies,
                 runtime_server_override: Mutex::new(runtime_override),
-                launcher_url: Mutex::new(None),
-                launcher_view: Mutex::new("servers".into()),
-                diagnostic: Mutex::new(None),
                 shortcut_error: Mutex::new(None),
-                granted_origins: Mutex::new(HashSet::new()),
                 tracker: Mutex::new(NotificationTracker::default()),
                 pending_actions: Mutex::new(VecDeque::new()),
                 unread_total: Mutex::new(0),
@@ -1180,72 +1317,80 @@ pub fn run() {
                 bounds_save_gen: AtomicU64::new(0),
                 quitting: AtomicBool::new(false),
             };
+            app_state.sync_gateway_upstream();
 
             if let Some(mailto) = parsed_cli.mailto.clone() {
-                app_state.enqueue_action(PendingBridgeAction::Mailto { payload: mailto });
+                app_state.enqueue_action(PendingDesktopAction::Mailto { payload: mailto });
             }
 
             app.manage(app_state);
 
+            let gw_origin_nav = gateway_origin.clone();
+            let gw_origin_new = gateway_origin.clone();
             let app_handle_nav = app.handle().clone();
             let app_handle_new = app.handle().clone();
 
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title(APP_TITLE)
-                .inner_size(DEFAULT_WIDTH as f64, DEFAULT_HEIGHT as f64)
-                .min_inner_size(MIN_WIDTH as f64, MIN_HEIGHT as f64)
-                .visible(!start_hidden)
-                .disable_drag_drop_handler()
-                .initialization_script(BRIDGE_INIT_SCRIPT)
-                .on_navigation(move |target_url| {
-                    let active = app_handle_nav.state::<AppState>().active_server_url();
-                    match classify_navigation(target_url, active.as_deref(), false) {
-                        NavigationDecision::AllowInWebview => true,
-                        NavigationDecision::DownloadInWebview(_) => true,
-                        NavigationDecision::OpenSameOriginPopup(url) => {
-                            open_restricted_popup(&app_handle_nav, &url);
-                            false
-                        }
-                        NavigationDecision::OpenExternal(url) => {
-                            let _ = win::open_external_browser(&url);
-                            false
-                        }
-                        NavigationDecision::HandleMailto(uri) => {
-                            handle_mailto_uri(&app_handle_nav, &uri);
-                            false
-                        }
-                        NavigationDecision::BlockDangerous(_) => false,
+            // Frameless Win11 native window (`decorations: false` + `shadow: true` + DWM rounded corners)
+            let window = WebviewWindowBuilder::new(
+                app,
+                "main",
+                WebviewUrl::External(bootstrap_url),
+            )
+            .title(APP_TITLE)
+            .inner_size(DEFAULT_WIDTH as f64, DEFAULT_HEIGHT as f64)
+            .min_inner_size(MIN_WIDTH as f64, MIN_HEIGHT as f64)
+            .decorations(false)
+            .shadow(true)
+            .visible(!start_hidden)
+            .disable_drag_drop_handler()
+            .on_navigation(move |target_url| {
+                match classify_navigation(target_url, &gw_origin_nav, false) {
+                    NavigationDecision::AllowInWebview => true,
+                    NavigationDecision::DownloadInWebview(_) => true,
+                    NavigationDecision::OpenSameOriginPopup(_) => {
+                        open_restricted_popup(&app_handle_nav, target_url);
+                        false
                     }
-                })
-                .on_new_window(move |target_url, _features| {
-                    let active = app_handle_new.state::<AppState>().active_server_url();
-                    match classify_navigation(&target_url, active.as_deref(), true) {
-                        NavigationDecision::AllowInWebview => NewWindowResponse::Allow,
-                        NavigationDecision::DownloadInWebview(url) => {
-                            if let (Some(main_win), Ok(parsed)) =
-                                (app_handle_new.get_webview_window("main"), Url::parse(&url))
-                            {
-                                let _ = main_win.navigate(parsed);
-                            }
-                            NewWindowResponse::Deny
-                        }
-                        NavigationDecision::OpenSameOriginPopup(url) => {
-                            open_restricted_popup(&app_handle_new, &url);
-                            NewWindowResponse::Deny
-                        }
-                        NavigationDecision::OpenExternal(url) => {
-                            let _ = win::open_external_browser(&url);
-                            NewWindowResponse::Deny
-                        }
-                        NavigationDecision::HandleMailto(uri) => {
-                            handle_mailto_uri(&app_handle_new, &uri);
-                            NewWindowResponse::Deny
-                        }
-                        NavigationDecision::BlockDangerous(_) => NewWindowResponse::Deny,
+                    NavigationDecision::OpenExternal(url) => {
+                        let _ = win::open_external_browser(&url);
+                        false
                     }
-                })
-                .build()?;
+                    NavigationDecision::HandleMailto(uri) => {
+                        handle_mailto_uri(&app_handle_nav, &uri);
+                        false
+                    }
+                    NavigationDecision::BlockDangerous(_) => false,
+                }
+            })
+            .on_new_window(move |target_url, _features| {
+                match classify_navigation(&target_url, &gw_origin_new, true) {
+                    NavigationDecision::AllowInWebview => NewWindowResponse::Allow,
+                    NavigationDecision::DownloadInWebview(url) => {
+                        if let (Some(main_win), Ok(parsed)) =
+                            (app_handle_new.get_webview_window("main"), Url::parse(&url))
+                        {
+                            let _ = main_win.navigate(parsed);
+                        }
+                        NewWindowResponse::Deny
+                    }
+                    NavigationDecision::OpenSameOriginPopup(_) => {
+                        open_restricted_popup(&app_handle_new, &target_url);
+                        NewWindowResponse::Deny
+                    }
+                    NavigationDecision::OpenExternal(url) => {
+                        let _ = win::open_external_browser(&url);
+                        NewWindowResponse::Deny
+                    }
+                    NavigationDecision::HandleMailto(uri) => {
+                        handle_mailto_uri(&app_handle_new, &uri);
+                        NewWindowResponse::Deny
+                    }
+                    NavigationDecision::BlockDangerous(_) => NewWindowResponse::Deny,
+                }
+            })
+            .build()?;
 
+            let mut initially_maximized = false;
             if let Some(bounds) = saved_bounds {
                 let monitors = collect_monitor_rects(&window);
                 let safe = sanitize_window_bounds(&bounds, &monitors);
@@ -1253,83 +1398,19 @@ pub fn run() {
                 let _ = window.set_position(PhysicalPosition::new(safe.x, safe.y));
                 if safe.maximized && !start_hidden {
                     let _ = window.maximize();
+                    initially_maximized = true;
                 }
             } else {
                 let _ = window.center();
             }
 
+            #[cfg(target_os = "windows")]
+            if let Ok(hwnd) = window.hwnd() {
+                win::apply_win11_dwm_corners(hwnd.0 as isize, initially_maximized);
+            }
+
             build_tray(app)?;
             let _ = apply_global_shortcut_with_rollback(app.handle(), &shortcut_cfg, None);
-
-            // Auto-probe & connect to active remote profile on startup without white-screen risk
-            let boot_handle = app.handle().clone();
-            #[cfg(feature = "smoke-test")]
-            let smoke_probe_holder = std::sync::Arc::new(Mutex::new(None::<ServerProbeResult>));
-            #[cfg(feature = "smoke-test")]
-            let smoke_probe_boot = std::sync::Arc::clone(&smoke_probe_holder);
-            #[cfg(feature = "smoke-test")]
-            let smoke_report_for_boot = parsed_cli.smoke_report_path.clone();
-
-            tauri::async_runtime::spawn(async move {
-                if let Some((profile_id, profile_name, target_url)) = boot_target {
-                    let probe = probe_damail_server(&target_url).await;
-                    if probe.ok {
-                        // Persist post-redirect canonical URL back to profile if upgraded (e.g. http -> https)
-                        if let Some(ref pid) = profile_id {
-                            let _ = boot_handle.state::<AppState>().update_config(|c| {
-                                if let Some(p) = c.profiles.iter_mut().find(|x| &x.id == pid) {
-                                    p.url = probe.normalized_url.clone();
-                                }
-                            });
-                        } else {
-                            *boot_handle
-                                .state::<AppState>()
-                                .runtime_server_override
-                                .lock()
-                                .unwrap() = Some(probe.normalized_url.clone());
-                        }
-                        let _ = navigate_to_workspace(&boot_handle, &probe.normalized_url);
-                    } else {
-                        let err = probe
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| "服务器暂时无法访问".into());
-                        show_launcher(
-                            &boot_handle,
-                            "servers",
-                            Some(ConnectionDiagnostic {
-                                profile_id,
-                                profile_name,
-                                url: target_url,
-                                message: err,
-                            }),
-                        );
-                    }
-                    #[cfg(feature = "smoke-test")]
-                    {
-                        *smoke_probe_boot.lock().unwrap() = Some(probe);
-                    }
-                }
-
-                #[cfg(feature = "smoke-test")]
-                if let Some(report_path) = smoke_report_for_boot {
-                    let state = boot_handle.state::<AppState>();
-                    let report = serde_json::json!({
-                        "stage": "boot",
-                        "version": app_version(&boot_handle),
-                        "probe": *smoke_probe_boot.lock().unwrap(),
-                        "shortcutError": *state.shortcut_error.lock().unwrap(),
-                        "hasTray": boot_handle.tray_by_id("main-tray").is_some(),
-                        "unreadTotal": *state.unread_total.lock().unwrap(),
-                        "pendingApprovalTotal": *state.pending_approval_total.lock().unwrap(),
-                        "recentCodes": state.tracker.lock().unwrap().recent_codes(),
-                    });
-                    let _ = std::fs::write(
-                        &report_path,
-                        serde_json::to_string_pretty(&report).unwrap_or_default(),
-                    );
-                }
-            });
 
             #[cfg(feature = "smoke-test")]
             if let Some(ms) = parsed_cli.smoke_exit_after_ms {
@@ -1342,8 +1423,8 @@ pub fn run() {
                         let report = serde_json::json!({
                             "stage": "exit",
                             "version": app_version(&exit_handle),
-                            "probe": *smoke_probe_holder.lock().unwrap(),
-                            "shortcutError": *state.shortcut_error.lock().unwrap(),
+                            "gatewayOrigin": state.gateway.origin(),
+                            "activeServerUrl": state.active_server_url(),
                             "hasTray": exit_handle.tray_by_id("main-tray").is_some(),
                             "unreadTotal": *state.unread_total.lock().unwrap(),
                             "pendingApprovalTotal": *state.pending_approval_total.lock().unwrap(),
@@ -1386,8 +1467,15 @@ pub fn run() {
                         let _ = window.hide();
                     }
                 }
-                WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                WindowEvent::Moved(_) => {
                     schedule_persist_window_bounds(window);
+                }
+                WindowEvent::Resized(_) => {
+                    schedule_persist_window_bounds(window);
+                    emit_window_state(window.app_handle(), window);
+                }
+                WindowEvent::Focused(_) => {
+                    emit_window_state(window.app_handle(), window);
                 }
                 _ => {}
             }

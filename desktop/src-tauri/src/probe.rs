@@ -61,8 +61,16 @@ pub fn resolve_base_url_after_redirect(final_url: &Url, probe_suffix: &str, fall
     normalize_server_url(base.as_str()).unwrap_or_else(|_| fallback.to_string())
 }
 
-/// Probe a DaMail server URL by verifying `/api/auth/status` (and falling back to `/healthz`).
+/// Probe a DaMail server URL by verifying `/api/auth/status` (and falling back to `/healthz`),
+/// optionally sending an existing profile's DPAPI-persisted `Cookie` header to detect an active session.
 pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
+    probe_damail_server_with_cookie(raw_url, None).await
+}
+
+pub async fn probe_damail_server_with_cookie(
+    raw_url: &str,
+    cookie_header: Option<&str>,
+) -> ServerProbeResult {
     let normalized = match normalize_server_url(raw_url) {
         Ok(url) => url,
         Err(err) => {
@@ -105,7 +113,11 @@ pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
 
     let started = Instant::now();
     let auth_url = format!("{normalized}/api/auth/status");
-    let resp = match client.get(&auth_url).send().await {
+    let mut auth_req = client.get(&auth_url);
+    if let Some(c) = cookie_header {
+        auth_req = auth_req.header(reqwest::header::COOKIE, c);
+    }
+    let resp = match auth_req.send().await {
         Ok(r) => r,
         Err(err) => {
             let reason = if err.is_timeout() {

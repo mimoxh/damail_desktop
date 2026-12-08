@@ -1,26 +1,23 @@
 fn main() {
     const COMMANDS: &[&str] = &[
-        // Launcher & settings commands (local launcher origin only)
-        "get_launcher_state",
+        "get_desktop_state",
         "probe_server",
         "save_profile",
         "delete_profile",
-        "connect_profile",
-        "retry_active_profile",
+        "activate_server",
+        "disconnect_server",
         "update_desktop_settings",
-        "check_desktop_updates",
-        "open_external_url",
-        "get_recent_codes",
-        "copy_code_from_launcher",
         "set_autostart_enabled",
         "register_global_shortcut",
-        // Narrow workspace bridge commands (active saved DaMail server origin only)
-        "bridge_get_status",
-        "bridge_sync_snapshot",
-        "bridge_copy_text",
-        "bridge_open_launcher",
-        "bridge_consume_pending_action",
-        "bridge_report_load_error",
+        "check_desktop_updates",
+        "open_external_url",
+        "copy_text",
+        "sync_mail_snapshot",
+        "consume_pending_action",
+        "window_minimize",
+        "window_toggle_maximize",
+        "window_close",
+        "window_state",
     ];
 
     let attributes = tauri_build::Attributes::new()

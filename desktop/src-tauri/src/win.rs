@@ -1,5 +1,6 @@
 //! Windows-specific native helpers: ShellExecuteW external browser launch, atomic file replace,
-//! clipboard write, WinRT interactive Toast notifications, and taskbar overlay badge icon.
+//! clipboard write, Win11 DWM rounded corners, portable HKCU AppUserModelID registration,
+//! WebView2 cookie seeding for OAuth popups, WinRT interactive Toast notifications, and taskbar overlay badge.
 
 use std::path::Path;
 
@@ -27,7 +28,10 @@ pub fn open_external_browser(raw_url: &str) -> Result<(), String> {
             )
         };
         if (result.0 as isize) <= 32 {
-            return Err(format!("无法唤起系统默认浏览器（ShellExecuteW 返回 {:?}）", result.0));
+            return Err(format!(
+                "无法唤起系统默认浏览器（ShellExecuteW 返回 {:?}）",
+                result.0
+            ));
         }
         Ok(())
     }
@@ -57,24 +61,132 @@ pub fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
             )
         }
-        .map_err(|e| format!("原子替换配置文件失败: {e}"))
+        .map_err(|e| format!("原子替换文件失败: {e}"))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::fs::rename(src, dst).map_err(|e| format!("替换配置文件失败: {e}"))
+        std::fs::rename(src, dst).map_err(|e| format!("替换文件失败: {e}"))
     }
 }
 
 /// Write plain text to the system clipboard.
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
-    let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("无法访问系统剪贴板: {e}"))?;
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| format!("无法访问系统剪贴板: {e}"))?;
     clipboard
         .set_text(text.to_string())
         .map_err(|e| format!("写入系统剪贴板失败: {e}"))
 }
 
+/// Apply Windows 11 DWM rounded corners (`DWMWCP_ROUND` when windowed, `DWMWCP_DONOTROUND` when maximized).
+#[cfg(target_os = "windows")]
+pub fn apply_win11_dwm_corners(hwnd_raw: isize, maximized: bool) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+        DWM_WINDOW_CORNER_PREFERENCE,
+    };
+
+    if hwnd_raw == 0 {
+        return;
+    }
+    let pref: DWM_WINDOW_CORNER_PREFERENCE = if maximized {
+        DWMWCP_DONOTROUND
+    } else {
+        DWMWCP_ROUND
+    };
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &pref as *const _ as *const core::ffi::c_void,
+            std::mem::size_of::<DWM_WINDOW_CORNER_PREFERENCE>() as u32,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn apply_win11_dwm_corners(_hwnd_raw: isize, _maximized: bool) {}
+
+/// Register per-user HKCU AppUserModelId (no UAC needed) so both installed and portable runs
+/// display "DaMail Desktop" with proper icon and clickable WinRT Toast notifications.
+#[cfg(target_os = "windows")]
+pub fn ensure_portable_aumid(app_id: &str, display_name: &str, icon_path: Option<&Path>) {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    unsafe {
+        let id_w = HSTRING::from(app_id);
+        let _ = SetCurrentProcessExplicitAppUserModelID(PCWSTR(id_w.as_ptr()));
+    }
+
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let subkey = format!("Software\\Classes\\AppUserModelId\\{app_id}");
+    if let Ok((key, _)) = hkcu.create_subkey(&subkey) {
+        let _ = key.set_value("DisplayName", &display_name);
+        if let Some(p) = icon_path {
+            if p.exists() {
+                let path_str = p.to_string_lossy().into_owned();
+                let _ = key.set_value("IconUri", &path_str);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn ensure_portable_aumid(_app_id: &str, _display_name: &str, _icon_path: Option<&Path>) {}
+
+/// Seed cookies into a WebView2 window's CookieManager for the given remote server domain
+/// (used strictly before navigating an OAuth popup to the real remote DaMail `/api/oauth/:provider/start`).
+#[cfg(target_os = "windows")]
+pub fn seed_webview_cookies(
+    window: &tauri::WebviewWindow,
+    domain: String,
+    cookies: Vec<crate::cookie_jar::StoredCookie>,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows::core::{Interface, HSTRING};
+
+    if cookies.is_empty() || domain.is_empty() {
+        return;
+    }
+
+    let _ = window.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
+            return;
+        };
+        let Ok(manager) = core2.CookieManager() else {
+            return;
+        };
+        let domain_h = HSTRING::from(&domain);
+        for c in cookies {
+            let name_h = HSTRING::from(&c.name);
+            let value_h = HSTRING::from(&c.value);
+            let path_h = HSTRING::from(if c.path.is_empty() { "/" } else { &c.path });
+            if let Ok(wv_cookie) = manager.CreateCookie(&name_h, &value_h, &domain_h, &path_h) {
+                let _ = wv_cookie.SetIsHttpOnly(c.http_only);
+                let _ = wv_cookie.SetIsSecure(c.secure);
+                let _ = manager.AddOrUpdateCookie(&wv_cookie);
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn seed_webview_cookies(
+    _window: &tauri::WebviewWindow,
+    _domain: String,
+    _cookies: Vec<crate::cookie_jar::StoredCookie>,
+) {
+}
+
 /// Show a Windows WinRT Toast notification with an interactive activation callback.
-/// Attempts the application's own AUMID first, falling back to PowerShell's AUMID on portable runs.
 #[cfg(target_os = "windows")]
 pub fn show_interactive_toast<F>(
     app_id: &str,

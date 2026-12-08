@@ -42,13 +42,6 @@ export interface DesktopConfig {
   standalone: StandaloneReservation;
 }
 
-export interface ConnectionDiagnostic {
-  profileId: string | null;
-  profileName: string | null;
-  url: string;
-  message: string;
-}
-
 export interface RecentOtpEntry {
   code: string;
   messageId: number;
@@ -58,20 +51,25 @@ export interface RecentOtpEntry {
   receivedAtMs: number;
 }
 
-export interface LauncherState {
+export interface DesktopState {
   config: DesktopConfig;
-  view: 'servers' | 'settings' | 'about' | string;
   desktopVersion: string;
   desktopRepo: string;
   desktopIssuesUrl: string;
   desktopReleasesUrl: string;
   upstreamRepoUrl: string;
   shortcutError: string | null;
-  diagnostic: ConnectionDiagnostic | null;
   recentCodes: RecentOtpEntry[];
   unreadTotal: number;
   pendingApprovalTotal: number;
   autostartActual: boolean;
+  activeServerUrl: string | null;
+  activeProfileName: string | null;
+}
+
+export interface WindowStatePayload {
+  maximized: boolean;
+  focused: boolean;
 }
 
 export interface ServerProbeResult {
@@ -104,12 +102,14 @@ export interface MailtoPayload {
   body: string;
 }
 
-export type PendingBridgeAction =
+export type PendingDesktopAction =
   | { type: 'compose' }
   | { type: 'mailto'; payload: MailtoPayload }
   | { type: 'openPendingApprovals' }
   | { type: 'openThread'; threadId: string }
   | { type: 'openUnread' }
+  | { type: 'openDesktopSettings'; tab?: string | null }
+  | { type: 'switchServer' }
   | { type: 'checkNow' };
 
 export interface MailNotificationItem {
@@ -137,13 +137,4 @@ export interface MailSnapshot {
   pendingApprovalTotal: number;
   unreadItems: MailNotificationItem[];
   pendingDrafts: PendingDraftItem[];
-}
-
-export interface BridgeStatus {
-  desktopVersion: string;
-  profileId: string | null;
-  profileName: string | null;
-  serverUrl: string | null;
-  notifications: NotificationSettings;
-  recentCodes: RecentOtpEntry[];
 }

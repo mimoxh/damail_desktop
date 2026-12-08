@@ -1,0 +1,170 @@
+import { useEffect, useState } from 'react';
+import { desktopApi, hasTauri, listenDesktop } from '../desktop-api';
+import type { WindowStatePayload } from '../types';
+
+interface DesktopTitleBarProps {
+  /** 'auth' blends with auth page bg; 'shell' blends with main glassmorphic shell bg */
+  surface: 'auth' | 'shell';
+  serverLabel?: string | null;
+  serverOffline?: boolean;
+  onClickServerNode?: () => void;
+}
+
+/**
+ * Pixel-accurate Windows 11 Segoe Fluent 32px integrated titlebar & caption controls.
+ * - 46x32px flush top-right buttons with zero radius & zero gap
+ * - 10x10 1px vector SVGs aligned on .5px coordinates (Minimize, Maximize, Restore Down, Close)
+ * - Dynamic Maximize <-> Restore Down toggle synced with Tauri window events
+ * - Authentic Win11 focus/blur dimming and official #c42b1c Close hover red
+ */
+export function DesktopTitleBar({
+  surface,
+  serverLabel,
+  serverOffline,
+  onClickServerNode,
+}: DesktopTitleBarProps) {
+  const [winState, setWinState] = useState<WindowStatePayload>({
+    maximized: false,
+    focused: true,
+  });
+
+  useEffect(() => {
+    if (!hasTauri()) return;
+    let active = true;
+    void desktopApi
+      .windowState()
+      .then((s) => {
+        if (active) setWinState(s);
+      })
+      .catch(() => {});
+
+    let unlisten: (() => void) | null = null;
+    void listenDesktop<WindowStatePayload>('desktop:window-state', (payload) => {
+      if (active) setWinState(payload);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    const onBlur = () => setWinState((s) => ({ ...s, focused: false }));
+    const onFocus = () => setWinState((s) => ({ ...s, focused: true }));
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      active = false;
+      unlisten?.();
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
+
+  const toggleMaximize = () => {
+    if (!hasTauri()) return;
+    void desktopApi
+      .windowToggleMaximize()
+      .then((next) => setWinState((s) => ({ ...s, maximized: next })))
+      .catch(() => {});
+  };
+
+  return (
+    <header
+      className={`win-titlebar surface-${surface}${winState.focused ? '' : ' is-unfocused'}`}
+      role="banner"
+    >
+      <div className="win-titlebar-left" data-tauri-drag-region>
+        <span className="win-titlebar-brand" data-tauri-drag-region>
+          <svg
+            className="win-titlebar-icon"
+            viewBox="0 0 64 64"
+            fill="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="dm-tb-g" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stopColor="#5a9bff" />
+                <stop offset="1" stopColor="#1677ff" />
+              </linearGradient>
+            </defs>
+            <rect width="64" height="64" rx="18" fill="url(#dm-tb-g)" />
+            <rect x="14" y="19" width="36" height="26" rx="5" fill="#fff" />
+            <path
+              d="M16 22.5 32 34l16-11.5"
+              stroke="#1677ff"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          <span>DaMail Desktop</span>
+        </span>
+
+        {surface === 'shell' && serverLabel && (
+          <button
+            type="button"
+            className="win-node-pill"
+            title={serverOffline ? `${serverLabel}（连接中断，点击管理节点）` : `当前节点：${serverLabel}（点击管理或切换）`}
+            onClick={onClickServerNode}
+          >
+            <span className={`win-node-dot${serverOffline ? ' offline' : ''}`} />
+            <span className="win-node-pill-text">{serverLabel}</span>
+          </button>
+        )}
+      </div>
+
+      <div
+        className="win-titlebar-drag"
+        data-tauri-drag-region
+        onDoubleClick={toggleMaximize}
+      />
+
+      <div className="win-caption-controls" role="group" aria-label="窗口控制">
+        <button
+          type="button"
+          className="win-caption-btn win-caption-minimize"
+          aria-label="最小化"
+          title="最小化"
+          onClick={() => void desktopApi.windowMinimize()}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M0 5.5H10" stroke="currentColor" strokeWidth="1" shapeRendering="crispEdges" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          className="win-caption-btn win-caption-maximize"
+          aria-label={winState.maximized ? '向下还原' : '最大化'}
+          title={winState.maximized ? '向下还原' : '最大化'}
+          onClick={toggleMaximize}
+        >
+          {winState.maximized ? (
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <rect x="0.5" y="2.5" width="7" height="7" rx="1.25" stroke="currentColor" strokeWidth="1" />
+              <path
+                d="M2.5 2.5V1.75C2.5 1.06 3.06 0.5 3.75 0.5H8.25C8.94 0.5 9.5 1.06 9.5 1.75V6.25C9.5 6.94 8.94 7.5 8.25 7.5H7.5"
+                stroke="currentColor"
+                strokeWidth="1"
+              />
+            </svg>
+          ) : (
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <rect x="0.5" y="0.5" width="9" height="9" rx="1.25" stroke="currentColor" strokeWidth="1" />
+            </svg>
+          )}
+        </button>
+
+        <button
+          type="button"
+          className="win-caption-btn win-caption-close"
+          aria-label="关闭"
+          title="关闭"
+          onClick={() => void desktopApi.windowClose()}
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+            <path d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5" stroke="currentColor" strokeWidth="1" />
+          </svg>
+        </button>
+      </div>
+    </header>
+  );
+}

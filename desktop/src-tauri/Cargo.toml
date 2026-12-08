@@ -1,7 +1,7 @@
 [package]
 name = "damail-desktop"
 version = "0.1.0"
-description = "DaMail Desktop — Community Windows desktop client for DaMail (Mode C)"
+description = "DaMail Desktop — Community Windows desktop client for DaMail (Native All-in-One)"
 authors = ["mimoxh"]
 license = "MIT"
 edition = "2021"
@@ -26,21 +26,34 @@ tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.12", features = ["json", "stream"] }
 url = "2"
 percent-encoding = "2"
 regex = "1"
 png = "0.17"
 arboard = "3"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "net", "rt-multi-thread", "sync"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+futures-util = "0.3"
+base64 = "0.22"
+rand = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
+webview2-com = "0.39"
+winreg = "0.56"
 windows = { version = "0.62", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
+  "Win32_System_Memory",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
