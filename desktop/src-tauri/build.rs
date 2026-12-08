@@ -6,6 +6,7 @@ fn main() {
         "delete_profile",
         "activate_server",
         "disconnect_server",
+        "clear_active_session",
         "update_desktop_settings",
         "set_autostart_enabled",
         "register_global_shortcut",

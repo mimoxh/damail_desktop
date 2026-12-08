@@ -1,7 +1,7 @@
 import { DisconnectOutlined, WarningOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button, Flex, Result, Space, Spin, Typography } from 'antd';
-import { Component, useCallback, useEffect, useState, type ErrorInfo, type ReactNode } from 'react';
+import { Component, Fragment, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { api, type CurrentUser } from '@web/api';
 import { getLocale, isLocale, setLocale } from '@web/i18n';
@@ -37,6 +37,7 @@ import { McpConnectPage } from '@web/pages/settings/McpConnectPage';
 import { McpAuthorizationsPage, McpOAuthSettingsPage } from '@web/pages/settings/McpOAuthPages';
 import { OAuthAppsPage } from '@web/pages/settings/OAuthAppsPage';
 import { ProxiesPage } from '@web/pages/settings/ProxiesPage';
+import { clearNonAuthQueries } from './cache-helpers';
 import { DesktopAuthPage } from './components/DesktopAuthPage';
 import { DesktopSettingsNavPortal } from './components/DesktopSettingsNavPortal';
 import { DesktopSettingsPage } from './components/DesktopSettingsPage';
@@ -109,10 +110,23 @@ class DesktopErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 }
 
 export function DesktopApp() {
-  const { pathname } = useLocation();
-  // OAuth result popup window: render directly without frameless main titlebar chrome
+  const { pathname, search } = useLocation();
+  const startedInOAuthPopup = useRef(pathname === '/oauth/result');
+
+  // If the zero-capability OAuth popup tries to navigate client-side to a main app route
+  // (e.g. clicking "Go to Accounts" in OAuthResultPage), perform a full navigation so Rust's
+  // `on_navigation` hands the route off to the `main` window and closes the popup cleanly.
+  useEffect(() => {
+    if (startedInOAuthPopup.current && pathname !== '/oauth/result') {
+      window.location.replace(`${pathname}${search}`);
+    }
+  }, [pathname, search]);
+
   if (pathname === '/oauth/result') {
     return <OAuthResultPage />;
+  }
+  if (startedInOAuthPopup.current) {
+    return null;
   }
   return <DesktopMainApp />;
 }
@@ -138,6 +152,7 @@ function DesktopMainApp() {
   }, [refreshDesktopState]);
 
   const activeServerUrl = desktopState?.activeServerUrl ?? null;
+  const prevServerRef = useRef<string | null>(null);
 
   const status = useQuery({
     queryKey: ['auth'],
@@ -147,8 +162,12 @@ function DesktopMainApp() {
   });
 
   useEffect(() => {
-    if (desktopState !== null) {
-      void qc.invalidateQueries({ queryKey: ['auth'] });
+    if (desktopState === null) return;
+    if (prevServerRef.current !== activeServerUrl) {
+      prevServerRef.current = activeServerUrl;
+      // Immediately evict non-auth queries when active server changes so zero Server A data can bleed into Server B
+      qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
+      void clearNonAuthQueries(qc).then(() => qc.invalidateQueries({ queryKey: ['auth'] }));
     }
   }, [activeServerUrl, desktopState !== null, qc]);
 
@@ -238,7 +257,9 @@ function DesktopMainApp() {
             }}
           />
         ) : (
-          <>
+          <Fragment
+            key={`${activeServerUrl ?? 'none'}:${status.data!.user!.id ?? status.data!.user!.username}`}
+          >
             <DesktopSettingsNavPortal />
             <Routes>
               <Route path="/settings/ai" element={<Navigate to="/ai/models" replace />} />
@@ -247,7 +268,14 @@ function DesktopMainApp() {
               <Route path="/ai/channels" element={<Navigate to="/notify/channels" replace />} />
               <Route path="/settings/rules" element={<Navigate to="/ai/rules" replace />} />
               <Route path="/settings/audit" element={<Navigate to="/audit" replace />} />
-              <Route element={<AppLayout username={status.data!.user!.username} />}>
+              <Route
+                element={
+                  <AppLayout
+                    key={`${activeServerUrl ?? 'none'}:${status.data!.user!.id ?? status.data!.user!.username}`}
+                    username={status.data!.user!.username}
+                  />
+                }
+              >
                 <Route path="/" element={<OverviewPage username={status.data!.user!.username} />} />
                 <Route path="/mail" element={<MailPage />} />
                 <Route path="/outbox" element={<OutboxPage />} />
@@ -294,7 +322,7 @@ function DesktopMainApp() {
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Route>
             </Routes>
-          </>
+          </Fragment>
         )}
         </DesktopErrorBoundary>
       </div>

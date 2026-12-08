@@ -71,6 +71,7 @@ pub enum PendingDesktopAction {
     OpenThread { thread_id: String },
     OpenUnread,
     OpenDesktopSettings { tab: Option<String> },
+    OpenPath { path: String },
     SwitchServer,
     CheckNow,
 }
@@ -303,15 +304,26 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
         let remote_origin = canonical_origin(&remote_start_url).unwrap_or_default();
         let remote_host = remote_start_url.host_str().unwrap_or("").to_string();
         let profile_cookies = state.cookies.cookies_for(&upstream.profile_id);
+        let cleanup_specs: Vec<(String, String)> = profile_cookies
+            .iter()
+            .map(|c| (c.name.clone(), c.path.clone()))
+            .collect();
 
         let id = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let label = format!("popup-{id}");
         let gw_for_nav = Arc::clone(&state.gateway);
+        let gw_origin_for_nav = gw_origin.clone();
         let app_for_nav = app.clone();
         let app_for_new = app.clone();
+        let app_for_close = app.clone();
         let label_for_nav = label.clone();
+        let label_for_close = label.clone();
+        let remote_host_for_nav = remote_host.clone();
+        let remote_host_for_close = remote_host.clone();
+        let cleanup_for_nav = cleanup_specs.clone();
+        let cleanup_for_close = cleanup_specs;
 
-        // Start on about:blank -> seed remote dm_session cookie -> navigate to remote OAuth start
+        // Start on about:blank -> seed remote dm_session cookie & navigate atomically in with_webview
         if let Ok(popup) = WebviewWindowBuilder::new(
             app,
             label,
@@ -325,8 +337,9 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
             if !is_safe_popup_navigation(nav_url) {
                 return false;
             }
-            // When OAuth finishes on remote `/oauth/result?...`, bounce back to local loopback
-            // gateway so `OAuthResultPage` shares `BroadcastChannel('damail.oauth')` with `main`.
+            // 1. When OAuth finishes on remote `/oauth/result?...`, clean up seeded remote
+            //    cookies and bounce back to local loopback gateway so `OAuthResultPage`
+            //    shares `BroadcastChannel('damail.oauth')` with `main`.
             if !remote_origin.is_empty()
                 && canonical_origin(nav_url)
                     .map(|o| o.eq_ignore_ascii_case(&remote_origin))
@@ -345,7 +358,41 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
                     app_for_nav.get_webview_window(&label_for_nav),
                     Url::parse(&boot),
                 ) {
+                    win::clear_webview_cookies_for_domain(
+                        &win,
+                        remote_host_for_nav.clone(),
+                        cleanup_for_nav.clone(),
+                    );
                     let _ = win.navigate(boot_url);
+                }
+                return false;
+            }
+            // 2. If user clicks "Go to Accounts" (or any other local app route) inside the
+            //    zero-capability OAuth popup, hand off navigation to `main` and close popup.
+            if is_gateway_origin(nav_url, &gw_origin_for_nav)
+                && nav_url.path() != "/oauth/result"
+                && nav_url.path() != "/__desktop_bootstrap"
+            {
+                let target_path = format!(
+                    "{}{}",
+                    nav_url.path(),
+                    nav_url
+                        .query()
+                        .map(|q| format!("?{q}"))
+                        .unwrap_or_default()
+                );
+                reveal_main_window(&app_for_nav);
+                dispatch_action(
+                    &app_for_nav,
+                    PendingDesktopAction::OpenPath { path: target_path },
+                );
+                if let Some(win) = app_for_nav.get_webview_window(&label_for_nav) {
+                    win::clear_webview_cookies_for_domain(
+                        &win,
+                        remote_host_for_nav.clone(),
+                        cleanup_for_nav.clone(),
+                    );
+                    let _ = win.close();
                 }
                 return false;
             }
@@ -361,8 +408,23 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
         })
         .build()
         {
-            win::seed_webview_cookies(&popup, remote_host, profile_cookies);
-            let _ = popup.navigate(remote_start_url);
+            popup.on_window_event(move |event| {
+                if matches!(event, WindowEvent::CloseRequested { .. }) {
+                    if let Some(win) = app_for_close.get_webview_window(&label_for_close) {
+                        win::clear_webview_cookies_for_domain(
+                            &win,
+                            remote_host_for_close.clone(),
+                            cleanup_for_close.clone(),
+                        );
+                    }
+                }
+            });
+            win::seed_webview_cookies_and_navigate(
+                &popup,
+                remote_host,
+                profile_cookies,
+                remote_start_url.to_string(),
+            );
         }
         return;
     }
@@ -706,6 +768,7 @@ async fn activate_server(
         if let Some(ref pid) = existing_id {
             let _ = state.cookies.clear_profile(pid);
         }
+        state.gateway.bump_upstream_generation();
     }
 
     let cookie_hdr = existing_id
@@ -790,6 +853,26 @@ fn disconnect_server(
     state.sync_gateway_upstream();
     update_tray_and_badge(&app, 0, 0);
     Ok(cfg)
+}
+
+/// Clear expired/revoked DPAPI session cookies for the active server profile without
+/// removing the active profile selection, and cancel any lingering SSE streams.
+#[tauri::command]
+fn clear_active_session(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    if let Some(upstream) = state.gateway.active_upstream() {
+        let _ = state.cookies.clear_profile(&upstream.profile_id);
+    } else if let Some(pid) = state.config().active_profile_id {
+        let _ = state.cookies.clear_profile(&pid);
+    }
+    state.gateway.bump_upstream_generation();
+    state.tracker.lock().unwrap().reset();
+    update_tray_and_badge(&app, 0, 0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1200,6 +1283,7 @@ pub fn run() {
             delete_profile,
             activate_server,
             disconnect_server,
+            clear_active_session,
             update_desktop_settings,
             set_autostart_enabled,
             register_global_shortcut,
@@ -1287,6 +1371,7 @@ pub fn run() {
                     .permission("allow-delete-profile")
                     .permission("allow-activate-server")
                     .permission("allow-disconnect-server")
+                    .permission("allow-clear-active-session")
                     .permission("allow-update-desktop-settings")
                     .permission("allow-set-autostart-enabled")
                     .permission("allow-register-global-shortcut")

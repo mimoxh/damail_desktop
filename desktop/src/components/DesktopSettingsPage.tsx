@@ -32,6 +32,7 @@ import { useSearchParams } from 'react-router';
 import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { getLocale } from '@web/i18n';
 import { validateServerUrlInput } from '../bridge-helpers';
+import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi } from '../desktop-api';
 import type {
   CloseBehavior,
@@ -157,8 +158,12 @@ export function DesktopSettingsPage({
         message.error(res.error || (zh ? '无法连接到该服务器' : 'Cannot reach server'));
         return;
       }
+      await clearNonAuthQueries(qc);
+      if (!res.loggedIn) {
+        qc.setQueryData(['auth'], { needsSetup: Boolean(res.needsSetup), user: null });
+      }
       await onRefreshDesktopState();
-      await qc.invalidateQueries();
+      await qc.invalidateQueries({ queryKey: ['auth'] });
       message.success(
         zh ? `已切换到 ${p.name}（${res.latencyMs} ms）` : `Switched to ${p.name} (${res.latencyMs} ms)`,
       );
@@ -174,7 +179,11 @@ export function DesktopSettingsPage({
 
   const handleDeleteProfile = async (id: string) => {
     try {
+      const deletingActive = id === desktopState.config.activeProfileId;
       await desktopApi.deleteProfile(id);
+      if (deletingActive) {
+        await clearNonAuthQueries(qc);
+      }
       await onRefreshDesktopState();
       await qc.invalidateQueries({ queryKey: ['auth'] });
       message.success(zh ? '已删除服务器配置' : 'Profile deleted');
@@ -186,6 +195,8 @@ export function DesktopSettingsPage({
   const handleDisconnect = async (clearSession: boolean) => {
     try {
       await desktopApi.disconnectServer(clearSession);
+      await clearNonAuthQueries(qc);
+      qc.setQueryData(['auth'], { needsSetup: false, user: null, desktopNoServer: true });
       await onRefreshDesktopState();
       await qc.invalidateQueries({ queryKey: ['auth'] });
       onSwitchToAuth();

@@ -139,18 +139,71 @@ pub fn ensure_portable_aumid(app_id: &str, display_name: &str, icon_path: Option
 #[cfg(not(target_os = "windows"))]
 pub fn ensure_portable_aumid(_app_id: &str, _display_name: &str, _icon_path: Option<&Path>) {}
 
-/// Seed cookies into a WebView2 window's CookieManager for the given remote server domain
-/// (used strictly before navigating an OAuth popup to the real remote DaMail `/api/oauth/:provider/start`).
+/// Seed cookies into a WebView2 window's CookieManager for the given remote server domain,
+/// and IMMEDIATELY navigate to `navigate_url` inside the same `with_webview` UI-thread closure
+/// so `dm_session` is guaranteed to be committed before the OAuth start request fires.
 #[cfg(target_os = "windows")]
-pub fn seed_webview_cookies(
+pub fn seed_webview_cookies_and_navigate(
     window: &tauri::WebviewWindow,
     domain: String,
     cookies: Vec<crate::cookie_jar::StoredCookie>,
+    navigate_url: String,
 ) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
     use windows::core::{Interface, HSTRING};
 
-    if cookies.is_empty() || domain.is_empty() {
+    let _ = window.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        if !cookies.is_empty() && !domain.is_empty() {
+            if let Ok(core2) = core.cast::<ICoreWebView2_2>() {
+                if let Ok(manager) = core2.CookieManager() {
+                    let domain_h = HSTRING::from(&domain);
+                    for c in cookies {
+                        let name_h = HSTRING::from(&c.name);
+                        let value_h = HSTRING::from(&c.value);
+                        let path_h = HSTRING::from(if c.path.is_empty() { "/" } else { &c.path });
+                        if let Ok(wv_cookie) =
+                            manager.CreateCookie(&name_h, &value_h, &domain_h, &path_h)
+                        {
+                            let _ = wv_cookie.SetIsHttpOnly(c.http_only);
+                            let _ = wv_cookie.SetIsSecure(c.secure);
+                            let _ = manager.AddOrUpdateCookie(&wv_cookie);
+                        }
+                    }
+                }
+            }
+        }
+        let target_h = HSTRING::from(&navigate_url);
+        let _ = core.Navigate(&target_h);
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn seed_webview_cookies_and_navigate(
+    window: &tauri::WebviewWindow,
+    _domain: String,
+    _cookies: Vec<crate::cookie_jar::StoredCookie>,
+    navigate_url: String,
+) {
+    if let Ok(url) = tauri::Url::parse(&navigate_url) {
+        let _ = window.navigate(url);
+    }
+}
+
+/// Remove temporarily seeded remote session cookies from WebView2's CookieManager
+/// after the OAuth popup finishes or closes.
+#[cfg(target_os = "windows")]
+pub fn clear_webview_cookies_for_domain(
+    window: &tauri::WebviewWindow,
+    domain: String,
+    cookies: Vec<(String, String)>,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows::core::{Interface, HSTRING};
+
+    if domain.is_empty() || cookies.is_empty() {
         return;
     }
 
@@ -165,24 +218,19 @@ pub fn seed_webview_cookies(
             return;
         };
         let domain_h = HSTRING::from(&domain);
-        for c in cookies {
-            let name_h = HSTRING::from(&c.name);
-            let value_h = HSTRING::from(&c.value);
-            let path_h = HSTRING::from(if c.path.is_empty() { "/" } else { &c.path });
-            if let Ok(wv_cookie) = manager.CreateCookie(&name_h, &value_h, &domain_h, &path_h) {
-                let _ = wv_cookie.SetIsHttpOnly(c.http_only);
-                let _ = wv_cookie.SetIsSecure(c.secure);
-                let _ = manager.AddOrUpdateCookie(&wv_cookie);
-            }
+        for (name, path) in cookies {
+            let name_h = HSTRING::from(&name);
+            let path_h = HSTRING::from(if path.is_empty() { "/" } else { &path });
+            let _ = manager.DeleteCookiesWithDomainAndPath(&name_h, &domain_h, &path_h);
         }
     });
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn seed_webview_cookies(
+pub fn clear_webview_cookies_for_domain(
     _window: &tauri::WebviewWindow,
     _domain: String,
-    _cookies: Vec<crate::cookie_jar::StoredCookie>,
+    _cookies: Vec<(String, String)>,
 ) {
 }
 

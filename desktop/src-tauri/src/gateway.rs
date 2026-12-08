@@ -17,9 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::TryStreamExt;
+use futures_util::{stream, StreamExt, TryStreamExt};
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
-use http_body_util::{combinators::BoxBody, BodyExt, Full, StreamBody};
+use http_body_util::{combinators::BoxBody, BodyExt, Full, LengthLimitError, Limited, StreamBody};
 use hyper::body::{Frame, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -27,10 +27,13 @@ use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use rand::Rng;
 use tauri::AppHandle;
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 use crate::cookie_jar::ProfileCookieStore;
 
 pub const GATEWAY_COOKIE_NAME: &str = "dm_gw_auth";
+pub const MAX_PROXY_BODY_BYTES: usize = 128 * 1024 * 1024; // 128 MiB
+const PROXY_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 type GatewayBody = BoxBody<Bytes, std::io::Error>;
 
@@ -68,6 +71,7 @@ pub struct GatewayState {
     pub gateway_secret: String,
     boot_tokens: Mutex<HashSet<String>>,
     active_upstream: Mutex<Option<ActiveUpstream>>,
+    upstream_gen_tx: watch::Sender<u64>,
     cookies: Arc<ProfileCookieStore>,
     assets: Arc<dyn StaticAssetSource>,
     http_client: reqwest::Client,
@@ -75,6 +79,10 @@ pub struct GatewayState {
 }
 
 impl GatewayState {
+    pub fn host_header(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
     pub fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
@@ -99,8 +107,30 @@ impl GatewayState {
         )
     }
 
+    pub fn bump_upstream_generation(&self) {
+        self.upstream_gen_tx.send_modify(|g| {
+            *g = g.wrapping_add(1);
+        });
+    }
+
+    pub fn subscribe_upstream_gen(&self) -> watch::Receiver<u64> {
+        self.upstream_gen_tx.subscribe()
+    }
+
     pub fn set_active_upstream(&self, upstream: Option<ActiveUpstream>) {
-        *self.active_upstream.lock().unwrap() = upstream;
+        let changed = {
+            let mut guard = self.active_upstream.lock().unwrap();
+            let diff = match (&*guard, &upstream) {
+                (None, None) => false,
+                (Some(a), Some(b)) => a.profile_id != b.profile_id || a.base_url != b.base_url,
+                _ => true,
+            };
+            *guard = upstream;
+            diff
+        };
+        if changed {
+            self.bump_upstream_generation();
+        }
     }
 
     pub fn active_upstream(&self) -> Option<ActiveUpstream> {
@@ -167,10 +197,28 @@ fn ct_eq(a: &str, b: &str) -> bool {
     diff == 0
 }
 
-/// Verify that the request carries the valid `HttpOnly` gateway cookie and is strictly same-origin.
-pub fn verify_gateway_request(headers: &HeaderMap, expected_origin: &str, secret: &str) -> bool {
+/// Verify the `Host` header strictly matches `127.0.0.1:<gateway_port>` (blocks DNS rebinding).
+pub fn verify_gateway_host(headers: &HeaderMap, expected_host: &str) -> bool {
+    let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    host.trim().eq_ignore_ascii_case(expected_host)
+}
+
+/// Verify that the request targets our exact loopback `Host`, carries the valid `HttpOnly`
+/// gateway cookie, and is strictly same-origin (explicitly rejects both `cross-site` and
+/// `same-site` to prevent cross-port cookie sharing on `127.0.0.1`).
+pub fn verify_gateway_request(
+    headers: &HeaderMap,
+    expected_host: &str,
+    expected_origin: &str,
+    secret: &str,
+) -> bool {
+    if !verify_gateway_host(headers, expected_host) {
+        return false;
+    }
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        if !origin.eq_ignore_ascii_case(expected_origin) {
+        if !origin.trim().eq_ignore_ascii_case(expected_origin) {
             return false;
         }
     }
@@ -178,7 +226,8 @@ pub fn verify_gateway_request(headers: &HeaderMap, expected_origin: &str, secret
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
     {
-        if site.eq_ignore_ascii_case("cross-site") {
+        let trimmed = site.trim();
+        if !trimmed.eq_ignore_ascii_case("same-origin") && !trimmed.eq_ignore_ascii_case("none") {
             return false;
         }
     }
@@ -244,8 +293,14 @@ async fn handle_request(
     let path = req.uri().path().to_string();
     let query = req.uri().query().unwrap_or("").to_string();
 
+    let expected_host = state.host_header();
+    let expected_origin = state.origin();
+
     // 1. One-time bootstrap handshake sets HttpOnly SameSite=Strict gateway session cookie
     if path == "/__desktop_bootstrap" {
+        if !verify_gateway_host(req.headers(), &expected_host) {
+            return Ok(text_response(StatusCode::FORBIDDEN, "Forbidden"));
+        }
         let token = parse_query_param(&query, "token").unwrap_or_default();
         if !state.consume_boot_token(&token) {
             return Ok(text_response(StatusCode::FORBIDDEN, "Forbidden"));
@@ -266,9 +321,13 @@ async fn handle_request(
             .unwrap());
     }
 
-    // 2. Enforce gateway cookie + same-origin policy on every other request
-    let expected_origin = state.origin();
-    if !verify_gateway_request(req.headers(), &expected_origin, &state.gateway_secret) {
+    // 2. Enforce exact Host + gateway cookie + strict same-origin policy on every other request
+    if !verify_gateway_request(
+        req.headers(),
+        &expected_host,
+        &expected_origin,
+        &state.gateway_secret,
+    ) {
         return Ok(text_response(
             StatusCode::FORBIDDEN,
             "Forbidden: DaMail Desktop loopback gateway only accepts authenticated desktop WebView requests",
@@ -309,6 +368,9 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
     let method = req.method().clone();
     let req_headers = req.headers().clone();
 
+    let mut gen_rx = state.subscribe_upstream_gen();
+    let _ = gen_rx.borrow_and_update();
+
     let is_sse = path == "/api/v1/events"
         || req_headers
             .get(header::ACCEPT)
@@ -316,13 +378,36 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
             .map(|v| v.contains("text/event-stream"))
             .unwrap_or(false);
 
-    // Collect body for non-GET/HEAD requests (up to upstream 16MB+ draft limit handled cleanly)
+    // Fast-reject declared Content-Length exceeding MAX_PROXY_BODY_BYTES before buffering
+    if let Some(cl) = req_headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
+        if cl > MAX_PROXY_BODY_BYTES {
+            return json_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                r#"{"error":"请求体超过 128 MiB 安全上限"}"#,
+            );
+        }
+    }
+
+    // Collect body with explicit MAX_PROXY_BODY_BYTES cap (supports large attachments while preventing OOM)
     let body_bytes = if matches!(method, Method::GET | Method::HEAD) {
         Bytes::new()
     } else {
-        match req.into_body().collect().await {
+        match Limited::new(req.into_body(), MAX_PROXY_BODY_BYTES)
+            .collect()
+            .await
+        {
             Ok(collected) => collected.to_bytes(),
             Err(e) => {
+                if e.downcast_ref::<LengthLimitError>().is_some() {
+                    return json_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        r#"{"error":"请求体超过 128 MiB 安全上限"}"#,
+                    );
+                }
                 return json_response(
                     StatusCode::BAD_REQUEST,
                     &serde_json::json!({ "error": format!("读取请求体失败: {e}") }).to_string(),
@@ -337,7 +422,7 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
 
     let mut builder = state.http_client.request(req_method, &target_url);
     if !is_sse {
-        builder = builder.timeout(Duration::from_secs(60));
+        builder = builder.timeout(PROXY_REQUEST_TIMEOUT);
     }
 
     for (name, val) in &req_headers {
@@ -357,20 +442,44 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
         builder = builder.body(body_bytes);
     }
 
-    let upstream_resp = match builder.send().await {
-        Ok(r) => r,
-        Err(err) => {
-            let msg = if err.is_timeout() {
-                "连接远程 DaMail 服务器超时".to_string()
-            } else if err.is_connect() {
-                "无法连接到远程 DaMail 服务器".to_string()
-            } else {
-                format!("代理请求失败: {err}")
-            };
-            return json_response(
-                StatusCode::BAD_GATEWAY,
-                &serde_json::json!({ "error": msg }).to_string(),
-            );
+    let upstream_resp = if is_sse {
+        tokio::select! {
+            res = builder.send() => match res {
+                Ok(r) => r,
+                Err(err) => {
+                    let msg = if err.is_timeout() {
+                        "连接远程 DaMail 服务器超时".to_string()
+                    } else if err.is_connect() {
+                        "无法连接到远程 DaMail 服务器".to_string()
+                    } else {
+                        format!("代理请求失败: {err}")
+                    };
+                    return json_response(
+                        StatusCode::BAD_GATEWAY,
+                        &serde_json::json!({ "error": msg }).to_string(),
+                    );
+                }
+            },
+            _ = gen_rx.changed() => {
+                return text_response(StatusCode::SERVICE_UNAVAILABLE, "Upstream switched");
+            }
+        }
+    } else {
+        match builder.send().await {
+            Ok(r) => r,
+            Err(err) => {
+                let msg = if err.is_timeout() {
+                    "连接远程 DaMail 服务器超时".to_string()
+                } else if err.is_connect() {
+                    "无法连接到远程 DaMail 服务器".to_string()
+                } else {
+                    format!("代理请求失败: {err}")
+                };
+                return json_response(
+                    StatusCode::BAD_GATEWAY,
+                    &serde_json::json!({ "error": msg }).to_string(),
+                );
+            }
         }
     };
 
@@ -389,6 +498,21 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
 
     let status = StatusCode::from_u16(upstream_resp.status().as_u16())
         .unwrap_or(StatusCode::BAD_GATEWAY);
+
+    // If a protected business API returns 401 Unauthorized, proactively evict the stale DPAPI
+    // session cookie for this profile so re-probing never falsely offers a dead saved session.
+    if status == StatusCode::UNAUTHORIZED && !path.starts_with("/api/auth/") {
+        let _ = state.cookies.clear_profile(&upstream.profile_id);
+    }
+
+    let resp_is_sse = is_sse
+        || upstream_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.contains("text/event-stream"))
+            .unwrap_or(false);
+
     let mut resp_builder = Response::builder().status(status);
 
     for (name, val) in upstream_resp.headers() {
@@ -409,18 +533,43 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
         }
     }
 
-    if is_sse {
+    if resp_is_sse {
         resp_builder = resp_builder
             .header(header::CACHE_CONTROL, "no-cache, no-transform")
             .header("x-accel-buffering", "no");
+
+        // Cancel & drop upstream SSE socket immediately when active_upstream generation changes
+        let byte_stream = Box::pin(upstream_resp.bytes_stream());
+        let cancelable = stream::unfold((byte_stream, gen_rx), |(mut s, mut rx)| async move {
+            tokio::select! {
+                changed = rx.changed() => {
+                    let _ = changed;
+                    None
+                }
+                next = s.next() => {
+                    match next {
+                        Some(Ok(chunk)) => Some((Ok(Frame::data(chunk)), (s, rx))),
+                        Some(Err(e)) => Some((
+                            Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+                            (s, rx),
+                        )),
+                        None => None,
+                    }
+                }
+            }
+        });
+        let body = BodyExt::boxed(StreamBody::new(cancelable));
+        return resp_builder.body(body).unwrap_or_else(|_| {
+            json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"proxy stream error"}"#)
+        });
     }
 
-    // Stream response chunks directly with zero buffering (essential for SSE & large attachments)
+    // Stream response chunks directly with zero buffering (essential for large attachments)
     let stream = upstream_resp
         .bytes_stream()
         .map_ok(Frame::data)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()));
-    let body = StreamBody::new(stream).boxed();
+    let body = BodyExt::boxed(StreamBody::new(stream));
     resp_builder.body(body).unwrap_or_else(|_| {
         json_response(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"proxy stream error"}"#)
     })
@@ -503,11 +652,14 @@ pub async fn start_gateway(
         .build()
         .map_err(|e| format!("初始化网关 HTTP 客户端失败: {e}"))?;
 
+    let (upstream_gen_tx, _rx) = watch::channel(0u64);
+
     let state = Arc::new(GatewayState {
         port,
         gateway_secret: random_hex(32),
         boot_tokens: Mutex::new(HashSet::new()),
         active_upstream: Mutex::new(None),
+        upstream_gen_tx,
         cookies,
         assets,
         http_client,
@@ -607,17 +759,270 @@ mod tests {
             .unwrap();
         assert_eq!(evil_origin.status(), StatusCode::FORBIDDEN);
 
-        // With valid cookie + same-origin -> 200
+        // With valid cookie + Sec-Fetch-Site: same-site (same-IP cross-port risk) -> 403
+        let same_site = client
+            .get(format!("{}/api/auth/status", gw.origin()))
+            .header(header::COOKIE, &cookie_pair)
+            .header("sec-fetch-site", "same-site")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(same_site.status(), StatusCode::FORBIDDEN);
+
+        // With valid cookie + Sec-Fetch-Site: cross-site -> 403
+        let cross_site = client
+            .get(format!("{}/api/auth/status", gw.origin()))
+            .header(header::COOKIE, &cookie_pair)
+            .header("sec-fetch-site", "cross-site")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_site.status(), StatusCode::FORBIDDEN);
+
+        // With valid cookie + spoofed Host header (DNS rebinding) -> 403
+        let bad_host = client
+            .get(format!("{}/api/auth/status", gw.origin()))
+            .header(header::HOST, "evil.rebind.test:8080")
+            .header(header::COOKIE, &cookie_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_host.status(), StatusCode::FORBIDDEN);
+
+        // With valid cookie + localhost Host mismatch -> 403
+        let localhost_host = client
+            .get(format!("{}/api/auth/status", gw.origin()))
+            .header(header::HOST, format!("localhost:{}", gw.port))
+            .header(header::COOKIE, &cookie_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(localhost_host.status(), StatusCode::FORBIDDEN);
+
+        // Bootstrap with spoofed Host header -> 403
+        let bad_boot_host = client
+            .get(gw.bootstrap_url("/"))
+            .header(header::HOST, "evil.rebind.test:8080")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_boot_host.status(), StatusCode::FORBIDDEN);
+
+        // With valid cookie + same-origin + Sec-Fetch-Site: same-origin -> 200
         let ok = client
             .get(format!("{}/api/auth/status", gw.origin()))
             .header(header::COOKIE, &cookie_pair)
             .header(header::ORIGIN, gw.origin())
+            .header("sec-fetch-site", "same-origin")
             .send()
             .await
             .unwrap();
         assert_eq!(ok.status(), StatusCode::OK);
         let body = ok.text().await.unwrap();
         assert!(body.contains("desktopNoServer"));
+
+        // With valid cookie + Sec-Fetch-Site: none (top-level WebView navigation) -> 200
+        let ok_none = client
+            .get(format!("{}/api/auth/status", gw.origin()))
+            .header(header::COOKIE, &cookie_pair)
+            .header("sec-fetch-site", "none")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok_none.status(), StatusCode::OK);
+
+        // Unit-check verify_gateway_request rejects missing Host header directly
+        let mut no_host = HeaderMap::new();
+        no_host.insert(header::COOKIE, HeaderValue::from_str(&cookie_pair).unwrap());
+        assert!(!verify_gateway_request(
+            &no_host,
+            &gw.host_header(),
+            &gw.origin(),
+            &gw.gateway_secret
+        ));
+    }
+
+    #[tokio::test]
+    async fn gateway_cancels_active_sse_stream_when_upstream_changes() {
+        let dir = tempdir().unwrap();
+        let cookies = Arc::new(ProfileCookieStore::load(dir.path().join("cookies.dpapi")));
+
+        // Mock Server A that holds SSE connection open indefinitely until client disconnects
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let (connected_tx, connected_rx) = tokio::sync::oneshot::channel::<()>();
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+        let upstream_srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\nevent: ready\ndata: {}\n\n",
+                )
+                .await;
+            let _ = sock.flush().await;
+            let _ = connected_tx.send(());
+            // Wait until peer drops the socket (EOF / error)
+            let mut drain = [0u8; 64];
+            loop {
+                match sock.read(&mut drain).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
+                }
+            }
+            let _ = closed_tx.send(());
+        });
+
+        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None)
+            .await
+            .unwrap();
+        gw.set_active_upstream(Some(ActiveUpstream {
+            profile_id: "srv-a".into(),
+            base_url: format!("http://127.0.0.1:{up_port}"),
+        }));
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot = client.get(gw.bootstrap_url("/")).send().await.unwrap();
+        let gw_cookie = boot
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let mut sse_resp = client
+            .get(format!("{}/api/v1/events", gw.origin()))
+            .header(header::COOKIE, &gw_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(sse_resp.status(), StatusCode::OK);
+
+        // Read initial event and confirm Server A accepted the stream
+        let first_chunk = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&first_chunk).contains("event: ready"));
+        tokio::time::timeout(Duration::from_secs(3), connected_rx)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Switch active upstream to Server B -> must immediately cancel Server A's SSE stream
+        gw.set_active_upstream(Some(ActiveUpstream {
+            profile_id: "srv-b".into(),
+            base_url: "http://127.0.0.1:1".into(),
+        }));
+
+        // Downstream SSE stream terminates cleanly
+        let next = tokio::time::timeout(Duration::from_secs(3), sse_resp.chunk())
+            .await
+            .expect("SSE stream should close immediately after upstream switch")
+            .unwrap();
+        assert!(next.is_none());
+
+        // Upstream Server A observes EOF promptly (zero leaked SSE connections)
+        tokio::time::timeout(Duration::from_secs(3), closed_rx)
+            .await
+            .expect("Upstream Server A SSE socket should close promptly")
+            .unwrap();
+        upstream_srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_oversized_request_body_and_clears_cookie_on_401() {
+        let dir = tempdir().unwrap();
+        let cookies = Arc::new(ProfileCookieStore::load(dir.path().join("cookies.dpapi")));
+        cookies
+            .apply_set_cookies(
+                "p1",
+                vec!["dm_session=expired_tok; Path=/; HttpOnly; Max-Age=3600"],
+            )
+            .unwrap();
+        assert!(cookies.cookie_header_for("p1").is_some());
+
+        // Mock upstream returning 401 on /api/v1/stats
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let upstream_srv = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let body = r#"{"error":"Unauthorized"}"#;
+                let resp = format!(
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None)
+            .await
+            .unwrap();
+        gw.set_active_upstream(Some(ActiveUpstream {
+            profile_id: "p1".into(),
+            base_url: format!("http://127.0.0.1:{up_port}"),
+        }));
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot = client.get(gw.bootstrap_url("/")).send().await.unwrap();
+        let gw_cookie = boot
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // 1. Oversized declared Content-Length (> 128 MiB) -> 413 Payload Too Large via raw HTTP
+        let mut raw_sock = tokio::net::TcpStream::connect(("127.0.0.1", gw.port))
+            .await
+            .unwrap();
+        let oversized_len = MAX_PROXY_BODY_BYTES + 1;
+        let raw_req = format!(
+            "POST /api/v1/drafts HTTP/1.1\r\nHost: {}\r\nCookie: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            gw.host_header(),
+            gw_cookie,
+            oversized_len
+        );
+        raw_sock.write_all(raw_req.as_bytes()).await.unwrap();
+        let mut resp_buf = [0u8; 1024];
+        let n = raw_sock.read(&mut resp_buf).await.unwrap();
+        let resp_head = String::from_utf8_lossy(&resp_buf[..n]);
+        assert!(
+            resp_head.starts_with("HTTP/1.1 413"),
+            "expected 413 Payload Too Large, got: {resp_head}"
+        );
+
+        // 2. Upstream 401 on protected /api/v1/stats automatically evicts stale DPAPI cookie
+        let unauth = client
+            .get(format!("{}/api/v1/stats", gw.origin()))
+            .header(header::COOKIE, &gw_cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        assert!(cookies.cookie_header_for("p1").is_none());
+
+        upstream_srv.await.unwrap();
     }
 
     #[tokio::test]

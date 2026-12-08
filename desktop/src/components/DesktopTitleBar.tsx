@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useLocale } from '@web/i18n';
 import { desktopApi, hasTauri, listenDesktop } from '../desktop-api';
 import type { WindowStatePayload } from '../types';
 
@@ -23,6 +24,7 @@ export function DesktopTitleBar({
   serverOffline,
   onClickServerNode,
 }: DesktopTitleBarProps) {
+  const zh = useLocale() === 'zh-CN';
   const [winState, setWinState] = useState<WindowStatePayload>({
     maximized: false,
     focused: true,
@@ -102,7 +104,15 @@ export function DesktopTitleBar({
           <button
             type="button"
             className="win-node-pill"
-            title={serverOffline ? `${serverLabel}（连接中断，点击管理节点）` : `当前节点：${serverLabel}（点击管理或切换）`}
+            title={
+              serverOffline
+                ? zh
+                  ? `${serverLabel}（连接中断，点击管理节点）`
+                  : `${serverLabel} (Disconnected, click to manage)`
+                : zh
+                  ? `当前节点：${serverLabel}（点击管理或切换）`
+                  : `Active server: ${serverLabel} (click to manage or switch)`
+            }
             onClick={onClickServerNode}
           >
             <span className={`win-node-dot${serverOffline ? ' offline' : ''}`} />
@@ -117,12 +127,12 @@ export function DesktopTitleBar({
         onDoubleClick={toggleMaximize}
       />
 
-      <div className="win-caption-controls" role="group" aria-label="窗口控制">
+      <div className="win-caption-controls" role="group" aria-label={zh ? '窗口控制' : 'Window controls'}>
         <button
           type="button"
           className="win-caption-btn win-caption-minimize"
-          aria-label="最小化"
-          title="最小化"
+          aria-label={zh ? '最小化' : 'Minimize'}
+          title={zh ? '最小化' : 'Minimize'}
           onClick={() => void desktopApi.windowMinimize()}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
@@ -133,8 +143,12 @@ export function DesktopTitleBar({
         <button
           type="button"
           className="win-caption-btn win-caption-maximize"
-          aria-label={winState.maximized ? '向下还原' : '最大化'}
-          title={winState.maximized ? '向下还原' : '最大化'}
+          aria-label={
+            winState.maximized ? (zh ? '向下还原' : 'Restore Down') : zh ? '最大化' : 'Maximize'
+          }
+          title={
+            winState.maximized ? (zh ? '向下还原' : 'Restore Down') : zh ? '最大化' : 'Maximize'
+          }
           onClick={toggleMaximize}
         >
           {winState.maximized ? (
@@ -156,8 +170,8 @@ export function DesktopTitleBar({
         <button
           type="button"
           className="win-caption-btn win-caption-close"
-          aria-label="关闭"
-          title="关闭"
+          aria-label={zh ? '关闭' : 'Close'}
+          title={zh ? '关闭' : 'Close'}
           onClick={() => void desktopApi.windowClose()}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">

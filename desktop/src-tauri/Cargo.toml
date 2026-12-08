@@ -32,7 +32,7 @@ percent-encoding = "2"
 regex = "1"
 png = "0.17"
 arboard = "3"
-tokio = { version = "1", features = ["time", "net", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["macros", "time", "net", "rt-multi-thread", "sync"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }
 http = "1"

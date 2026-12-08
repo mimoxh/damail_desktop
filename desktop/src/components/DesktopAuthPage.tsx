@@ -21,6 +21,7 @@ import { LangSwitch, LogoMark } from '@web/pages/auth/AuthForm';
 import { fmtLeft, type ErrorKind, type Phase } from '@web/pages/auth/useAuthSubmit';
 import '@web/pages/auth/auth.css';
 import { validateServerUrlInput } from '../bridge-helpers';
+import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi } from '../desktop-api';
 import type { ConnectionMode, DesktopState, ServerProbeResult, ServerProfile } from '../types';
 
@@ -270,8 +271,9 @@ export function DesktopAuthPage({
     await wait(520 - (Date.now() - startedAt));
     setPhase('success');
     await wait(700);
+    await clearNonAuthQueries(qc);
     await onRefreshDesktopState();
-    await qc.invalidateQueries();
+    await qc.invalidateQueries({ queryKey: ['auth'] });
     onEntered?.();
   };
 

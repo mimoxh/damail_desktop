@@ -63,6 +63,7 @@ export const desktopApi = {
     }),
   disconnectServer: (clearSession = false) =>
     invokeDesktop<DesktopConfig>('disconnect_server', { clearSession }),
+  clearActiveSession: () => invokeDesktop<void>('clear_active_session'),
   updateSettings: (patch: {
     closeBehavior?: CloseBehavior;
     startMinimized?: boolean;

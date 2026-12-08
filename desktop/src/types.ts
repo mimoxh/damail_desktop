@@ -109,6 +109,7 @@ export type PendingDesktopAction =
   | { type: 'openThread'; threadId: string }
   | { type: 'openUnread' }
   | { type: 'openDesktopSettings'; tab?: string | null }
+  | { type: 'openPath'; path: string }
   | { type: 'switchServer' }
   | { type: 'checkNow' };
 

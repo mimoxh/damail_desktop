@@ -10,17 +10,32 @@ import {
   type UpstreamStats,
   type UpstreamThreadSummary,
 } from '../bridge-helpers';
+import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi, hasTauri, listenDesktop } from '../desktop-api';
 import type { MailtoPayload, PendingDesktopAction } from '../types';
 
-async function apiGet<T>(path: string): Promise<T | null> {
-  const res = await fetch(path, {
-    method: 'GET',
-    credentials: 'same-origin',
-    headers: { 'x-damail': '1' },
-  });
-  if (!res.ok) return null;
-  return (await res.json()) as T;
+interface ApiGetResult<T> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  networkError: boolean;
+}
+
+async function apiGet<T>(path: string): Promise<ApiGetResult<T>> {
+  try {
+    const res = await fetch(path, {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { 'x-damail': '1' },
+    });
+    if (!res.ok) {
+      return { ok: false, status: res.status, data: null, networkError: false };
+    }
+    const data = (await res.json()) as T;
+    return { ok: true, status: res.status, data, networkError: false };
+  } catch {
+    return { ok: false, status: 0, data: null, networkError: true };
+  }
 }
 
 async function apiPost<T>(
@@ -76,23 +91,76 @@ export function useDesktopSync(opts: {
   const aiCodesCache = useRef(new Map<number, string[]>());
   const syncInFlight = useRef(false);
   const consecutiveErrors = useRef(0);
+  const sessionExpiringRef = useRef(false);
   const deferredMailto = useRef<MailtoPayload | null>(null);
   const deferredCompose = useRef(false);
+
+  // Immediately wipe per-message OTP cache and offline counter on every server switch
+  useEffect(() => {
+    aiCodesCache.current.clear();
+    consecutiveErrors.current = 0;
+    sessionExpiringRef.current = false;
+    setServerOffline(false);
+  }, [serverKey]);
+
+  const handleUnauthorizedSession = useCallback(async () => {
+    if (sessionExpiringRef.current) return;
+    sessionExpiringRef.current = true;
+    consecutiveErrors.current = 0;
+    setServerOffline(false);
+    aiCodesCache.current.clear();
+    try {
+      if (hasTauri()) {
+        await desktopApi.clearActiveSession().catch(() => {});
+      }
+      await clearNonAuthQueries(qc);
+      qc.setQueryData(['auth'], { needsSetup: false, user: null });
+      await qc.invalidateQueries({ queryKey: ['auth'] });
+      await onRefreshDesktopState();
+    } finally {
+      sessionExpiringRef.current = false;
+    }
+  }, [onRefreshDesktopState, qc]);
 
   const syncNow = useCallback(async () => {
     if (!hasTauri() || !loggedIn || !serverKey || syncInFlight.current) return;
     syncInFlight.current = true;
     try {
-      const [accounts, stats, threadsResp, pendingDrafts] = await Promise.all([
+      const [accountsRes, statsRes, threadsRes, pendingDraftsRes] = await Promise.all([
         apiGet<UpstreamAccountSummary[]>('/api/v1/accounts'),
         apiGet<UpstreamStats>('/api/v1/stats'),
         apiGet<{ items: UpstreamThreadSummary[] }>('/api/v1/threads?view=unread&limit=20'),
         apiGet<UpstreamDraftSummary[]>('/api/v1/drafts?status=pending'),
       ]);
 
+      // HTTP 401 means session expired/revoked — never misreport as offline; fall back cleanly to login
+      if (
+        accountsRes.status === 401 ||
+        statsRes.status === 401 ||
+        threadsRes.status === 401 ||
+        pendingDraftsRes.status === 401
+      ) {
+        await handleUnauthorizedSession();
+        return;
+      }
+
+      const accounts = accountsRes.data;
+      const stats = statsRes.data;
+      const threadsResp = threadsRes.data;
+      const pendingDrafts = pendingDraftsRes.data;
+
       if (!accounts && !stats && !threadsResp) {
-        consecutiveErrors.current += 1;
-        if (consecutiveErrors.current >= 2) setServerOffline(true);
+        const isTransportOrServerFailure =
+          accountsRes.networkError ||
+          statsRes.networkError ||
+          threadsRes.networkError ||
+          accountsRes.status >= 500 ||
+          statsRes.status >= 500 ||
+          threadsRes.status >= 500;
+        if (isTransportOrServerFailure) {
+          consecutiveErrors.current += 1;
+          if (consecutiveErrors.current >= 2) setServerOffline(true);
+        }
         return;
       }
 
@@ -106,12 +174,18 @@ export function useDesktopSync(opts: {
         .map((t) => t.latestMessageId);
 
       if (needCodeIds.length) {
+        let saw401 = false;
         await Promise.all(
           needCodeIds.map(async (id) => {
-            const detail = await apiGet<{
+            const detailRes = await apiGet<{
               security?: { verdict?: string } | null;
               insight?: { extracted?: { codes?: string[] } } | null;
             }>(`/api/v1/messages/${id}?format=text`);
+            if (detailRes.status === 401) {
+              saw401 = true;
+              return;
+            }
+            const detail = detailRes.data;
             const isDangerous = detail?.security?.verdict === 'dangerous';
             const codes = isDangerous ? [] : (detail?.insight?.extracted?.codes ?? []);
             aiCodesCache.current.set(id, codes);
@@ -121,6 +195,10 @@ export function useDesktopSync(opts: {
             }
           }),
         );
+        if (saw401) {
+          await handleUnauthorizedSession();
+          return;
+        }
       }
 
       const snapshot = buildMailSnapshot({
@@ -141,7 +219,7 @@ export function useDesktopSync(opts: {
     } finally {
       syncInFlight.current = false;
     }
-  }, [loggedIn, serverKey]);
+  }, [handleUnauthorizedSession, loggedIn, serverKey]);
 
   const triggerPlainCompose = useCallback(async () => {
     if (!loggedIn) {
@@ -165,8 +243,12 @@ export function useDesktopSync(opts: {
         return;
       }
 
-      const accounts = await apiGet<UpstreamAccountSummary[]>('/api/v1/accounts');
-      const accountId = selectSendingAccountId(accounts ?? [], new URLSearchParams(window.location.search));
+      const accountsRes = await apiGet<UpstreamAccountSummary[]>('/api/v1/accounts');
+      if (accountsRes.status === 401) {
+        await handleUnauthorizedSession();
+        return;
+      }
+      const accountId = selectSendingAccountId(accountsRes.data ?? [], new URLSearchParams(window.location.search));
       if (!accountId) {
         message.warning('尚未配置发件邮箱，请先在「设置 → 邮箱账户」中添加邮箱');
         navigate('/settings/accounts?add=1');
@@ -182,6 +264,10 @@ export function useDesktopSync(opts: {
         subject: payload.subject,
         body: payload.body,
       });
+      if (created.status === 401) {
+        await handleUnauthorizedSession();
+        return;
+      }
       if (!created.ok || !created.data?.id) {
         message.error(`无法创建预填草稿：${created.error ?? '未知错误'}`);
         return;
@@ -194,7 +280,7 @@ export function useDesktopSync(opts: {
       if (subjectEl) subjectEl.click();
       else message.info('已创建预填草稿，请在「草稿」列表中打开');
     },
-    [loggedIn, navigate, qc, message],
+    [handleUnauthorizedSession, loggedIn, navigate, qc, message],
   );
 
   const drainActions = useCallback(async () => {
@@ -222,6 +308,16 @@ export function useDesktopSync(opts: {
               navigate(
                 action.tab === 'about' ? '/settings/desktop?section=about' : '/settings/desktop',
               );
+            }
+            break;
+          case 'openPath':
+            if (
+              loggedIn &&
+              typeof action.path === 'string' &&
+              action.path.startsWith('/') &&
+              !action.path.startsWith('//')
+            ) {
+              navigate(action.path);
             }
             break;
           case 'switchServer':
