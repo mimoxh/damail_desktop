@@ -1,8 +1,9 @@
-//! Real HTTP connectivity probe for remote / LAN DaMail servers.
+//! Real HTTP connectivity probe for remote / LAN DaMail servers with redirect resolution.
 
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use crate::url_guard::normalize_server_url;
 
@@ -37,6 +38,29 @@ struct HealthzPayload {
     ok: bool,
 }
 
+/// Derive the final canonical DaMail server base URL from a probe response's landed URL
+/// (handling e.g. `http://mail.example.com` -> 301 -> `https://mail.example.com/api/auth/status`).
+pub fn resolve_base_url_after_redirect(final_url: &Url, probe_suffix: &str, fallback: &str) -> String {
+    if !matches!(final_url.scheme(), "http" | "https") || final_url.host_str().is_none() {
+        return fallback.to_string();
+    }
+    let mut base = final_url.clone();
+    base.set_query(None);
+    base.set_fragment(None);
+
+    let stripped = {
+        let path = base.path().trim_end_matches('/');
+        path.strip_suffix(probe_suffix).unwrap_or(path).to_string()
+    };
+    if stripped.is_empty() {
+        base.set_path("/");
+    } else {
+        base.set_path(&stripped);
+    }
+
+    normalize_server_url(base.as_str()).unwrap_or_else(|_| fallback.to_string())
+}
+
 /// Probe a DaMail server URL by verifying `/api/auth/status` (and falling back to `/healthz`).
 pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
     let normalized = match normalize_server_url(raw_url) {
@@ -59,7 +83,7 @@ pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
-        .redirect(reqwest::redirect::Policy::limited(3))
+        .redirect(reqwest::redirect::Policy::limited(5))
         .user_agent(concat!("DaMailDesktop/", env!("CARGO_PKG_VERSION")))
         .build()
     {
@@ -107,14 +131,17 @@ pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
 
     let latency_ms = started.elapsed().as_millis() as u64;
     let status = resp.status();
+    let final_auth_url = resp.url().clone();
 
     if status.is_success() {
         if let Ok(parsed) = resp.json::<AuthStatusPayload>().await {
+            let resolved_base =
+                resolve_base_url_after_redirect(&final_auth_url, "/api/auth/status", &normalized);
             let logged_in = parsed.user.is_some();
             let username = parsed.user.map(|u| u.username);
             return ServerProbeResult {
                 ok: true,
-                normalized_url: normalized,
+                normalized_url: resolved_base,
                 is_damail: true,
                 latency_ms,
                 needs_setup: Some(parsed.needs_setup),
@@ -129,12 +156,15 @@ pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
     // Fallback check against /healthz in case reverse proxy restricts /api/auth/status
     let health_url = format!("{normalized}/healthz");
     if let Ok(h_resp) = client.get(&health_url).send().await {
+        let final_health_url = h_resp.url().clone();
         if h_resp.status().is_success() {
             if let Ok(h) = h_resp.json::<HealthzPayload>().await {
                 if h.ok {
+                    let resolved_base =
+                        resolve_base_url_after_redirect(&final_health_url, "/healthz", &normalized);
                     return ServerProbeResult {
                         ok: true,
-                        normalized_url: normalized,
+                        normalized_url: resolved_base,
                         is_damail: true,
                         latency_ms: started.elapsed().as_millis() as u64,
                         needs_setup: None,
@@ -197,6 +227,63 @@ mod tests {
         assert_eq!(res.needs_setup, Some(false));
         assert_eq!(res.http_status, Some(200));
         assert!(res.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn probe_follows_redirect_and_returns_final_base_url() {
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_port = redirect_listener.local_addr().unwrap().port();
+
+        let redirect_srv = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = redirect_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 301 Moved Permanently\r\nLocation: http://127.0.0.1:{target_port}/api/auth/status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let target_srv = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = target_listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"needsSetup":false,"user":{"username":"alice"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let res = probe_damail_server(&format!("http://127.0.0.1:{redirect_port}")).await;
+        redirect_srv.await.unwrap();
+        target_srv.await.unwrap();
+
+        assert!(res.ok);
+        assert!(res.is_damail);
+        assert_eq!(res.normalized_url, format!("http://127.0.0.1:{target_port}"));
+        assert_eq!(res.username.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn resolve_https_upgrade_and_subpath_redirect() {
+        let u = Url::parse("https://mail.example.com/api/auth/status").unwrap();
+        assert_eq!(
+            resolve_base_url_after_redirect(&u, "/api/auth/status", "http://mail.example.com"),
+            "https://mail.example.com"
+        );
+        let sub = Url::parse("https://nas.example.com/damail/api/auth/status").unwrap();
+        assert_eq!(
+            resolve_base_url_after_redirect(&sub, "/api/auth/status", "http://nas.example.com/damail"),
+            "https://nas.example.com/damail"
+        );
     }
 
     #[tokio::test]

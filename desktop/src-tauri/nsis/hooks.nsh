@@ -4,7 +4,7 @@
   WriteRegStr HKCU "Software\Classes\DaMailDesktop.mailto" "" "URL:DaMail MailTo Protocol"
   WriteRegStr HKCU "Software\Classes\DaMailDesktop.mailto" "URL Protocol" ""
   WriteRegStr HKCU "Software\Classes\DaMailDesktop.mailto\DefaultIcon" "" '"$INSTDIR\damail-desktop.exe",0'
-  WriteRegStr HKCU "Software\Classes\DaMailDesktop.mailto\shell\open\command" "" '"$INSTDIR\damail-desktop.exe" "%1"'
+  WriteRegStr HKCU "Software\Classes\DaMailDesktop.mailto\shell\open\command" "" '"$INSTDIR\damail-desktop.exe" -- "%1"'
 
   WriteRegStr HKCU "Software\DaMailDesktop\Capabilities" "ApplicationName" "DaMail Desktop"
   WriteRegStr HKCU "Software\DaMailDesktop\Capabilities" "ApplicationDescription" "Community Windows Desktop Client for DaMail"

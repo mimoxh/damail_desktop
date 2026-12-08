@@ -1,6 +1,7 @@
 import {
   buildMailSnapshot,
   isLocalLauncherLocation,
+  nextHistoryState,
   selectSendingAccountId,
   type UpstreamAccountSummary,
   type UpstreamDraftSummary,
@@ -25,16 +26,18 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
   let eventSource: EventSource | null = null;
   let syncTimer: number | null = null;
   let syncInFlight = false;
+  let consecutiveNetworkErrors = 0;
   let deferredMailto: MailtoPayload | null = null;
   let deferredCompose = false;
   let recentCodes: RecentOtpEntry[] = [];
   const aiCodesCache = new Map<number, string[]>();
 
-  // ───────── Shadow DOM Toast & Compact Desktop Pill ─────────
+  // ───────── Shadow DOM Toast, Offline Recovery Bar & Compact Desktop Pill ─────────
 
   let shadowRoot: ShadowRoot | null = null;
   let toastEl: HTMLDivElement | null = null;
   let toastTimer: number | null = null;
+  let offlineBarEl: HTMLDivElement | null = null;
   let otpBtnEl: HTMLButtonElement | null = null;
 
   function ensureOverlayUi() {
@@ -49,6 +52,10 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
       .wrap { display:flex; flex-direction:column; align-items:flex-end; gap:8px; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei UI",sans-serif; }
       .toast { pointer-events:auto; max-width:340px; padding:10px 14px; border-radius:10px; background:rgba(15,23,42,0.94); color:#f8fafc; font-size:12.5px; line-height:1.45; box-shadow:0 10px 28px rgba(15,23,42,0.28); border:1px solid rgba(148,163,184,0.22); opacity:0; transform:translateY(6px); transition:all .18s ease; display:none; }
       .toast.show { display:block; opacity:1; transform:translateY(0); }
+      .offline { pointer-events:auto; display:none; align-items:center; gap:8px; padding:8px 12px; border-radius:10px; background:#fef2f2; color:#991b1b; border:1px solid #fecaca; box-shadow:0 8px 22px rgba(153,27,27,0.14); font-size:12px; }
+      .offline.show { display:inline-flex; }
+      .offline button { background:#ffffff; border:1px solid #fca5a5; color:#991b1b; padding:3px 9px; border-radius:6px; font-weight:600; }
+      .offline button:hover { background:#fee2e2; color:#7f1d1d; }
       .pill { pointer-events:auto; display:inline-flex; align-items:center; gap:6px; padding:5px 8px; border-radius:999px; background:rgba(255,255,255,0.92); color:#0f172a; border:1px solid rgba(15,23,42,0.12); box-shadow:0 6px 20px rgba(15,23,42,0.12); backdrop-filter:blur(10px); font-size:12px; }
       @media (prefers-color-scheme: dark) {
         .pill { background:rgba(30,41,59,0.9); color:#f1f5f9; border-color:rgba(148,163,184,0.24); }
@@ -62,6 +69,24 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
 
     const wrap = document.createElement('div');
     wrap.className = 'wrap';
+
+    offlineBarEl = document.createElement('div');
+    offlineBarEl.className = 'offline';
+    const offlineText = document.createElement('span');
+    offlineText.textContent = '与 DaMail 服务器断开连接';
+    const retryBtn = document.createElement('button');
+    retryBtn.textContent = '重试';
+    retryBtn.addEventListener('click', () => {
+      void syncNow();
+    });
+    const switchBtn = document.createElement('button');
+    switchBtn.textContent = '返回连接中心';
+    switchBtn.addEventListener('click', () => {
+      void tauriInvoke('bridge_report_load_error', {
+        message: '工作区与 DaMail 服务器网络中断，已返回连接中心',
+      });
+    });
+    offlineBarEl.append(offlineText, retryBtn, switchBtn);
 
     toastEl = document.createElement('div');
     toastEl.className = 'toast';
@@ -92,12 +117,19 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
 
     pill.appendChild(otpBtnEl);
     pill.appendChild(settingsBtn);
+    wrap.appendChild(offlineBarEl);
     wrap.appendChild(toastEl);
     wrap.appendChild(pill);
     shadowRoot.appendChild(style);
     shadowRoot.appendChild(wrap);
     document.body.appendChild(host);
     renderOtpChip();
+  }
+
+  function setOfflineBanner(visible: boolean) {
+    ensureOverlayUi();
+    if (!offlineBarEl) return;
+    offlineBarEl.classList.toggle('show', visible);
   }
 
   function showToast(message: string, durationMs = 4200) {
@@ -135,7 +167,10 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
     return (await res.json()) as T;
   }
 
-  async function apiPost<T>(path: string, body: unknown): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
+  async function apiPost<T>(
+    path: string,
+    body: unknown,
+  ): Promise<{ ok: boolean; status: number; data?: T; error?: string }> {
     const res = await fetch(path, {
       method: 'POST',
       credentials: 'same-origin',
@@ -147,18 +182,23 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
     });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { ok: false, status: res.status, error: (payload as { error?: string }).error || `HTTP ${res.status}` };
+      return {
+        ok: false,
+        status: res.status,
+        error: (payload as { error?: string }).error || `HTTP ${res.status}`,
+      };
     }
     return { ok: true, status: res.status, data: payload as T };
   }
 
-  // ───────── SPA Navigation & Upstream Compose Integration ─────────
+  // ───────── SPA Navigation (React Router v8 idx-safe) & Compose Integration ─────────
 
   function navigateSpa(targetPath: string) {
     if (window.location.pathname + window.location.search === targetPath) return;
     try {
-      window.history.pushState({}, '', targetPath);
-      window.dispatchEvent(new PopStateEvent('popstate'));
+      const nextState = nextHistoryState(window.history.state);
+      window.history.pushState(nextState, '', targetPath);
+      window.dispatchEvent(new PopStateEvent('popstate', { state: nextState }));
     } catch {
       window.location.assign(targetPath);
     }
@@ -224,7 +264,6 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
     }
 
     const draftId = created.data.id;
-    // Open Outbox -> Drafts tab and click the newly created draft to launch DaMail's native ComposeDrawer
     navigateSpa('/outbox?tab=drafts');
     const subjectEl = await waitForSelector<HTMLElement>(`tr[data-row-key="${draftId}"] .outbox-subject`, 6000);
     if (subjectEl) {
@@ -247,7 +286,10 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
             navigateSpa('/outbox?tab=pending');
             break;
           case 'openThread':
-            navigateSpa(`/mail?view=inbox&thread=${encodeURIComponent(action.threadId)}`);
+            navigateSpa(`/mail?view=all&thread=${encodeURIComponent(action.threadId)}`);
+            break;
+          case 'openUnread':
+            navigateSpa('/mail?view=unread');
             break;
           case 'compose':
             await triggerPlainCompose();
@@ -307,6 +349,9 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
       const auth = await apiGet<{ needsSetup: boolean; user: { id: number; username: string } | null }>(
         '/api/auth/status',
       );
+      consecutiveNetworkErrors = 0;
+      setOfflineBanner(false);
+
       if (!auth || !auth.user) {
         loggedIn = false;
         closeSse();
@@ -336,19 +381,21 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
       ]);
 
       const unreadThreads = threadsResp?.items ?? [];
-      // Fetch AI extracted OTP codes only for unread threads flagged with `insight.hasCode`
+      // Fetch AI extracted OTP codes ONLY for safe/non-dangerous threads flagged with `insight.hasCode`
       const needCodeIds = unreadThreads
-        .filter((t) => t.insight?.hasCode && !aiCodesCache.has(t.latestMessageId))
+        .filter((t) => t.risk !== 'dangerous' && t.insight?.hasCode && !aiCodesCache.has(t.latestMessageId))
         .slice(0, 5)
         .map((t) => t.latestMessageId);
 
       if (needCodeIds.length) {
         await Promise.all(
           needCodeIds.map(async (id) => {
-            const detail = await apiGet<{ insight?: { extracted?: { codes?: string[] } } | null }>(
-              `/api/v1/messages/${id}?format=text`,
-            );
-            const codes = detail?.insight?.extracted?.codes ?? [];
+            const detail = await apiGet<{
+              security?: { verdict?: string } | null;
+              insight?: { extracted?: { codes?: string[] } } | null;
+            }>(`/api/v1/messages/${id}?format=text`);
+            const isDangerous = detail?.security?.verdict === 'dangerous';
+            const codes = isDangerous ? [] : (detail?.insight?.extracted?.codes ?? []);
             aiCodesCache.set(id, codes);
             if (aiCodesCache.size > 200) {
               const firstKey = aiCodesCache.keys().next().value;
@@ -373,7 +420,10 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
         renderOtpChip();
       }
     } catch {
-      // Silent retry on next cycle
+      consecutiveNetworkErrors += 1;
+      if (consecutiveNetworkErrors >= 2 || !navigator.onLine) {
+        setOfflineBanner(true);
+      }
     } finally {
       syncInFlight = false;
     }
@@ -386,7 +436,6 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
       recentCodes = status.recentCodes ?? [];
       renderOtpChip();
     } catch {
-      // Origin not allowed or launcher page; abort bridge cleanly
       return;
     }
 
@@ -396,16 +445,19 @@ import type { BridgeStatus, MailtoPayload, PendingBridgeAction, RecentOtpEntry }
       });
     }
 
+    window.addEventListener('offline', () => setOfflineBanner(true));
+    window.addEventListener('online', () => {
+      scheduleSync(300);
+    });
+
     await syncNow();
     await drainPendingActions();
 
-    // Gentle fallback sync interval (45s) + auth transition watcher
     window.setInterval(() => {
       void syncNow();
       void drainPendingActions();
     }, 45_000);
 
-    // Refresh quickly when window regains focus (e.g. after logging in or returning from browser)
     window.addEventListener('focus', () => {
       scheduleSync(400);
       void drainPendingActions();

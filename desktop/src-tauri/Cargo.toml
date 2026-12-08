@@ -10,6 +10,11 @@ edition = "2021"
 name = "damail_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = []
+# Non-default feature strictly for automated smoke-test binaries; never enabled in production builds.
+smoke-test = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -30,9 +35,11 @@ arboard = "3"
 tokio = { version = "1", features = ["time"] }
 
 [target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
 windows = { version = "0.62", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",

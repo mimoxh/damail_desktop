@@ -22,6 +22,7 @@ export interface UpstreamThreadSummary {
   snippet: string;
   from: { name: string | null; address: string | null };
   unread: boolean;
+  risk?: 'suspicious' | 'dangerous';
   insight: {
     category: string;
     priority: string;
@@ -40,13 +41,28 @@ export interface UpstreamDraftSummary {
   cc?: Array<{ name?: string; address?: string }>;
 }
 
-/** Detect whether a URL belongs to the built-in local launcher UI rather than a remote DaMail server. */
+/** Strictly detect whether a URL belongs to the built-in local launcher UI rather than a remote server. */
 export function isLocalLauncherLocation(loc: { protocol: string; hostname: string; port?: string }): boolean {
-  if (loc.protocol === 'tauri:') return true;
   const host = loc.hostname.toLowerCase();
-  if (host === 'tauri.localhost') return true;
-  if ((host === 'localhost' || host === '127.0.0.1') && loc.port === '1420') return true;
+  const port = loc.port ?? '';
+  if (loc.protocol === 'tauri:') return host === 'localhost' && port === '';
+  if (host === 'tauri.localhost') return port === '';
+  if ((host === 'localhost' || host === '127.0.0.1') && port === '1420') return true;
   return false;
+}
+
+/** Preserve React Router v8 `history.state` shape and increment `idx` safely on SPA pushState. */
+export function nextHistoryState(currentState: unknown): Record<string, unknown> {
+  const base =
+    currentState && typeof currentState === 'object' && !Array.isArray(currentState)
+      ? { ...(currentState as Record<string, unknown>) }
+      : {};
+  const prevIdx = typeof base.idx === 'number' && Number.isFinite(base.idx) ? base.idx : -1;
+  return {
+    usr: null,
+    ...base,
+    idx: prevIdx + 1,
+  };
 }
 
 /** Pick the best sending account ID when creating a `mailto:` draft. */
@@ -89,15 +105,20 @@ export function buildMailSnapshot(input: {
   const unreadItems: MailNotificationItem[] = input.unreadThreads
     .filter((t) => t.unread)
     .slice(0, 20)
-    .map((t) => ({
-      messageId: t.latestMessageId,
-      threadId: t.threadId,
-      from: (t.from?.name || t.from?.address || '(未知发件人)').trim(),
-      subject: t.subject || '(无主题)',
-      snippet: t.snippet || '',
-      category: t.insight?.category ?? null,
-      aiCodes: input.aiCodesByMessageId.get(t.latestMessageId) ?? [],
-    }));
+    .map((t) => {
+      const risk = t.risk ?? null;
+      return {
+        messageId: t.latestMessageId,
+        threadId: t.threadId,
+        from: (t.from?.name || t.from?.address || '(未知发件人)').trim(),
+        subject: t.subject || '(无主题)',
+        snippet: t.snippet || '',
+        category: t.insight?.category ?? null,
+        risk,
+        // Mirror upstream guardInsight: never pass OTP codes for dangerous phishing mail
+        aiCodes: risk === 'dangerous' ? [] : (input.aiCodesByMessageId.get(t.latestMessageId) ?? []),
+      };
+    });
 
   const pendingDrafts: PendingDraftItem[] = input.pendingDrafts
     .filter((d) => d.status === 'pending')
@@ -122,17 +143,47 @@ export function buildMailSnapshot(input: {
   };
 }
 
-/** Extract high-confidence 4-8 character OTP verification codes in the browser side as well. */
+function isValidCodeToken(token: string): boolean {
+  return /^[A-Z0-9]{4,8}$/.test(token) && /\d/.test(token);
+}
+
+function hasDisqualifyingNeighbors(text: string, start: number, end: number): boolean {
+  const prev = start > 0 ? text[start - 1] : '';
+  const next = end < text.length ? text[end] : '';
+  const next2 = end + 1 < text.length ? text[end + 1] : '';
+
+  if (prev && /[#\-/.$¥€A-Za-z0-9]/.test(prev)) return true;
+  if (next && /[A-Za-z0-9年月日%]/.test(next)) return true;
+  if (next && /[\-/.]/.test(next) && /\d/.test(next2)) return true;
+  return false;
+}
+
+/**
+ * Extract high-confidence 4-8 character OTP verification codes in the browser side,
+ * matching Rust `extract_high_confidence_otp` rules strictly.
+ */
 export function extractOtpPreview(text: string): string | null {
   const before =
-    /(?:验证码|校验码|动态码|安全码|确认码|登录码|verification\s*code|security\s*code|login\s*code|passcode|one[- ]time\s*(?:password|code)|otp)[^\nA-Za-z0-9]{0,24}(?:is|为|是|:|：)?\s*([A-Z0-9]{4,8})\b/i;
-  const m1 = before.exec(text);
-  if (m1 && /\d/.test(m1[1]) && !/[a-z]/.test(m1[1])) return m1[1];
+    /(?:验证码|校验码|动态码|安全码|确认码|登录码|verification\s*code|security\s*code|login\s*code|passcode|one[- ]time\s*(?:password|code)|otp)(?:[ \t]*(?:is|为|是))?[ \t]*[:：]?[ \t]*[\[(【「'"]{0,2}([A-Z0-9]{4,8})/gi;
+  for (const m of text.matchAll(before)) {
+    const token = m[1];
+    const start = (m.index ?? 0) + m[0].length - token.length;
+    const end = start + token.length;
+    if (isValidCodeToken(token) && !hasDisqualifyingNeighbors(text, start, end)) {
+      return token;
+    }
+  }
 
   const after =
-    /\b(\d{4,8})\s*(?:is\s+(?:your\s+)?(?:verification|security|login|one[- ]time)\s*code|是(?:您|你)的(?:验证码|安全码|校验码|动态码))/i;
-  const m2 = after.exec(text);
-  if (m2) return m2[1];
+    /(\d{4,8})[ \t]*(?:is[ \t]+(?:your[ \t]+)?(?:verification|security|login|one[- ]time)[ \t]*code|是(?:您|你)的(?:验证码|安全码|校验码|动态码))/gi;
+  for (const m of text.matchAll(after)) {
+    const token = m[1];
+    const start = m.index ?? 0;
+    const end = start + token.length;
+    if (isValidCodeToken(token) && !hasDisqualifyingNeighbors(text, start, end)) {
+      return token;
+    }
+  }
 
   return null;
 }

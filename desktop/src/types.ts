@@ -109,6 +109,7 @@ export type PendingBridgeAction =
   | { type: 'mailto'; payload: MailtoPayload }
   | { type: 'openPendingApprovals' }
   | { type: 'openThread'; threadId: string }
+  | { type: 'openUnread' }
   | { type: 'checkNow' };
 
 export interface MailNotificationItem {
@@ -118,6 +119,7 @@ export interface MailNotificationItem {
   subject: string;
   snippet: string;
   category: string | null;
+  risk: 'suspicious' | 'dangerous' | null;
   aiCodes: string[];
 }
 

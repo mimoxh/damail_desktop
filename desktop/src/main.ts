@@ -167,8 +167,9 @@ async function handleConnect(id: string) {
 }
 
 async function handleRetryActive() {
-  if (!state?.config.activeProfileId) return;
-  await handleConnect(state.config.activeProfileId);
+  const targetId = state?.diagnostic?.profileId ?? state?.config.activeProfileId;
+  if (!targetId) return;
+  await handleConnect(targetId);
 }
 
 async function handleDeleteProfile(id: string) {
@@ -418,11 +419,22 @@ function renderSettingsTab(s: LauncherState): string {
       <div class="setting-row">
         <div>
           <div class="setting-label">Windows 开机自启动</div>
-          <div class="setting-hint">登录 Windows 时自动启动 DaMail Desktop（通过 --minimized 静默驻留托盘）。</div>
+          <div class="setting-hint">登录 Windows 时自动启动 DaMail Desktop（配合下方静默选项控制是否自动隐藏到托盘）。</div>
         </div>
         <label class="switch">
           <input id="set-autostart" type="checkbox" ${s.autostartActual ? 'checked' : ''} />
           <span>${s.autostartActual ? '已开启' : '未开启'}</span>
+        </label>
+      </div>
+
+      <div class="setting-row">
+        <div>
+          <div class="setting-label">开机自启时静默驻留托盘</div>
+          <div class="setting-hint">开启后，随 Windows 登录自启时不弹出主窗口，直接静默驻留系统托盘接收提醒。</div>
+        </div>
+        <label class="switch">
+          <input id="set-start-minimized" type="checkbox" ${s.config.startMinimized ? 'checked' : ''} />
+          <span>${s.config.startMinimized ? '静默启动' : '显示窗口'}</span>
         </label>
       </div>
 
@@ -723,6 +735,11 @@ function bindEvents() {
   const autostartCb = document.getElementById('set-autostart') as HTMLInputElement | null;
   autostartCb?.addEventListener('change', () => {
     void handleAutostartToggle(autostartCb.checked);
+  });
+
+  const startMinCb = document.getElementById('set-start-minimized') as HTMLInputElement | null;
+  startMinCb?.addEventListener('change', () => {
+    void handleUpdateSettings({ startMinimized: startMinCb.checked });
   });
 
   document.querySelector('[data-action="save-shortcut"]')?.addEventListener('click', () => {

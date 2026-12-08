@@ -1,29 +1,67 @@
-//! Windows-specific native helpers: safe default browser launch, clipboard write,
-//! and taskbar overlay badge icon (`ITaskbarList3::SetOverlayIcon`).
+//! Windows-specific native helpers: ShellExecuteW external browser launch, atomic file replace,
+//! clipboard write, WinRT interactive Toast notifications, and taskbar overlay badge icon.
+
+use std::path::Path;
 
 use crate::url_guard::validate_external_http_url;
 
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-/// Open an `http://` or `https://` URL in the OS default browser safely.
-/// Uses `rundll32.exe url.dll,FileProtocolHandler` on Windows to avoid cmd.exe shell metacharacters.
+/// Open an `http://` or `https://` URL in the OS default browser safely via Win32 `ShellExecuteW`.
 pub fn open_external_browser(raw_url: &str) -> Result<(), String> {
     let url = validate_external_http_url(raw_url)?;
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", &url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("无法打开系统默认浏览器: {e}"))?;
+        use windows::core::{HSTRING, PCWSTR};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb = HSTRING::from("open");
+        let target = HSTRING::from(&url);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (result.0 as isize) <= 32 {
+            return Err(format!("无法唤起系统默认浏览器（ShellExecuteW 返回 {:?}）", result.0));
+        }
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
         let _ = url;
         Err("当前构建仅支持 Windows 外部浏览器唤起".into())
+    }
+}
+
+/// Atomically replace `dst` with `src` without an intermediate delete window.
+/// On Windows uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
+pub fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::core::{HSTRING, PCWSTR};
+        use windows::Win32::Storage::FileSystem::{
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+        };
+
+        let src_w = HSTRING::from(src.as_os_str());
+        let dst_w = HSTRING::from(dst.as_os_str());
+        unsafe {
+            MoveFileExW(
+                PCWSTR(src_w.as_ptr()),
+                PCWSTR(dst_w.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        }
+        .map_err(|e| format!("原子替换配置文件失败: {e}"))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::rename(src, dst).map_err(|e| format!("替换配置文件失败: {e}"))
     }
 }
 
@@ -35,8 +73,46 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
         .map_err(|e| format!("写入系统剪贴板失败: {e}"))
 }
 
+/// Show a Windows WinRT Toast notification with an interactive activation callback.
+/// Attempts the application's own AUMID first, falling back to PowerShell's AUMID on portable runs.
+#[cfg(target_os = "windows")]
+pub fn show_interactive_toast<F>(
+    app_id: &str,
+    title: &str,
+    body: &str,
+    action_button: Option<(&str, &str)>,
+    on_activate: F,
+) -> Result<(), String>
+where
+    F: Fn(Option<String>) + Send + Sync + 'static,
+{
+    use std::sync::Arc;
+    use tauri_winrt_notification::{Duration, Toast};
+
+    let handler = Arc::new(on_activate);
+    let try_show = |aumid: &str| {
+        let cb = Arc::clone(&handler);
+        let mut toast = Toast::new(aumid)
+            .title(title)
+            .text1(body)
+            .duration(Duration::Short)
+            .on_activated(move |arg| {
+                cb(arg);
+                Ok(())
+            });
+        if let Some((label, action_id)) = action_button {
+            toast = toast.add_button(label, action_id);
+        }
+        toast.show()
+    };
+
+    if try_show(app_id).is_ok() {
+        return Ok(());
+    }
+    try_show(Toast::POWERSHELL_APP_ID).map_err(|e| format!("发送 Windows 通知失败: {e}"))
+}
+
 /// Update the Windows taskbar overlay icon for unread / pending count.
-/// Uses `ITaskbarList3::SetOverlayIcon` with a dynamically generated 16x16 HICON badge.
 #[cfg(target_os = "windows")]
 pub fn set_taskbar_overlay_badge(hwnd_raw: isize, unread_count: u32, pending_count: u32) {
     use windows::core::HSTRING;
@@ -71,7 +147,6 @@ pub fn set_taskbar_overlay_badge(hwnd_raw: isize, unread_count: u32, pending_cou
             return;
         }
 
-        // Build a 16x16 BGRA badge circle: amber when AI Agent pending approvals exist, red for unread
         let (r, g, b): (u8, u8, u8) = if pending_count > 0 {
             (245, 158, 11)
         } else {
@@ -128,36 +203,3 @@ pub fn set_taskbar_overlay_badge(hwnd_raw: isize, unread_count: u32, pending_cou
 
 #[cfg(not(target_os = "windows"))]
 pub fn set_taskbar_overlay_badge(_hwnd_raw: isize, _unread_count: u32, _pending_count: u32) {}
-
-/// Check whether command-line arguments request starting silently in the tray.
-pub fn has_minimized_flag<I, S>(args: I) -> bool
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    args.into_iter().any(|a| a.as_ref() == "--minimized")
-}
-
-/// Extract optional `--server <url>` or `--server=<url>` CLI override (used for automation & testing).
-pub fn extract_server_override<I, S>(args: I) -> Option<String>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut iter = args.into_iter();
-    while let Some(arg) = iter.next() {
-        let s = arg.as_ref();
-        if let Some(rest) = s.strip_prefix("--server=") {
-            if !rest.trim().is_empty() {
-                return Some(rest.to_string());
-            }
-        } else if s == "--server" {
-            if let Some(next) = iter.next() {
-                if !next.as_ref().trim().is_empty() {
-                    return Some(next.as_ref().to_string());
-                }
-            }
-        }
-    }
-    None
-}

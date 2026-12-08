@@ -205,11 +205,10 @@ impl DesktopConfig {
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json)
             .map_err(|e| format!("写入临时配置文件失败: {e}"))?;
-        if path.exists() {
-            let _ = fs::remove_file(path);
+        if let Err(err) = crate::win::atomic_replace_file(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err);
         }
-        fs::rename(&tmp, path)
-            .map_err(|e| format!("保存配置文件失败: {e}"))?;
         Ok(())
     }
 
