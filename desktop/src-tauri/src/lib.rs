@@ -244,11 +244,29 @@ fn ensure_main_gateway_origin(window: &WebviewWindow, state: &AppState) -> Resul
     }
 }
 
+fn refresh_taskbar_overlay_badge(app: &AppHandle, force: bool) {
+    let state = app.state::<AppState>();
+    let unread = *state.unread_total.lock().unwrap();
+    let pending = *state.pending_approval_total.lock().unwrap();
+    let badge_enabled =
+        state.config().notifications.taskbar_badge && state.active_server_url().is_some();
+    if let Some(window) = app.get_webview_window("main") {
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = window.hwnd() {
+            win::set_taskbar_overlay_badge(hwnd.0 as isize, badge_enabled, unread, pending, force);
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = (window, badge_enabled, unread, pending, force);
+    }
+}
+
 fn reveal_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        // `window.hide()` destroys the Windows taskbar button; re-apply overlay icon after show.
+        refresh_taskbar_overlay_badge(app, true);
     }
 }
 
@@ -259,6 +277,7 @@ fn toggle_main_window(app: &AppHandle) {
         let focused = window.is_focused().unwrap_or(false);
         if visible && !minimized && focused {
             flush_window_bounds_now(app);
+            win::invalidate_taskbar_overlay_cache();
             let _ = window.hide();
         } else {
             reveal_main_window(app);
@@ -767,7 +786,7 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
             cfg.notifications.taskbar_badge && state.active_server_url().is_some();
         #[cfg(target_os = "windows")]
         if let Ok(hwnd) = window.hwnd() {
-            win::set_taskbar_overlay_badge(hwnd.0 as isize, badge_enabled, unread, pending);
+            win::set_taskbar_overlay_badge(hwnd.0 as isize, badge_enabled, unread, pending, false);
         }
     }
 }
@@ -932,16 +951,27 @@ fn save_profile(
 
 #[tauri::command]
 fn delete_profile(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     id: String,
 ) -> Result<DesktopConfig, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    let was_active = state.config().active_profile_id.as_deref() == Some(id.as_str());
     let _ = state.cookies.clear_profile(&id);
     let cfg = state.update_config(|cfg| {
         cfg.remove_profile(&id);
     })?;
+    let active_changed_or_empty = was_active || cfg.active_profile_id.is_none();
+    if active_changed_or_empty {
+        *state.runtime_server_override.lock().unwrap() = None;
+        state.tracker.lock().unwrap().reset();
+    }
     state.sync_gateway_upstream();
+    if active_changed_or_empty {
+        update_tray_and_badge(&app, 0, 0);
+    }
+    let _ = app.emit("desktop:state-changed", ());
     Ok(cfg)
 }
 
@@ -1326,6 +1356,7 @@ fn window_close(
     ensure_main_gateway_origin(&window, &state)?;
     flush_window_bounds_now(&app);
     if state.config().close_behavior == CloseBehavior::MinimizeToTray {
+        win::invalidate_taskbar_overlay_cache();
         window.hide().map_err(|e| e.to_string())
     } else {
         state.quitting.store(true, Ordering::SeqCst);
@@ -1853,6 +1884,7 @@ pub fn run() {
                     let close_behavior = state.config().close_behavior;
                     if !quitting && close_behavior == CloseBehavior::MinimizeToTray {
                         api.prevent_close();
+                        win::invalidate_taskbar_overlay_cache();
                         let _ = window.hide();
                     }
                 }

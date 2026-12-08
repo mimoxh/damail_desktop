@@ -744,8 +744,9 @@ impl NotificationTracker {
                         });
                     }
                 }
-            } else {
-                // Recovered from error -> clear cursor so future failures will alert again
+            } else if matches!(acc.status.as_str(), "idle" | "disabled") {
+                // Only clear error cursor once the mailbox genuinely recovers to idle or is disabled
+                // (matches upstream server/src/sync/status.ts: connecting/syncing retry states must NOT clear).
                 self.seen_account_errors.remove(&acc.id);
             }
         }
@@ -1461,6 +1462,84 @@ mod tests {
         let o3 = tracker.process_snapshot(&snap_again, &prefs, 5000, 600);
         assert_eq!(o3.notifications.len(), 1);
         assert_eq!(o3.notifications[0].kind, NotificationKind::AccountError);
+    }
+
+    #[test]
+    fn account_error_ignores_connecting_and_syncing_retry_transitions() {
+        let mut tracker = NotificationTracker::default();
+        let prefs = NotificationSettings::default();
+
+        // Seed baseline with healthy idle account
+        tracker.process_snapshot(
+            &MailSnapshot {
+                server_key: "https://mail.test".into(),
+                account_statuses: vec![AccountStatusItem {
+                    id: 7,
+                    name: "Corp".into(),
+                    email: "corp@example.com".into(),
+                    status: "idle".into(),
+                    last_error: None,
+                }],
+                ..Default::default()
+            },
+            &prefs,
+            1000,
+            600,
+        );
+
+        let mk_snap = |status: &str, err: Option<&str>| MailSnapshot {
+            server_key: "https://mail.test".into(),
+            account_statuses: vec![AccountStatusItem {
+                id: 7,
+                name: "Corp".into(),
+                email: "corp@example.com".into(),
+                status: status.into(),
+                last_error: err.map(String::from),
+            }],
+            ..Default::default()
+        };
+
+        // 1. First failure -> notifies once
+        let e1 = tracker.process_snapshot(&mk_snap("error", Some("ECONNREFUSED")), &prefs, 2000, 600);
+        assert_eq!(e1.notifications.len(), 1);
+        assert_eq!(e1.notifications[0].kind, NotificationKind::AccountError);
+
+        // 2. Backoff retry: error -> connecting -> error MUST NOT re-notify
+        assert!(tracker
+            .process_snapshot(&mk_snap("connecting", None), &prefs, 3000, 600)
+            .notifications
+            .is_empty());
+        assert!(tracker
+            .process_snapshot(&mk_snap("error", Some("ECONNREFUSED")), &prefs, 4000, 600)
+            .notifications
+            .is_empty());
+
+        // 3. Graph poll retry: error -> syncing -> error MUST NOT re-notify
+        assert!(tracker
+            .process_snapshot(&mk_snap("syncing", None), &prefs, 5000, 600)
+            .notifications
+            .is_empty());
+        assert!(tracker
+            .process_snapshot(&mk_snap("error", Some("ECONNREFUSED")), &prefs, 6000, 600)
+            .notifications
+            .is_empty());
+
+        // 4. Genuine recovery: error -> idle -> error MUST re-notify once
+        assert!(tracker
+            .process_snapshot(&mk_snap("idle", None), &prefs, 7000, 600)
+            .notifications
+            .is_empty());
+        let e2 = tracker.process_snapshot(&mk_snap("error", Some("ECONNREFUSED")), &prefs, 8000, 600);
+        assert_eq!(e2.notifications.len(), 1);
+        assert_eq!(e2.notifications[0].kind, NotificationKind::AccountError);
+
+        // 5. Account disabled -> re-enabled and fails -> MUST re-notify once
+        assert!(tracker
+            .process_snapshot(&mk_snap("disabled", None), &prefs, 9000, 600)
+            .notifications
+            .is_empty());
+        let e3 = tracker.process_snapshot(&mk_snap("error", Some("ECONNREFUSED")), &prefs, 10000, 600);
+        assert_eq!(e3.notifications.len(), 1);
     }
 
     #[test]

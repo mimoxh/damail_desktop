@@ -133,8 +133,8 @@ export function DesktopSettingsPage({
       title={zh ? '桌面设置' : 'Desktop Settings'}
       description={
         zh
-          ? '配置 Windows 窗口与开机启动、原生通知与验证码助手、全局快捷键及桌面客户端更新。'
-          : 'Configure Windows window & startup behavior, native notifications, OTP helper, global hotkey, and desktop updates.'
+          ? '配置 Windows 窗口与开机启动、全局快捷键及桌面客户端更新。'
+          : 'Configure Windows window & startup behavior, global hotkey, and desktop updates.'
       }
     >
       <div className="desktop-settings-wrap">

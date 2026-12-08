@@ -162,7 +162,6 @@ export function DesktopSettingsNavPortal() {
                       <li
                         role="menuitem"
                         tabIndex={0}
-                        title={item.label}
                         aria-current={active ? 'page' : undefined}
                         data-menu-id={`app-nav-${item.route}`}
                         className={`ant-menu-item${active ? ' ant-menu-item-selected' : ''}`}
@@ -203,7 +202,6 @@ export function DesktopSettingsNavPortal() {
                 <li
                   role="menuitem"
                   tabIndex={0}
-                  title={item.label}
                   aria-current={active ? 'page' : undefined}
                   data-menu-id={`app-nav-${item.route}`}
                   className={`ant-menu-item${active ? ' ant-menu-item-selected' : ''}`}

@@ -385,6 +385,8 @@ pub fn build_toast_xml(payload: &ToastPayload) -> String {
 }
 
 /// Show a Windows 11 native WinRT Adaptive Toast notification with interactive activation callback.
+/// Registers `Activated`, `Dismissed`, and `Failed` event tokens and unregisters all handlers
+/// as soon as any terminal event fires (or if `Show` fails) to avoid accumulating closures/COM refs.
 #[cfg(target_os = "windows")]
 pub fn show_interactive_toast<F>(
     app_id: &str,
@@ -394,18 +396,56 @@ pub fn show_interactive_toast<F>(
 where
     F: Fn(Option<String>) + Send + Sync + 'static,
 {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use windows::{
         core::{IInspectable, Interface, HSTRING},
         Data::Xml::Dom::XmlDocument,
         Foundation::TypedEventHandler,
         UI::Notifications::{
-            ToastActivatedEventArgs, ToastNotification, ToastNotificationManager,
+            ToastActivatedEventArgs, ToastDismissedEventArgs, ToastFailedEventArgs,
+            ToastNotification, ToastNotificationManager,
         },
     };
 
     const POWERSHELL_AUMID: &str =
         "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+    #[derive(Default)]
+    struct ToastEventTokens {
+        activated: Option<i64>,
+        dismissed: Option<i64>,
+        failed: Option<i64>,
+        cleaned: bool,
+    }
+
+    fn detach_toast_handlers(
+        sender: Option<&ToastNotification>,
+        tokens: &Arc<Mutex<ToastEventTokens>>,
+    ) {
+        let (a, d, f) = {
+            let mut guard = tokens.lock().unwrap();
+            if guard.cleaned {
+                return;
+            }
+            guard.cleaned = true;
+            (
+                guard.activated.take(),
+                guard.dismissed.take(),
+                guard.failed.take(),
+            )
+        };
+        if let Some(toast) = sender {
+            if let Some(tok) = a {
+                let _ = toast.RemoveActivated(tok);
+            }
+            if let Some(tok) = d {
+                let _ = toast.RemoveDismissed(tok);
+            }
+            if let Some(tok) = f {
+                let _ = toast.RemoveFailed(tok);
+            }
+        }
+    }
 
     let xml = build_toast_xml(payload);
     let handler = Arc::new(on_activate);
@@ -414,20 +454,77 @@ where
         let xml_doc = XmlDocument::new()?;
         xml_doc.LoadXml(&HSTRING::from(&xml))?;
         let toast = ToastNotification::CreateToastNotification(&xml_doc)?;
+        let tokens = Arc::new(Mutex::new(ToastEventTokens::default()));
+
         let cb = Arc::clone(&handler);
-        let activated = TypedEventHandler::<ToastNotification, IInspectable>::new(move |_, insp| {
-            let arg = insp
-                .as_ref()
-                .and_then(|i| i.cast::<ToastActivatedEventArgs>().ok())
-                .and_then(|a| a.Arguments().ok())
-                .map(|s| s.to_string())
-                .filter(|s| !s.is_empty());
-            cb(arg);
-            Ok(())
-        });
-        toast.Activated(&activated)?;
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid))?;
-        notifier.Show(&toast)?;
+        let tokens_act = Arc::clone(&tokens);
+        let activated =
+            TypedEventHandler::<ToastNotification, IInspectable>::new(move |sender, insp| {
+                let arg = insp
+                    .as_ref()
+                    .and_then(|i| i.cast::<ToastActivatedEventArgs>().ok())
+                    .and_then(|a| a.Arguments().ok())
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty());
+                detach_toast_handlers(sender.as_ref(), &tokens_act);
+                cb(arg);
+                Ok(())
+            });
+
+        let tokens_dis = Arc::clone(&tokens);
+        let dismissed =
+            TypedEventHandler::<ToastNotification, ToastDismissedEventArgs>::new(
+                move |sender, _| {
+                    detach_toast_handlers(sender.as_ref(), &tokens_dis);
+                    Ok(())
+                },
+            );
+
+        let tokens_fail = Arc::clone(&tokens);
+        let failed =
+            TypedEventHandler::<ToastNotification, ToastFailedEventArgs>::new(
+                move |sender, _| {
+                    detach_toast_handlers(sender.as_ref(), &tokens_fail);
+                    Ok(())
+                },
+            );
+
+        let act_tok = toast.Activated(&activated)?;
+        let dis_tok = match toast.Dismissed(&dismissed) {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = toast.RemoveActivated(act_tok);
+                return Err(e);
+            }
+        };
+        let fail_tok = match toast.Failed(&failed) {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = toast.RemoveActivated(act_tok);
+                let _ = toast.RemoveDismissed(dis_tok);
+                return Err(e);
+            }
+        };
+
+        {
+            let mut guard = tokens.lock().unwrap();
+            guard.activated = Some(act_tok);
+            guard.dismissed = Some(dis_tok);
+            guard.failed = Some(fail_tok);
+        }
+
+        let notifier =
+            match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(aumid)) {
+                Ok(n) => n,
+                Err(e) => {
+                    detach_toast_handlers(Some(&toast), &tokens);
+                    return Err(e);
+                }
+            };
+        if let Err(e) = notifier.Show(&toast) {
+            detach_toast_handlers(Some(&toast), &tokens);
+            return Err(e);
+        }
         Ok(())
     };
 
@@ -587,22 +684,73 @@ pub fn render_taskbar_badge_bgra(count: u32, pending_highlight: bool) -> Vec<u8>
     pixels
 }
 
+#[cfg(target_os = "windows")]
+static LAST_TASKBAR_BADGE: std::sync::OnceLock<std::sync::Mutex<Option<(isize, u32, bool)>>> =
+    std::sync::OnceLock::new();
+
+/// RAII guard for COM initialization: pairs `CoUninitialize()` strictly when `CoInitializeEx`
+/// returns `S_OK` or `S_FALSE` (and never on `RPC_E_CHANGED_MODE`).
+#[cfg(target_os = "windows")]
+struct ComStaGuard {
+    should_uninit: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl ComStaGuard {
+    fn enter() -> Option<Self> {
+        use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+        let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if hr == S_OK || hr == S_FALSE {
+            Some(Self {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Some(Self {
+                should_uninit: false,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+/// Invalidate the cached taskbar overlay state (e.g. when hiding the window destroys its taskbar button).
+pub fn invalidate_taskbar_overlay_cache() {
+    #[cfg(target_os = "windows")]
+    if let Some(cache) = LAST_TASKBAR_BADGE.get() {
+        *cache.lock().unwrap() = None;
+    }
+}
+
 /// Update or clear the Windows 11 taskbar numeric overlay icon (`1`–`99` / `99+`).
-/// Strictly releases every Win32 `HBITMAP` and `HICON` after `SetOverlayIcon` to prevent GDI handle leaks.
+/// Pass `force = true` after `window.show()` recreates a previously hidden taskbar button.
+/// Strictly releases every Win32 `HBITMAP` and `HICON` after `SetOverlayIcon` and pairs `CoUninitialize`.
 #[cfg(target_os = "windows")]
 pub fn set_taskbar_overlay_badge(
     hwnd_raw: isize,
     enabled: bool,
     unread_count: u32,
     pending_count: u32,
+    force: bool,
 ) {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
     use windows::core::HSTRING;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-    use windows::Win32::System::Com::{
-        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
-    };
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList};
     use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, HICON, ICONINFO};
 
@@ -618,17 +766,20 @@ pub fn set_taskbar_overlay_badge(
     let pending_highlight = enabled && pending_count > 0;
     let key = (hwnd_raw, total, pending_highlight);
 
-    static LAST_BADGE: OnceLock<Mutex<Option<(isize, u32, bool)>>> = OnceLock::new();
-    let cache = LAST_BADGE.get_or_init(|| Mutex::new(None));
-    {
+    let cache = LAST_TASKBAR_BADGE.get_or_init(|| Mutex::new(None));
+    if !force {
         let guard = cache.lock().unwrap();
         if *guard == Some(key) {
             return;
         }
     }
 
+    // `_com` is declared before `taskbar`, so `taskbar` is dropped before `CoUninitialize()`.
+    let Some(_com) = ComStaGuard::enter() else {
+        return;
+    };
+
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let Ok(taskbar): windows::core::Result<ITaskbarList3> =
             CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER)
         else {
@@ -695,6 +846,7 @@ pub fn set_taskbar_overlay_badge(
     _enabled: bool,
     _unread_count: u32,
     _pending_count: u32,
+    _force: bool,
 ) {
 }
 
@@ -777,5 +929,31 @@ mod tests {
         assert_ne!(b42, b99p);
         assert!(b1.chunks_exact(4).any(|px| px[3] == 255));
         assert!(b99p.chunks_exact(4).any(|px| px[3] == 255));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn com_sta_guard_pairs_initialize_and_uninitialize_cleanly() {
+        let handle = std::thread::spawn(|| {
+            for _ in 0..5 {
+                let g1 = ComStaGuard::enter().expect("STA init should succeed");
+                assert!(g1.should_uninit);
+                // Nested STA init returns S_FALSE and also requires paired CoUninitialize
+                let g2 = ComStaGuard::enter().expect("nested STA init should succeed");
+                assert!(g2.should_uninit);
+                drop(g2);
+                drop(g1);
+            }
+        });
+        handle.join().unwrap();
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn taskbar_overlay_cache_invalidation_clears_last_badge() {
+        let cache = LAST_TASKBAR_BADGE.get_or_init(|| std::sync::Mutex::new(None));
+        *cache.lock().unwrap() = Some((12345, 3, false));
+        invalidate_taskbar_overlay_cache();
+        assert_eq!(*cache.lock().unwrap(), None);
     }
 }
