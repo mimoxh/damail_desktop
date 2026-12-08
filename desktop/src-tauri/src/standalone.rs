@@ -169,7 +169,7 @@ impl StandaloneRuntimePaths {
             if let Some(exe_dir) = exe.parent() {
                 candidates.push(exe_dir.join("standalone"));
                 candidates.push(exe_dir.join("resources").join("standalone"));
-                // Dev / cargo release fallback: target/{debug,release}/damail-desktop.exe -> src-tauri/resources/standalone
+                #[cfg(debug_assertions)]
                 if let Some(parent1) = exe_dir.parent() {
                     if let Some(parent2) = parent1.parent() {
                         candidates.push(parent2.join("resources").join("standalone"));
@@ -178,6 +178,7 @@ impl StandaloneRuntimePaths {
             }
         }
 
+        #[cfg(debug_assertions)]
         if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR") {
             candidates.push(
                 PathBuf::from(manifest_dir)
@@ -455,9 +456,18 @@ pub fn pick_available_pg_port(preferred: u16) -> Result<u16, String> {
         .map_err(|e| format!("获取本地数据库端口失败: {e}"))
 }
 
-/// Redact sensitive secrets (`MASTER_KEY`, `pg_pass`, `postgres://user:pass@`, hex keys) from any log line.
+/// Strip ANSI terminal escape sequences and redact sensitive secrets (`MASTER_KEY`, `pg_pass`,
+/// `postgres://user:pass@`, env assignments) from any log line.
 pub fn sanitize_log_line(line: &str, secrets: &[&str]) -> String {
-    let mut out = line.trim_end_matches(&['\r', '\n'][..]).to_string();
+    let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
+
+    // Strip ANSI CSI (e.g. `\x1b[32m200\x1b[0m`) and OSC sequences so UI log viewers render cleanly
+    static ANSI_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let ansi_re = ANSI_RE.get_or_init(|| {
+        Regex::new(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))").unwrap()
+    });
+    let mut out = ansi_re.replace_all(trimmed, "").into_owned();
+
     for secret in secrets {
         if secret.len() >= 8 && out.contains(secret) {
             out = out.replace(secret, "[REDACTED]");
@@ -829,7 +839,9 @@ impl StandaloneManager {
         );
 
         let safe_pgdata = pg_safe_path(&pgdata_dir);
-        let safe_pg_log = pg_safe_path(&pg_log_file);
+        // Resolve the already-created parent `logs_dir` to 8.3 short path first, because
+        // `GetShortPathNameW` returns 0 for a not-yet-created `postgres.log` file.
+        let safe_pg_log = pg_safe_path(&logs_dir).join("postgres.log");
         let pg_path_env = build_pg_path_env(&runtime.pg_bin);
 
         // Initialize PostgreSQL cluster on first launch
@@ -1048,6 +1060,8 @@ impl StandaloneManager {
             .env("MASTER_KEY", &master_key)
             .env("UPDATE_REPO", DESKTOP_REPO)
             .env("NODE_ENV", "production")
+            .env("NO_COLOR", "1")
+            .env("FORCE_COLOR", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1645,6 +1659,12 @@ mod tests {
         let s3 = sanitize_log_line(line3, &[]);
         assert!(!s3.contains("anotherPass99"));
         assert!(s3.contains("postgresql://damail:[REDACTED]@127.0.0.1:55432/damail"));
+
+        // ANSI CSI color codes (e.g. Hono logger `\x1b[32m200\x1b[0m`) are completely stripped
+        let line4 = "--> GET /api/auth/status \x1b[32m200\x1b[0m \x1b[36m2ms\x1b[0m";
+        let s4 = sanitize_log_line(line4, &[mk, pw]);
+        assert_eq!(s4, "--> GET /api/auth/status 200 2ms");
+        assert!(!s4.contains('\x1b'));
     }
 
     #[test]

@@ -144,6 +144,7 @@ function DesktopMainApp() {
   const navigate = useNavigate();
   const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
   const [switchingServer, setSwitchingServer] = useState(false);
+  const [skipAutoStartStandalone, setSkipAutoStartStandalone] = useState(false);
 
   const refreshDesktopState = useCallback(async () => {
     if (!hasTauri()) return;
@@ -318,8 +319,11 @@ function DesktopMainApp() {
         ) : showAuthScreen ? (
           <DesktopAuthPage
             desktopState={desktopState}
+            skipAutoStartStandalone={skipAutoStartStandalone}
+            onResetSkipAutoStartStandalone={() => setSkipAutoStartStandalone(false)}
             onRefreshDesktopState={refreshDesktopState}
             onEntered={() => {
+              setSkipAutoStartStandalone(false);
               setSwitchingServer(false);
               void qc.invalidateQueries({ queryKey: ['auth'] });
             }}
@@ -362,7 +366,11 @@ function DesktopMainApp() {
                       serverOffline={serverOffline}
                       onRefreshDesktopState={refreshDesktopState}
                       onRetrySync={retrySync}
-                      onSwitchToAuth={() => setSwitchingServer(true)}
+                      onBeforeStandaloneStop={() => setSkipAutoStartStandalone(true)}
+                      onSwitchToAuth={(opts) => {
+                        setSkipAutoStartStandalone(Boolean(opts?.skipAutoStartStandalone));
+                        setSwitchingServer(true);
+                      }}
                     />
                   }
                 />

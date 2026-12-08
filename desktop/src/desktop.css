@@ -322,6 +322,21 @@ body,
   overflow: auto;
 }
 
+/* Offset all Ant Design Drawers (engine logs + upstream business drawers) below the 32px Win11 titlebar */
+.ant-drawer {
+  top: 32px !important;
+  height: calc(100vh - 32px) !important;
+}
+.ant-drawer .ant-drawer-mask {
+  top: 0 !important;
+  height: 100% !important;
+}
+.ant-drawer.ant-drawer-right .ant-drawer-content-wrapper,
+.ant-drawer.ant-drawer-left .ant-drawer-content-wrapper {
+  top: 0 !important;
+  height: 100% !important;
+}
+
 /* ───────────────────── Native Desktop Settings Page ───────────────────── */
 
 .desktop-settings-wrap {

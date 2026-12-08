@@ -52,7 +52,8 @@ interface ServerConnectionPageProps {
   serverOffline: boolean;
   onRefreshDesktopState: () => Promise<void>;
   onRetrySync: () => Promise<void>;
-  onSwitchToAuth: () => void;
+  onBeforeStandaloneStop?: () => void;
+  onSwitchToAuth: (opts?: { skipAutoStartStandalone?: boolean }) => void;
 }
 
 interface ProfileFormValues {
@@ -74,6 +75,7 @@ export function ServerConnectionPage({
   serverOffline,
   onRefreshDesktopState,
   onRetrySync,
+  onBeforeStandaloneStop,
   onSwitchToAuth,
 }: ServerConnectionPageProps) {
   const { message } = App.useApp();
@@ -265,7 +267,7 @@ export function ServerConnectionPage({
   // ── Standalone Actions ──
 
   const handleActivateStandalone = async () => {
-    const checked = validateStandalonePortInput(portDraft);
+    const checked = validateStandalonePortInput(portDraft, zh);
     if (!checked.ok) {
       message.error(checked.error);
       return;
@@ -300,7 +302,7 @@ export function ServerConnectionPage({
   };
 
   const handleStandaloneStartOrRestart = async (isRestart: boolean) => {
-    const checked = validateStandalonePortInput(portDraft);
+    const checked = validateStandalonePortInput(portDraft, zh);
     if (!checked.ok) {
       message.error(checked.error);
       return;
@@ -333,6 +335,11 @@ export function ServerConnectionPage({
 
   const handleStandaloneStop = async () => {
     setStandaloneActionBusy(true);
+    // Suppress DesktopAuthPage auto-start BEFORE invoking stop so the status=stopped event
+    // cannot trigger an immediate re-mount auto-revival race.
+    if (isStandaloneActive) {
+      onBeforeStandaloneStop?.();
+    }
     try {
       await desktopApi.standaloneStop();
       if (isStandaloneActive) {
@@ -343,7 +350,7 @@ export function ServerConnectionPage({
       await qc.invalidateQueries({ queryKey: ['auth'] });
       message.success(zh ? '本机引擎已优雅停止' : 'Local engine stopped');
       if (isStandaloneActive) {
-        onSwitchToAuth();
+        onSwitchToAuth({ skipAutoStartStandalone: true });
       }
     } catch (e) {
       message.error((e as Error).message || String(e));
@@ -353,7 +360,7 @@ export function ServerConnectionPage({
   };
 
   const handleSavePort = async () => {
-    const checked = validateStandalonePortInput(portDraft);
+    const checked = validateStandalonePortInput(portDraft, zh);
     if (!checked.ok) {
       message.error(checked.error);
       return;
@@ -529,36 +536,38 @@ export function ServerConnectionPage({
                   : 'Embedded portable PostgreSQL 17 (with pg_trgm) + Node.js 22 bound strictly to 127.0.0.1.'}
               </Typography.Paragraph>
             </div>
-            <Badge
-              status={
-                standaloneRunning
-                  ? 'success'
-                  : standaloneStatus.state === 'error'
-                    ? 'error'
-                    : standaloneBusy
-                      ? 'processing'
-                      : 'default'
-              }
-              text={
-                <Typography.Text style={{ fontSize: 12 }}>
-                  {standaloneRunning
-                    ? zh
-                      ? `运行中 · PID ${standaloneStatus.pid}`
-                      : `Running · PID ${standaloneStatus.pid}`
-                    : standaloneStatus.state === 'stopped'
+            <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+              <Badge
+                status={
+                  standaloneRunning
+                    ? 'success'
+                    : standaloneStatus.state === 'error'
+                      ? 'error'
+                      : standaloneBusy
+                        ? 'processing'
+                        : 'default'
+                }
+                text={
+                  <Typography.Text style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
+                    {standaloneRunning
                       ? zh
-                        ? '已停止'
-                        : 'Stopped'
-                      : standaloneStatus.state === 'error'
+                        ? `运行中 · PID ${standaloneStatus.pid}`
+                        : `Running · PID ${standaloneStatus.pid}`
+                      : standaloneStatus.state === 'stopped'
                         ? zh
-                          ? '启动异常'
-                          : 'Error'
-                        : zh
-                          ? '处理中...'
-                          : 'Busy...'}
-                </Typography.Text>
-              }
-            />
+                          ? '已停止'
+                          : 'Stopped'
+                        : standaloneStatus.state === 'error'
+                          ? zh
+                            ? '启动异常'
+                            : 'Error'
+                          : zh
+                            ? '处理中...'
+                            : 'Busy...'}
+                  </Typography.Text>
+                }
+              />
+            </span>
           </div>
 
           {!standaloneInfo.runtimeAvailable && (

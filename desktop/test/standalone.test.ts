@@ -5,6 +5,7 @@ import {
   formatStandaloneStatusLabel,
   formatTitleBarServerLabel,
   isStandaloneBusy,
+  shouldAutoStartStandalone,
   validateStandalonePortInput,
 } from '../src/standalone-helpers.ts';
 
@@ -18,13 +19,54 @@ describe('standalone helpers', () => {
     assert.equal(formatBytes(250 * 1024 * 1024), '250 MB');
   });
 
-  it('validates standalone TCP ports strictly within 1024..65535', () => {
+  it('validates standalone TCP ports strictly within 1024..65535 with localized messages', () => {
     assert.deepEqual(validateStandalonePortInput(8787), { ok: true, port: 8787 });
     assert.deepEqual(validateStandalonePortInput('18787'), { ok: true, port: 18787 });
-    assert.equal(validateStandalonePortInput(80).ok, false);
+    const badZh = validateStandalonePortInput(80, true);
+    assert.equal(badZh.ok, false);
+    if (!badZh.ok) assert.match(badZh.error, /1024.*65535/);
+    const badEn = validateStandalonePortInput(80, false);
+    assert.equal(badEn.ok, false);
+    if (!badEn.ok) assert.match(badEn.error, /Port must be an integer between 1024 and 65535/);
     assert.equal(validateStandalonePortInput(1023).ok, false);
     assert.equal(validateStandalonePortInput(70000).ok, false);
     assert.equal(validateStandalonePortInput('abc').ok, false);
+  });
+
+  it('suppresses automatic standalone start after explicit user stop', () => {
+    assert.equal(
+      shouldAutoStartStandalone({
+        connMode: 'standalone',
+        statusState: 'stopped',
+        runtimeAvailable: true,
+        starting: false,
+        attempted: false,
+        skipAutoStart: false,
+      }),
+      true,
+    );
+    assert.equal(
+      shouldAutoStartStandalone({
+        connMode: 'standalone',
+        statusState: 'stopped',
+        runtimeAvailable: true,
+        starting: false,
+        attempted: false,
+        skipAutoStart: true,
+      }),
+      false,
+    );
+    assert.equal(
+      shouldAutoStartStandalone({
+        connMode: 'remote',
+        statusState: 'stopped',
+        runtimeAvailable: true,
+        starting: false,
+        attempted: false,
+        skipAutoStart: false,
+      }),
+      false,
+    );
   });
 
   it('formats localized titlebar pill labels for Standalone vs Remote modes', () => {

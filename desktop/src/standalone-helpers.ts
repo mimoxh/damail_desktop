@@ -12,12 +12,38 @@ export function formatBytes(bytes: number): string {
   return idx === 0 ? `${Math.round(val)} B` : `${val.toFixed(val >= 100 ? 0 : 1)} ${units[idx]}`;
 }
 
-export function validateStandalonePortInput(raw: unknown): { ok: true; port: number } | { ok: false; error: string } {
+export function validateStandalonePortInput(
+  raw: unknown,
+  zh = true,
+): { ok: true; port: number } | { ok: false; error: string } {
   const num = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
   if (!Number.isInteger(num) || num < 1024 || num > 65535) {
-    return { ok: false, error: '端口必须为 1024 到 65535 之间的整数' };
+    return {
+      ok: false,
+      error: zh
+        ? '端口必须为 1024 到 65535 之间的整数'
+        : 'Port must be an integer between 1024 and 65535',
+    };
   }
   return { ok: true, port: num };
+}
+
+export function shouldAutoStartStandalone(opts: {
+  connMode: ConnectionMode;
+  statusState: StandaloneStatus['state'];
+  runtimeAvailable: boolean;
+  starting: boolean;
+  attempted: boolean;
+  skipAutoStart: boolean;
+}): boolean {
+  return (
+    opts.connMode === 'standalone' &&
+    opts.statusState === 'stopped' &&
+    opts.runtimeAvailable &&
+    !opts.starting &&
+    !opts.attempted &&
+    !opts.skipAutoStart
+  );
 }
 
 export function formatStandaloneStatusLabel(status: StandaloneStatus, zh: boolean): string {

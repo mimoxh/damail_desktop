@@ -29,6 +29,7 @@ import { desktopApi } from '../desktop-api';
 import {
   formatStandaloneStatusLabel,
   isStandaloneBusy,
+  shouldAutoStartStandalone,
   validateStandalonePortInput,
 } from '../standalone-helpers';
 import type { ConnectionMode, DesktopState, ServerProbeResult, ServerProfile } from '../types';
@@ -111,6 +112,8 @@ interface FormValues {
 
 interface DesktopAuthPageProps {
   desktopState: DesktopState;
+  skipAutoStartStandalone?: boolean;
+  onResetSkipAutoStartStandalone?: () => void;
   onRefreshDesktopState: () => Promise<void>;
   onEntered?: () => void;
 }
@@ -124,6 +127,8 @@ interface DesktopAuthPageProps {
  */
 export function DesktopAuthPage({
   desktopState,
+  skipAutoStartStandalone = false,
+  onResetSkipAutoStartStandalone,
   onRefreshDesktopState,
   onEntered,
 }: DesktopAuthPageProps) {
@@ -288,12 +293,13 @@ export function DesktopAuthPage({
   const handleStartStandalone = useCallback(
     async (overridePort?: number) => {
       const targetPort = overridePort ?? standalonePortInput;
-      const checked = validateStandalonePortInput(targetPort);
+      const checked = validateStandalonePortInput(targetPort, zh);
       if (!checked.ok) {
         setError({ kind: 'other', message: checked.error, at: Date.now() });
         setPhase('error');
         return;
       }
+      onResetSkipAutoStartStandalone?.();
       setStartingStandalone(true);
       setError(null);
       setPhase('idle');
@@ -311,7 +317,7 @@ export function DesktopAuthPage({
         setStartingStandalone(false);
       }
     },
-    [onRefreshDesktopState, runStandaloneProbe, standalonePortInput],
+    [onRefreshDesktopState, onResetSkipAutoStartStandalone, runStandaloneProbe, standalonePortInput, zh],
   );
 
   // Debounced silent connectivity probe whenever remote serverUrl changes
@@ -329,7 +335,8 @@ export function DesktopAuthPage({
     return () => window.clearTimeout(timer);
   }, [connMode, serverUrl, selectedProfileId, runRemoteProbe]);
 
-  // When Standalone tab is active: auto-start if stopped (once), or probe immediately when running
+  // When Standalone tab is active: auto-start if stopped (unless user explicitly stopped the engine),
+  // or probe immediately when running
   useEffect(() => {
     if (connMode !== 'standalone') {
       autoStartAttemptedRef.current = false;
@@ -340,10 +347,14 @@ export function DesktopAuthPage({
       return;
     }
     if (
-      standaloneStatus.state === 'stopped' &&
-      standaloneInfo.runtimeAvailable &&
-      !startingStandalone &&
-      !autoStartAttemptedRef.current
+      shouldAutoStartStandalone({
+        connMode,
+        statusState: standaloneStatus.state,
+        runtimeAvailable: standaloneInfo.runtimeAvailable,
+        starting: startingStandalone,
+        attempted: autoStartAttemptedRef.current,
+        skipAutoStart: skipAutoStartStandalone,
+      })
     ) {
       autoStartAttemptedRef.current = true;
       void handleStartStandalone(desktopState.config.standalone.port);
@@ -353,6 +364,7 @@ export function DesktopAuthPage({
     standaloneStatus.state,
     standaloneInfo.runtimeAvailable,
     startingStandalone,
+    skipAutoStartStandalone,
     desktopState.config.standalone.port,
     handleStartStandalone,
     runStandaloneProbe,
@@ -442,7 +454,7 @@ export function DesktopAuthPage({
     if (phase === 'loading' || phase === 'success' || lockLeft > 0) return;
 
     if (connMode === 'standalone') {
-      const checkedPort = validateStandalonePortInput(standalonePortInput);
+      const checkedPort = validateStandalonePortInput(standalonePortInput, zh);
       if (!checkedPort.ok) {
         fail('other', checkedPort.error);
         return;
@@ -602,6 +614,7 @@ export function DesktopAuthPage({
             size="small"
             value={connMode}
             onChange={(val) => {
+              onResetSkipAutoStartStandalone?.();
               setConnMode(val);
               setForceCredentials(false);
               setError(null);

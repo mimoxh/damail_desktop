@@ -1519,16 +1519,28 @@ async fn standalone_restart(
         })?;
     }
     let cfg = state.config();
-    let status = state
+    let restart_res = state
         .standalone
         .restart(cfg.standalone.port, cfg.standalone.data_dir.as_deref())
-        .await?;
+        .await;
     state.sync_gateway_upstream();
-    let unread = *state.unread_total.lock().unwrap();
-    let pending = *state.pending_approval_total.lock().unwrap();
-    update_tray_and_badge(&app, unread, pending);
-    let _ = app.emit("desktop:state-changed", ());
-    Ok(status)
+    match restart_res {
+        Ok(status) => {
+            let unread = *state.unread_total.lock().unwrap();
+            let pending = *state.pending_approval_total.lock().unwrap();
+            update_tray_and_badge(&app, unread, pending);
+            let _ = app.emit("desktop:state-changed", ());
+            Ok(status)
+        }
+        Err(err) => {
+            if state.config().mode == ConnectionMode::Standalone {
+                state.tracker.lock().unwrap().reset();
+                update_tray_and_badge(&app, 0, 0);
+            }
+            let _ = app.emit("desktop:state-changed", ());
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -2026,6 +2038,18 @@ pub fn run() {
             let standalone = Arc::new(StandaloneManager::new(standalone_dir, resource_dir));
             let app_handle_status = app.handle().clone();
             standalone.set_status_callback(Arc::new(move |status| {
+                // Sync gateway upstream BEFORE notifying frontend so cold-start Running
+                // or restart-error transitions never race against stale upstream routing.
+                if let Some(app_state) = app_handle_status.try_state::<AppState>() {
+                    if matches!(
+                        status,
+                        StandaloneStatus::Running { .. }
+                            | StandaloneStatus::Stopped
+                            | StandaloneStatus::Error { .. }
+                    ) {
+                        app_state.sync_gateway_upstream();
+                    }
+                }
                 let _ = app_handle_status.emit("desktop:standalone-status", status);
                 let _ = app_handle_status.emit("desktop:state-changed", ());
             }));

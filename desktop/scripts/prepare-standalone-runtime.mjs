@@ -222,12 +222,17 @@ function pruneAndInstallPostgres(extractedRoot) {
   mkdirSync(outBin, { recursive: true });
   mkdirSync(outLib, { recursive: true });
 
-  // 1. pgsql/bin: required executables + ALL .dll runtime dependencies
+  // 1. pgsql/bin: required executables + runtime .dll dependencies (excluding GUI-only wxWidgets DLLs)
   const srcBin = path.join(srcPgsql, 'bin');
   let binDllCount = 0;
+  let skippedWxCount = 0;
   for (const entry of readdirSync(srcBin, { withFileTypes: true })) {
     if (!entry.isFile()) continue;
     const lower = entry.name.toLowerCase();
+    if (lower.startsWith('wxbase') || lower.startsWith('wxmsw')) {
+      skippedWxCount++;
+      continue;
+    }
     if (PG_KEEP_EXES.has(lower) || lower.endsWith('.dll')) {
       copyFileSync(path.join(srcBin, entry.name), path.join(outBin, entry.name));
       if (lower.endsWith('.dll')) binDllCount++;
@@ -276,7 +281,7 @@ function pruneAndInstallPostgres(extractedRoot) {
     }
   }
 
-  log(`Pruned PostgreSQL ${PG_VERSION}: ${PG_KEEP_EXES.size} exes, ${binDllCount} bin DLLs, ${libDllCount} lib DLLs, full share/`);
+  log(`Pruned PostgreSQL ${PG_VERSION}: ${PG_KEEP_EXES.size} exes, ${binDllCount} bin DLLs (skipped ${skippedWxCount} wxWidgets GUI DLLs), ${libDllCount} lib DLLs, full share/`);
 }
 
 function dirSizeBytes(dir) {
@@ -330,7 +335,8 @@ async function main() {
     !existsSync(pgBinCheck) ||
     !existsSync(pgTrgmCheck) ||
     !existsSync(pgBkiCheck) ||
-    prevManifest?.pgVersion !== PG_VERSION
+    prevManifest?.pgVersion !== PG_VERSION ||
+    prevManifest?.schemaVersion !== 2
   ) {
     const cachedPgZip = path.join(CACHE_DIR, PG_ZIP_NAME);
     pgSha = await downloadFile(PG_URL, cachedPgZip, PG_EXPECTED_SHA256);
@@ -344,7 +350,7 @@ async function main() {
   }
 
   const manifest = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     nodeVersion: NODE_VERSION,
     nodeSha256: nodeSha,
     pgVersion: PG_VERSION,
