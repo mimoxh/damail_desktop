@@ -337,70 +337,40 @@ body,
   height: 100% !important;
 }
 
-/* ───────────────────── Native Desktop Settings Page ───────────────────── */
+/* ───────────────────── Flat Rows Inside Upstream Card Sections ───────────────────── */
 
-.desktop-settings-wrap {
-  max-width: 760px;
+.desktop-flat-list {
   display: flex;
   flex-direction: column;
-  gap: 20px;
 }
 
-.desktop-settings-section {
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: calc(12px * var(--mh-r));
-  padding: 16px 18px;
-  background: var(--ant-color-bg-container);
-}
-
-.desktop-settings-section-title {
+.desktop-flat-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--ant-color-split);
+}
+.desktop-flat-row:first-child {
+  border-top: none;
 }
 
-.desktop-profile-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: calc(8px * var(--mh-r));
-  border: 1px solid var(--ant-color-border-secondary);
-  margin-bottom: 8px;
-}
-.desktop-profile-row:last-child {
-  margin-bottom: 0;
-}
-.desktop-profile-row.active {
-  border-color: color-mix(in srgb, var(--mh-accent) 36%, var(--ant-color-border-secondary));
-  background: color-mix(in srgb, var(--mh-accent) 7%, var(--ant-color-bg-container));
+.desktop-empty-row {
+  padding: 16px 0;
+  font-size: 13px;
+  color: var(--ant-color-text-tertiary);
 }
 
-.desktop-otp-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: calc(8px * var(--mh-r));
-  background: var(--ant-color-fill-quaternary);
-  margin-bottom: 8px;
-}
-.desktop-otp-row:last-child {
-  margin-bottom: 0;
-}
 .desktop-otp-code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-family: var(--ant-font-family-code);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
   color: var(--ant-color-primary);
 }
 
-/* ───────────────────── Notifications Module Portal & Page ───────────────────── */
+/* ───────────────────── Notifications Module Portal ───────────────────── */
 
 .app-nav.ant-menu > li.desktop-notify-nav-host {
   margin: 0;
@@ -414,43 +384,9 @@ body,
   list-style: none;
 }
 
-.desktop-account-notify-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.desktop-account-notify-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: calc(8px * var(--mh-r));
-  border: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-fill-quaternary);
-}
-
 .desktop-account-dot {
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex: none;
-}
-
-.desktop-recent-notifs {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.desktop-recent-notif-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  border-radius: calc(8px * var(--mh-r));
-  border: 1px solid var(--ant-color-border-secondary);
-  background: var(--ant-color-fill-quaternary);
 }

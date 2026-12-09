@@ -88,7 +88,7 @@ describe('standalone helpers', () => {
         activeServerUrl: 'http://127.0.0.1:9001',
         zh: false,
       }),
-      'Local Engine · 127.0.0.1:9001',
+      'Local Service · 127.0.0.1:9001',
     );
     assert.equal(
       formatTitleBarServerLabel({
@@ -102,7 +102,7 @@ describe('standalone helpers', () => {
     );
   });
 
-  it('formats lifecycle status labels and busy state accurately', () => {
+  it('formats lifecycle status labels and busy state accurately without low-level jargon', () => {
     assert.equal(isStandaloneBusy({ state: 'initializingDb' }), true);
     assert.equal(isStandaloneBusy({ state: 'startingPostgres' }), true);
     assert.equal(isStandaloneBusy({ state: 'startingServer' }), true);
@@ -120,6 +120,11 @@ describe('standalone helpers', () => {
       false,
     );
 
+    assert.equal(formatStandaloneStatusLabel({ state: 'stopped' }, true), '未启动');
+    assert.equal(formatStandaloneStatusLabel({ state: 'stopped' }, false), 'Stopped');
+    assert.equal(formatStandaloneStatusLabel({ state: 'initializingDb' }, true), '正在初始化本地数据...');
+    assert.equal(formatStandaloneStatusLabel({ state: 'startingPostgres' }, true), '正在启动本地数据库...');
+    assert.equal(formatStandaloneStatusLabel({ state: 'startingServer' }, true), '正在启动本机服务...');
     assert.equal(
       formatStandaloneStatusLabel(
         {
@@ -132,7 +137,21 @@ describe('standalone helpers', () => {
         },
         true,
       ),
-      '本机服务已就绪 · 127.0.0.1:8787',
+      '运行中 · 127.0.0.1:8787',
+    );
+    assert.equal(
+      formatStandaloneStatusLabel(
+        {
+          state: 'running',
+          port: 8787,
+          pgPort: 55432,
+          pid: 100,
+          mcpUrl: 'http://127.0.0.1:8787/mcp',
+          startedAt: 1,
+        },
+        false,
+      ),
+      'Running · 127.0.0.1:8787',
     );
   });
 });

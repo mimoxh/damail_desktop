@@ -1,5 +1,4 @@
 import {
-  ApiOutlined,
   CloudServerOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -21,6 +20,7 @@ import {
   App,
   Badge,
   Button,
+  Card,
   Drawer,
   Flex,
   Form,
@@ -34,7 +34,7 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { SettingsPage } from '@web/components/SettingsPage';
+import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useLocale } from '@web/i18n';
 import { validateServerUrlInput } from '../bridge-helpers';
 import { clearNonAuthQueries } from '../cache-helpers';
@@ -63,12 +63,8 @@ interface ProfileFormValues {
 }
 
 /**
- * Dedicated Settings -> Server Connection (`/settings/connection`) page:
- * - Active connection card (Remote Server vs Standalone Local Engine)
- * - Standalone Local Engine (Mode C · Phase 2) control panel: mode switch, start/restart/stop,
- *   port config, local MCP endpoint copy + `/settings/mcp` shortcut, storage usage, Explorer open,
- *   redacted log viewer drawer, and confirmed MASTER_KEY backup modal
- * - Saved remote multi-server node management (one-click switch, add + probe, edit, delete)
+ * Settings -> Server Connection (`/settings/connection`):
+ * Aligned 1:1 with upstream SettingsPage / Card / SettingRow layout.
  */
 export function ServerConnectionPage({
   desktopState,
@@ -93,7 +89,6 @@ export function ServerConnectionPage({
   const [testingCurrent, setTestingCurrent] = useState(false);
   const [currentProbe, setCurrentProbe] = useState<ServerProbeResult | null>(null);
 
-  // Standalone control panel states
   const [portDraft, setPortDraft] = useState<number>(desktopState.config.standalone.port);
   const [standaloneActionBusy, setStandaloneActionBusy] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
@@ -118,8 +113,8 @@ export function ServerConnectionPage({
   const activeUrl = desktopState.activeServerUrl ?? activeProfile?.url ?? null;
   const activeName = isStandaloneActive
     ? zh
-      ? '本机独立服务（免 Docker 内置引擎）'
-      : 'Standalone Local Engine'
+      ? '本机服务'
+      : 'Local Service'
     : desktopState.activeProfileName ?? activeProfile?.name ?? activeUrl;
 
   const openAddModal = () => {
@@ -196,7 +191,7 @@ export function ServerConnectionPage({
       });
       await onRefreshDesktopState();
       setProfileModalOpen(false);
-      message.success(zh ? '服务器配置已保存' : 'Server profile saved');
+      message.success(zh ? '服务器已保存' : 'Server saved');
     } catch (e) {
       message.error(String(e));
     }
@@ -245,7 +240,7 @@ export function ServerConnectionPage({
       }
       await onRefreshDesktopState();
       await qc.invalidateQueries({ queryKey: ['auth'] });
-      message.success(zh ? '已删除服务器配置' : 'Profile deleted');
+      message.success(zh ? '已删除服务器' : 'Server deleted');
     } catch (e) {
       message.error(String(e));
     }
@@ -264,8 +259,6 @@ export function ServerConnectionPage({
     }
   };
 
-  // ── Standalone Actions ──
-
   const handleActivateStandalone = async () => {
     const checked = validateStandalonePortInput(portDraft, zh);
     if (!checked.ok) {
@@ -277,7 +270,7 @@ export function ServerConnectionPage({
     try {
       const res = await desktopApi.activateStandalone({ port: checked.port, clearSession: false });
       if (!res.ok) {
-        message.error(res.error || (zh ? '无法连接到本机引擎' : 'Failed to reach local engine'));
+        message.error(res.error || (zh ? '无法连接到本机服务' : 'Failed to reach local service'));
         await onRefreshDesktopState();
         return;
       }
@@ -288,7 +281,7 @@ export function ServerConnectionPage({
       await onRefreshDesktopState();
       await qc.invalidateQueries({ queryKey: ['auth'] });
       message.success(
-        zh ? `已切换至本机独立服务（127.0.0.1:${checked.port}）` : `Switched to Local Engine (127.0.0.1:${checked.port})`,
+        zh ? `已切换至本机服务（127.0.0.1:${checked.port}）` : `Switched to Local Service (127.0.0.1:${checked.port})`,
       );
       if (!res.loggedIn) {
         onSwitchToAuth();
@@ -319,11 +312,11 @@ export function ServerConnectionPage({
       message.success(
         isRestart
           ? zh
-            ? `本机引擎已重启（127.0.0.1:${checked.port}）`
-            : `Local engine restarted on 127.0.0.1:${checked.port}`
+            ? `本机服务已重启（127.0.0.1:${checked.port}）`
+            : `Local service restarted on 127.0.0.1:${checked.port}`
           : zh
-            ? `本机引擎已启动（127.0.0.1:${checked.port}）`
-            : `Local engine started on 127.0.0.1:${checked.port}`,
+            ? `本机服务已启动（127.0.0.1:${checked.port}）`
+            : `Local service started on 127.0.0.1:${checked.port}`,
       );
     } catch (e) {
       message.error((e as Error).message || String(e));
@@ -335,8 +328,6 @@ export function ServerConnectionPage({
 
   const handleStandaloneStop = async () => {
     setStandaloneActionBusy(true);
-    // Suppress DesktopAuthPage auto-start BEFORE invoking stop so the status=stopped event
-    // cannot trigger an immediate re-mount auto-revival race.
     if (isStandaloneActive) {
       onBeforeStandaloneStop?.();
     }
@@ -348,7 +339,7 @@ export function ServerConnectionPage({
       }
       await onRefreshDesktopState();
       await qc.invalidateQueries({ queryKey: ['auth'] });
-      message.success(zh ? '本机引擎已优雅停止' : 'Local engine stopped');
+      message.success(zh ? '本机服务已停止' : 'Local service stopped');
       if (isStandaloneActive) {
         onSwitchToAuth({ skipAutoStartStandalone: true });
       }
@@ -371,7 +362,7 @@ export function ServerConnectionPage({
       } else {
         await desktopApi.standaloneUpdatePort(checked.port);
         await onRefreshDesktopState();
-        message.success(zh ? `本机端口已更新为 ${checked.port}` : `Local port saved: ${checked.port}`);
+        message.success(zh ? `端口已更新为 ${checked.port}` : `Port saved: ${checked.port}`);
       }
     } catch (e) {
       message.error((e as Error).message || String(e));
@@ -391,7 +382,7 @@ export function ServerConnectionPage({
   const handleCopyMcpUrl = async () => {
     try {
       await desktopApi.copyText(standaloneInfo.mcpUrl);
-      message.success(zh ? `已复制 MCP 地址：${standaloneInfo.mcpUrl}` : `Copied MCP URL: ${standaloneInfo.mcpUrl}`);
+      message.success(zh ? `已复制 ${standaloneInfo.mcpUrl}` : `Copied ${standaloneInfo.mcpUrl}`);
     } catch (e) {
       message.error(String(e));
     }
@@ -425,69 +416,70 @@ export function ServerConnectionPage({
       title={zh ? '服务连接' : 'Server Connection'}
       description={
         zh
-          ? '在「本机独立服务（免 Docker）」与「远程自托管服务器」之间无缝切换，并管理本地 MCP 接入与多节点会话。'
-          : 'Switch seamlessly between Standalone Local Engine (zero-Docker) and remote self-hosted DaMail servers.'
+          ? '连接远程服务器，或直接在本机运行。'
+          : 'Connect to a remote server or run locally on this PC.'
       }
       extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
-          {zh ? '添加远程服务器' : 'Add Remote Server'}
+          {zh ? '添加服务器' : 'Add Server'}
         </Button>
       }
     >
-      <div className="desktop-settings-wrap">
-        {/* 1. Active Connection Card */}
-        <section className="desktop-settings-section">
-          <div className="desktop-settings-section-title">
-            <div>
-              <Typography.Text strong style={{ fontSize: 15 }}>
-                {zh ? '当前激活连接' : 'Active Connection'}
-              </Typography.Text>
-              <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '2px 0 0' }}>
-                {zh
-                  ? '所有请求经由本地安全回环网关代理，每个节点与本机引擎均独立使用 Windows DPAPI 加密隔离会话。'
-                  : 'Routed through the authenticated loopback gateway with isolated Windows DPAPI session storage.'}
-              </Typography.Paragraph>
-            </div>
-            <Tag color={isStandaloneActive ? 'green' : 'blue'}>
-              {isStandaloneActive
-                ? zh
-                  ? '本机独立模式'
-                  : 'Standalone Mode'
-                : zh
-                  ? '远程服务模式'
-                  : 'Remote Mode'}
-            </Tag>
-          </div>
+      <Flex vertical gap={16} style={{ maxWidth: 880 }}>
+        {!standaloneInfo.runtimeAvailable && (
+          <Alert
+            type="warning"
+            showIcon
+            title={zh ? '未检测到本机服务组件' : 'Local service runtime missing'}
+            description={standaloneInfo.runtimeError}
+          />
+        )}
 
+        {standaloneStatus.state === 'error' && (
+          <Alert
+            type="error"
+            showIcon
+            title={zh ? '本机服务异常' : 'Local service error'}
+            description={standaloneStatus.message}
+            action={
+              <Button size="small" onClick={() => void handleOpenLogs()}>
+                {zh ? '运行日志' : 'Service Logs'}
+              </Button>
+            }
+          />
+        )}
+
+        {/* 1. Current Connection */}
+        <Card
+          size="small"
+          title={zh ? '当前连接' : 'Current Connection'}
+          extra={
+            activeUrl ? (
+              <Tag color={isStandaloneActive ? 'green' : 'blue'} style={{ marginInlineEnd: 0 }}>
+                {isStandaloneActive ? (zh ? '本机' : 'Local') : zh ? '远程' : 'Remote'}
+              </Tag>
+            ) : undefined
+          }
+          styles={{ body: { paddingBlock: 0 } }}
+        >
           {activeUrl ? (
-            <div className="desktop-profile-row active" style={{ flexWrap: 'wrap' }}>
+            <div className="desktop-flat-row" style={{ flexWrap: 'wrap' }}>
               <div style={{ minWidth: 220, flex: 1 }}>
                 <Flex align="center" gap={8} wrap>
-                  {isStandaloneActive ? (
-                    <DesktopOutlined style={{ color: 'var(--ant-color-primary)', fontSize: 16 }} />
-                  ) : (
-                    <CloudServerOutlined style={{ color: 'var(--ant-color-primary)', fontSize: 16 }} />
-                  )}
-                  <Typography.Text strong style={{ fontSize: 14.5 }}>
-                    {activeName}
+                  <Badge status={liveOnline ? 'success' : 'warning'} />
+                  <Typography.Text strong>{activeName}</Typography.Text>
+                  <Typography.Text type="secondary" code style={{ fontSize: 12 }}>
+                    {activeUrl}
                   </Typography.Text>
-                  <Badge
-                    status={liveOnline ? 'success' : 'warning'}
-                    text={
-                      <Typography.Text style={{ fontSize: 12 }}>
-                        {liveOnline ? (zh ? '在线' : 'Online') : zh ? '连接中断' : 'Offline'}
-                      </Typography.Text>
-                    }
-                  />
+                  <Tag color={liveOnline ? 'success' : 'warning'} style={{ marginInlineEnd: 0 }}>
+                    {liveOnline ? (zh ? '在线' : 'Online') : zh ? '连接中断' : 'Offline'}
+                  </Tag>
                   {currentProbe?.ok ? (
-                    <Tag color="success">{`${currentProbe.latencyMs} ms`}</Tag>
+                    <Tag style={{ marginInlineEnd: 0 }}>{`${currentProbe.latencyMs} ms`}</Tag>
                   ) : activeProfile?.lastStatus?.startsWith('ok') ? (
-                    <Tag color="success">{activeProfile.lastStatus}</Tag>
+                    <Tag style={{ marginInlineEnd: 0 }}>{activeProfile.lastStatus}</Tag>
                   ) : null}
                 </Flex>
-                <Typography.Text type="secondary" code style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-                  {activeUrl}
-                </Typography.Text>
                 {currentProbe && !currentProbe.ok && currentProbe.error && (
                   <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
                     {currentProbe.error}
@@ -495,14 +487,14 @@ export function ServerConnectionPage({
                 )}
               </div>
 
-              <Space wrap>
+              <Space size={8} wrap>
                 <Button
                   size="small"
                   icon={<ThunderboltOutlined />}
                   loading={testingCurrent}
                   onClick={() => void handleTestCurrentServer()}
                 >
-                  {zh ? '延迟测速' : 'Test Latency'}
+                  {zh ? '测试连接' : 'Test'}
                 </Button>
                 <Button
                   size="small"
@@ -514,105 +506,51 @@ export function ServerConnectionPage({
               </Space>
             </div>
           ) : (
-            <Typography.Text type="secondary">
-              {zh ? '当前未连接任何 DaMail 服务。' : 'No active DaMail service connected.'}
-            </Typography.Text>
-          )}
-        </section>
-
-        {/* 2. Standalone Local Engine Control Panel (Mode C · Phase 2) */}
-        <section className="desktop-settings-section">
-          <div className="desktop-settings-section-title">
-            <div>
-              <Flex align="center" gap={8} wrap>
-                <Typography.Text strong style={{ fontSize: 15 }}>
-                  {zh ? '本机独立服务（免 Docker 内置引擎）' : 'Standalone Local Engine (Zero-Docker)'}
-                </Typography.Text>
-                {isStandaloneActive && <Tag color="processing">{zh ? '当前激活' : 'Active'}</Tag>}
-              </Flex>
-              <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '2px 0 0' }}>
-                {zh
-                  ? '内置便携 PostgreSQL 17（含 pg_trgm）与 Node.js 22 服务端，仅监听本机回环 127.0.0.1，支持关闭窗口驻留托盘后台收信。'
-                  : 'Embedded portable PostgreSQL 17 (with pg_trgm) + Node.js 22 bound strictly to 127.0.0.1.'}
-              </Typography.Paragraph>
+            <div className="desktop-empty-row">
+              {zh ? '未连接服务' : 'No active connection'}
             </div>
-            <span style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
-              <Badge
-                status={
-                  standaloneRunning
-                    ? 'success'
-                    : standaloneStatus.state === 'error'
-                      ? 'error'
-                      : standaloneBusy
-                        ? 'processing'
-                        : 'default'
-                }
-                text={
-                  <Typography.Text style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
-                    {standaloneRunning
-                      ? zh
-                        ? `运行中 · PID ${standaloneStatus.pid}`
-                        : `Running · PID ${standaloneStatus.pid}`
-                      : standaloneStatus.state === 'stopped'
-                        ? zh
-                          ? '已停止'
-                          : 'Stopped'
+          )}
+        </Card>
+
+        {/* 2. Local Service */}
+        <Card
+          size="small"
+          title={zh ? '本机服务' : 'Local Service'}
+          extra={
+            isStandaloneActive ? (
+              <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+                {zh ? '当前使用' : 'Active'}
+              </Tag>
+            ) : undefined
+          }
+          styles={{ body: { paddingBlock: 0 } }}
+        >
+          <div className="setting-rows">
+            <SettingRow
+              title={
+                <Flex align="center" gap={8}>
+                  <Badge
+                    status={
+                      standaloneRunning
+                        ? 'success'
                         : standaloneStatus.state === 'error'
-                          ? zh
-                            ? '启动异常'
-                            : 'Error'
-                          : zh
-                            ? '处理中...'
-                            : 'Busy...'}
-                  </Typography.Text>
-                }
-              />
-            </span>
-          </div>
-
-          {!standaloneInfo.runtimeAvailable && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginBottom: 12 }}
-              title={zh ? '未检测到内置本机运行时' : 'Embedded runtime not present'}
-              description={standaloneInfo.runtimeError}
-            />
-          )}
-
-          {standaloneStatus.state === 'error' && (
-            <Alert
-              type="error"
-              showIcon
-              style={{ marginBottom: 12 }}
-              title={zh ? '本机引擎异常' : 'Local engine error'}
-              description={standaloneStatus.message}
-              action={
-                <Button size="small" onClick={() => void handleOpenLogs()}>
-                  {zh ? '查看日志' : 'View Logs'}
-                </Button>
+                          ? 'error'
+                          : standaloneBusy
+                            ? 'processing'
+                            : 'default'
+                    }
+                  />
+                  <span>{formatStandaloneStatusLabel(standaloneStatus, zh)}</span>
+                </Flex>
               }
-            />
-          )}
-
-          {/* Status + Engine Lifecycle Controls */}
-          <div className="desktop-standalone-card" style={{ marginBottom: 12 }}>
-            <Flex align="center" justify="space-between" gap={12} wrap>
-              <div style={{ minWidth: 200, flex: 1 }}>
-                <Typography.Text strong style={{ fontSize: 13.5, display: 'block' }}>
-                  {formatStandaloneStatusLabel(standaloneStatus, zh)}
-                </Typography.Text>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {standaloneRunning
-                    ? zh
-                      ? `PostgreSQL 17 端口 127.0.0.1:${standaloneStatus.pgPort} · HTTP 端口 127.0.0.1:${standaloneStatus.port}`
-                      : `PostgreSQL 17 on 127.0.0.1:${standaloneStatus.pgPort} · HTTP on 127.0.0.1:${standaloneStatus.port}`
-                    : zh
-                      ? `配置端口 127.0.0.1:${desktopState.config.standalone.port} · 数据目录 ${formatBytes(standaloneInfo.dataSizeBytes)}`
-                      : `Configured port 127.0.0.1:${desktopState.config.standalone.port} · Storage ${formatBytes(standaloneInfo.dataSizeBytes)}`}
-                </Typography.Text>
-              </div>
-
+              desc={
+                standaloneRunning
+                  ? undefined
+                  : zh
+                    ? `端口 ${desktopState.config.standalone.port} · 数据 ${formatBytes(standaloneInfo.dataSizeBytes)}`
+                    : `Port ${desktopState.config.standalone.port} · Data ${formatBytes(standaloneInfo.dataSizeBytes)}`
+              }
+            >
               <Space wrap size={8}>
                 {!isStandaloneActive && (
                   <Button
@@ -623,7 +561,7 @@ export function ServerConnectionPage({
                     loading={standaloneBusy}
                     onClick={() => void handleActivateStandalone()}
                   >
-                    {zh ? '一键切换至本机服务' : 'Switch to Local Engine'}
+                    {zh ? '切换至本机' : 'Use Local'}
                   </Button>
                 )}
 
@@ -636,7 +574,7 @@ export function ServerConnectionPage({
                     loading={standaloneBusy}
                     onClick={() => void handleStandaloneStartOrRestart(false)}
                   >
-                    {zh ? '启动引擎' : 'Start'}
+                    {zh ? '启动' : 'Start'}
                   </Button>
                 ) : (
                   <>
@@ -646,257 +584,245 @@ export function ServerConnectionPage({
                       loading={standaloneBusy}
                       onClick={() => void handleStandaloneStartOrRestart(true)}
                     >
-                      {zh ? '重启引擎' : 'Restart'}
+                      {zh ? '重启' : 'Restart'}
                     </Button>
                     <Popconfirm
                       title={
                         isStandaloneActive
                           ? zh
-                            ? '当前正使用本机服务，停止后将返回登录页。确认停止？'
-                            : 'Local engine is currently active. Stop and return to login?'
+                            ? '当前正在使用本机服务，停止后将返回登录页。确认停止？'
+                            : 'Stop local service and return to sign in?'
                           : zh
-                            ? '确认优雅停止本机引擎并释放内存？'
-                            : 'Gracefully stop the local engine?'
+                            ? '确认停止本机服务？'
+                            : 'Stop local service?'
                       }
                       onConfirm={() => void handleStandaloneStop()}
                     >
                       <Button size="small" danger icon={<PoweroffOutlined />} loading={standaloneBusy}>
-                        {zh ? '停止引擎' : 'Stop'}
+                        {zh ? '停止' : 'Stop'}
                       </Button>
                     </Popconfirm>
                   </>
                 )}
-              </Space>
-            </Flex>
-          </div>
 
-          {/* Local MCP Endpoint Row */}
-          <div className="desktop-profile-row" style={{ flexWrap: 'wrap' }}>
-            <div style={{ minWidth: 220, flex: 1 }}>
-              <Flex align="center" gap={6}>
-                <ApiOutlined style={{ color: 'var(--ant-color-primary)' }} />
-                <Typography.Text strong style={{ fontSize: 13 }}>
-                  {zh ? '本地 AI Agent MCP 接入地址' : 'Local AI Agent MCP Endpoint'}
-                </Typography.Text>
-              </Flex>
-              <Typography.Text type="secondary" code style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-                {standaloneInfo.mcpUrl}
-              </Typography.Text>
-              <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
-                {zh
-                  ? '供本机 Claude Code / Claude Desktop / Cursor / Orca 直连访问，仅限本机 127.0.0.1。'
-                  : 'For local Claude Code, Claude Desktop, Cursor, or Orca over 127.0.0.1.'}
-              </Typography.Text>
-            </div>
-            <Space wrap size={6}>
-              <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyMcpUrl()}>
-                {zh ? '复制 MCP 地址' : 'Copy MCP URL'}
-              </Button>
-              {isStandaloneActive && (
-                <Button size="small" type="link" onClick={() => navigate('/settings/mcp')}>
-                  {zh ? '配置 MCP / 创建 API Key' : 'Configure MCP / API Key'}
+                <Button size="small" icon={<FileTextOutlined />} onClick={() => void handleOpenLogs()}>
+                  {zh ? '运行日志' : 'Logs'}
                 </Button>
-              )}
-            </Space>
-          </div>
+              </Space>
+            </SettingRow>
 
-          {/* Port Config + Storage & Diagnostics */}
-          <div className="desktop-profile-row" style={{ flexWrap: 'wrap' }}>
-            <div style={{ minWidth: 220, flex: 1 }}>
-              <Typography.Text strong style={{ fontSize: 13, display: 'block' }}>
-                {zh ? '本机服务端口' : 'Local Engine Port'}
-              </Typography.Text>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                {zh
-                  ? '默认 8787；如遇端口冲突可改为 1024–65535 之间任意空闲端口。'
-                  : 'Default 8787; change to any free port between 1024 and 65535 if needed.'}
-              </Typography.Text>
-            </div>
-            <Space size={8}>
-              <InputNumber
-                size="small"
-                min={1024}
-                max={65535}
-                value={portDraft}
-                disabled={standaloneBusy}
-                style={{ width: 100 }}
-                onChange={(val) => {
-                  if (typeof val === 'number') setPortDraft(val);
-                }}
-              />
-              <Button
-                size="small"
-                type={portDirty ? 'primary' : 'default'}
-                disabled={!portDirty || standaloneBusy}
-                onClick={() => void handleSavePort()}
-              >
-                {standaloneRunning
-                  ? zh
-                    ? '保存并重启'
-                    : 'Save & Restart'
-                  : zh
-                    ? '保存端口'
-                    : 'Save Port'}
-              </Button>
-            </Space>
-          </div>
-
-          <div className="desktop-profile-row" style={{ flexWrap: 'wrap' }}>
-            <div style={{ minWidth: 220, flex: 1 }}>
-              <Flex align="center" gap={8} wrap>
-                <Typography.Text strong style={{ fontSize: 13 }}>
-                  {zh ? '本地数据与主密钥' : 'Local Storage & Master Key'}
+            <SettingRow title={zh ? 'MCP 地址' : 'MCP Endpoint'}>
+              <Flex align="center" justify="space-between" gap={12} wrap>
+                <Typography.Text code style={{ fontSize: 12, wordBreak: 'break-all' }}>
+                  {standaloneInfo.mcpUrl}
                 </Typography.Text>
-                <Tag>{formatBytes(standaloneInfo.dataSizeBytes)}</Tag>
+                <Space size={6} wrap>
+                  <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyMcpUrl()}>
+                    {zh ? '复制' : 'Copy'}
+                  </Button>
+                  {isStandaloneActive && (
+                    <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => navigate('/settings/mcp')}>
+                      {zh ? '接入方式' : 'MCP Setup'}
+                    </Button>
+                  )}
+                </Space>
               </Flex>
-              <Typography.Text
-                type="secondary"
-                code
-                style={{ fontSize: 11.5, display: 'block', marginTop: 4, wordBreak: 'break-all' }}
-              >
-                {standaloneInfo.dataDir}
-              </Typography.Text>
-            </div>
-            <Space wrap size={6}>
-              <Button size="small" icon={<FileTextOutlined />} onClick={() => void handleOpenLogs()}>
-                {zh ? '查看引擎日志' : 'Engine Logs'}
-              </Button>
-              <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void handleOpenDataDir()}>
-                {zh ? '打开数据目录' : 'Open Folder'}
-              </Button>
-              <Button
-                size="small"
-                icon={<KeyOutlined />}
-                onClick={() => {
-                  setExportedKey(null);
-                  setKeyModalOpen(true);
-                }}
-              >
-                {zh ? '备份主密钥' : 'Backup Master Key'}
-              </Button>
-            </Space>
-          </div>
-        </section>
+            </SettingRow>
 
-        {/* 3. Saved Remote Server Profiles Management */}
-        <section className="desktop-settings-section">
-          <div className="desktop-settings-section-title">
-            <div>
-              <Typography.Text strong style={{ fontSize: 15 }}>
-                {zh ? '已保存的远程服务器节点' : 'Saved Remote Server Nodes'}
-              </Typography.Text>
-              <Typography.Paragraph type="secondary" style={{ fontSize: 12, margin: '2px 0 0' }}>
-                {zh
-                  ? '可随时在远程 NAS / Docker / VPS 节点与本机独立服务之间一键无刷新切换（切回远程时默认优雅停止本机引擎以释放内存）。'
-                  : 'Switch instantaneously between remote NAS / Docker nodes and the local engine (stops local engine to free RAM when switching to remote).'}
-              </Typography.Paragraph>
-            </div>
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {zh ? `共 ${profiles.length} 个节点` : `${profiles.length} node(s)`}
-            </Typography.Text>
-          </div>
+            <SettingRow
+              title={zh ? '本机服务端口' : 'Service Port'}
+              desc={zh ? '默认 8787，修改后重启生效。' : 'Default 8787; takes effect after restart.'}
+            >
+              <Space size={8}>
+                <InputNumber
+                  min={1024}
+                  max={65535}
+                  value={portDraft}
+                  disabled={standaloneBusy}
+                  style={{ width: 110 }}
+                  onChange={(val) => {
+                    if (typeof val === 'number') setPortDraft(val);
+                  }}
+                />
+                <Button
+                  type={portDirty ? 'primary' : 'default'}
+                  disabled={!portDirty || standaloneBusy}
+                  onClick={() => void handleSavePort()}
+                >
+                  {standaloneRunning
+                    ? zh
+                      ? '保存并重启'
+                      : 'Save & Restart'
+                    : zh
+                      ? '保存'
+                      : 'Save'}
+                </Button>
+              </Space>
+            </SettingRow>
 
+            <SettingRow title={zh ? '数据与主密钥' : 'Data & Master Key'}>
+              <Flex align="center" justify="space-between" gap={12} wrap>
+                <Flex align="center" gap={8} style={{ minWidth: 0 }}>
+                  <Tag style={{ marginInlineEnd: 0 }}>{formatBytes(standaloneInfo.dataSizeBytes)}</Tag>
+                  <Typography.Text
+                    type="secondary"
+                    ellipsis={{ tooltip: standaloneInfo.dataDir }}
+                    style={{ fontSize: 12, maxWidth: 260 }}
+                  >
+                    {standaloneInfo.dataDir}
+                  </Typography.Text>
+                </Flex>
+                <Space size={8} wrap>
+                  <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void handleOpenDataDir()}>
+                    {zh ? '打开目录' : 'Open Folder'}
+                  </Button>
+                  <Button
+                    size="small"
+                    icon={<KeyOutlined />}
+                    onClick={() => {
+                      setExportedKey(null);
+                      setKeyModalOpen(true);
+                    }}
+                  >
+                    {zh ? '备份主密钥' : 'Backup Master Key'}
+                  </Button>
+                </Space>
+              </Flex>
+            </SettingRow>
+          </div>
+        </Card>
+
+        {/* 3. Remote Servers */}
+        <Card
+          size="small"
+          title={zh ? '远程服务器' : 'Remote Servers'}
+          extra={
+            profiles.length > 0 ? (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                {zh ? `共 ${profiles.length} 个` : `${profiles.length}`}
+              </Typography.Text>
+            ) : undefined
+          }
+          styles={{ body: { paddingBlock: 0 } }}
+        >
           {profiles.length === 0 ? (
-            <Typography.Text type="secondary">
-              {zh ? '暂无已保存的远程服务器节点。' : 'No saved remote server profiles yet.'}
-            </Typography.Text>
+            <div className="desktop-empty-row">
+              {zh ? '暂无远程服务器' : 'No saved remote servers'}
+            </div>
           ) : (
-            profiles.map((p) => {
-              const isActive = !isStandaloneActive && p.id === activeId;
-              return (
-                <div key={p.id} className={`desktop-profile-row${isActive ? ' active' : ''}`}>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <Flex align="center" gap={8} wrap>
-                      <CloudServerOutlined style={{ color: 'var(--ant-color-primary)' }} />
-                      <Typography.Text strong>{p.name}</Typography.Text>
-                      {isActive && <Tag color="processing">{zh ? '当前连接' : 'Active'}</Tag>}
-                      {p.lastStatus?.startsWith('ok') && <Tag color="success">{p.lastStatus}</Tag>}
-                    </Flex>
-                    <Typography.Text type="secondary" code style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
-                      {p.url}
-                    </Typography.Text>
-                    {p.note && (
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {p.note}
-                      </Typography.Text>
-                    )}
-                  </div>
-                  <Space size={6}>
-                    {!isActive && (
+            <div className="desktop-flat-list">
+              {profiles.map((p) => {
+                const isActive = !isStandaloneActive && p.id === activeId;
+                return (
+                  <div key={p.id} className="desktop-flat-row" style={{ flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 200, flex: 1 }}>
+                      <Flex align="center" gap={8} wrap>
+                        <CloudServerOutlined
+                          style={{
+                            color: isActive
+                              ? 'var(--ant-color-primary)'
+                              : 'var(--ant-color-text-tertiary)',
+                          }}
+                        />
+                        <Typography.Text strong>{p.name}</Typography.Text>
+                        <Typography.Text type="secondary" code style={{ fontSize: 12 }}>
+                          {p.url}
+                        </Typography.Text>
+                        {isActive && (
+                          <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+                            {zh ? '当前连接' : 'Active'}
+                          </Tag>
+                        )}
+                        {p.lastStatus?.startsWith('ok') && (
+                          <Tag color="success" style={{ marginInlineEnd: 0 }}>
+                            {p.lastStatus}
+                          </Tag>
+                        )}
+                      </Flex>
+                      {p.note && (
+                        <Typography.Text type="secondary" style={{ fontSize: 12, display: 'block', marginTop: 2 }}>
+                          {p.note}
+                        </Typography.Text>
+                      )}
+                    </div>
+                    <Space size={4}>
+                      {!isActive && (
+                        <Button
+                          size="small"
+                          type="primary"
+                          loading={switchingId === p.id}
+                          onClick={() => void handleSwitchProfile(p)}
+                        >
+                          {zh ? '切换' : 'Switch'}
+                        </Button>
+                      )}
                       <Button
+                        type="text"
                         size="small"
-                        type="primary"
-                        loading={switchingId === p.id}
-                        onClick={() => void handleSwitchProfile(p)}
-                      >
-                        {zh ? '切换' : 'Switch'}
-                      </Button>
-                    )}
-                    <Button
-                      size="small"
-                      aria-label={zh ? '编辑节点' : 'Edit node'}
-                      icon={<EditOutlined />}
-                      onClick={() => openEditModal(p)}
-                    />
-                    <Popconfirm
-                      title={zh ? '删除该服务器节点并清除其本地会话？' : 'Delete profile and clear local session?'}
-                      onConfirm={() => void handleDeleteProfile(p.id)}
-                    >
-                      <Button
-                        size="small"
-                        danger
-                        aria-label={zh ? '删除节点' : 'Delete node'}
-                        icon={<DeleteOutlined />}
+                        aria-label={zh ? '编辑' : 'Edit'}
+                        icon={<EditOutlined />}
+                        onClick={() => openEditModal(p)}
                       />
-                    </Popconfirm>
-                  </Space>
-                </div>
-              );
-            })
+                      <Popconfirm
+                        title={zh ? '确认删除该服务器？' : 'Delete this server?'}
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => void handleDeleteProfile(p.id)}
+                      >
+                        <Button
+                          type="text"
+                          size="small"
+                          danger
+                          aria-label={zh ? '删除' : 'Delete'}
+                          icon={<DeleteOutlined />}
+                        />
+                      </Popconfirm>
+                    </Space>
+                  </div>
+                );
+              })}
+            </div>
           )}
-        </section>
-      </div>
+        </Card>
+      </Flex>
 
-      {/* Add / Edit Remote Server Profile Modal */}
+      {/* Add / Edit Remote Server Modal */}
       <Modal
         open={profileModalOpen}
         title={
           editingProfile
             ? zh
-              ? '编辑服务器节点'
-              : 'Edit Server Node'
+              ? '编辑服务器'
+              : 'Edit Server'
             : zh
-              ? '添加 DaMail 服务器节点'
-              : 'Add DaMail Server Node'
+              ? '添加服务器'
+              : 'Add Server'
         }
         onCancel={() => setProfileModalOpen(false)}
         onOk={() => profileForm.submit()}
         okText={zh ? '保存' : 'Save'}
         destroyOnHidden
       >
-        <Form form={profileForm} layout="vertical" onFinish={(v) => void handleSaveProfile(v)}>
+        <Form form={profileForm} layout="vertical" requiredMark={false} onFinish={(v) => void handleSaveProfile(v)}>
           <Form.Item
             name="name"
-            label={zh ? '节点名称' : 'Profile Name'}
-            rules={[{ required: true, message: zh ? '请填写节点名称' : 'Name required' }]}
+            label={zh ? '名称' : 'Name'}
+            rules={[{ required: true, message: zh ? '请填写名称' : 'Name required' }]}
           >
-            <Input placeholder={zh ? '例如：家里 NAS / 公司邮箱' : 'e.g. Home NAS'} />
+            <Input placeholder={zh ? '例如：公司邮箱' : 'e.g. Work Server'} />
           </Form.Item>
           <Form.Item
             name="url"
-            label={zh ? '服务器地址（http:// 或 https://）' : 'Server URL'}
+            label={zh ? '服务器地址' : 'Server URL'}
             rules={[{ required: true, message: zh ? '请填写服务器地址' : 'URL required' }]}
           >
-            <Input placeholder="http://192.168.1.10:8787" />
+            <Input placeholder="https://mail.example.com" />
           </Form.Item>
           <Form.Item name="note" label={zh ? '备注（可选）' : 'Note (optional)'}>
-            <Input placeholder={zh ? '例如：群晖 Docker · 局域网直连' : 'Optional note'} />
+            <Input placeholder={zh ? '选填' : 'Optional'} />
           </Form.Item>
-          <Space>
-            <Button icon={<ReloadOutlined />} loading={probingModal} onClick={() => void handleProbeModal()}>
-              {zh ? '测试连通性' : 'Test Connection'}
-            </Button>
-          </Space>
+          <Button icon={<ReloadOutlined />} loading={probingModal} onClick={() => void handleProbeModal()}>
+            {zh ? '测试连接' : 'Test Connection'}
+          </Button>
           {modalProbe && (
             <Alert
               style={{ marginTop: 12 }}
@@ -905,7 +831,7 @@ export function ServerConnectionPage({
               title={
                 modalProbe.ok
                   ? zh
-                    ? `连通正常（${modalProbe.latencyMs} ms · ${modalProbe.normalizedUrl}）`
+                    ? `连接正常（${modalProbe.latencyMs} ms）`
                     : `Connected (${modalProbe.latencyMs} ms)`
                   : modalProbe.error || (zh ? '无法连接到服务器' : 'Connection failed')
               }
@@ -914,10 +840,10 @@ export function ServerConnectionPage({
         </Form>
       </Modal>
 
-      {/* Engine Logs Drawer */}
+      {/* Service Logs Drawer */}
       <Drawer
         open={logsOpen}
-        title={zh ? '本机引擎运行日志（已自动脱敏）' : 'Local Engine Logs (Redacted)'}
+        title={zh ? '运行日志' : 'Service Logs'}
         width={680}
         onClose={() => setLogsOpen(false)}
         extra={
@@ -941,18 +867,14 @@ export function ServerConnectionPage({
         }
       >
         <pre className="desktop-log-viewer">
-          {engineLogs.length > 0
-            ? engineLogs.join('\n')
-            : zh
-              ? '暂无日志输出。启动本机引擎后将在此实时显示 PostgreSQL 17 与 DaMail 服务日志。'
-              : 'No log entries yet.'}
+          {engineLogs.length > 0 ? engineLogs.join('\n') : zh ? '暂无日志' : 'No logs yet'}
         </pre>
       </Drawer>
 
       {/* Master Key Backup Confirmation Modal */}
       <Modal
         open={keyModalOpen}
-        title={zh ? '备份本机主密钥（MASTER_KEY）' : 'Backup Local Master Key (MASTER_KEY)'}
+        title={zh ? '备份主密钥' : 'Backup Master Key'}
         onCancel={() => {
           setKeyModalOpen(false);
           setExportedKey(null);
@@ -965,7 +887,7 @@ export function ServerConnectionPage({
                 icon={<CopyOutlined />}
                 onClick={() => {
                   void desktopApi.copyText(exportedKey).then(() => {
-                    message.success(zh ? '主密钥已复制到剪贴板，请妥善离线保存' : 'Master key copied');
+                    message.success(zh ? '主密钥已复制' : 'Master key copied');
                   });
                 }}
               >
@@ -984,7 +906,7 @@ export function ServerConnectionPage({
             <Space>
               <Button onClick={() => setKeyModalOpen(false)}>{zh ? '取消' : 'Cancel'}</Button>
               <Button type="primary" danger loading={exportingKey} onClick={() => void handleRevealMasterKey()}>
-                {zh ? '确认显示主密钥' : 'Confirm & Reveal'}
+                {zh ? '显示主密钥' : 'Reveal Master Key'}
               </Button>
             </Space>
           )
@@ -994,11 +916,10 @@ export function ServerConnectionPage({
           type="warning"
           showIcon
           style={{ marginBottom: 14 }}
-          title={zh ? '高敏感凭据提示' : 'Sensitive Credential Warning'}
-          description={
+          title={
             zh
-              ? '主密钥用于加密本机数据库中的邮箱密码与 OAuth 令牌，平时由 Windows DPAPI 加密保护（磁盘无明文）。仅在重装系统或迁移电脑前备份，切勿分享给他人。'
-              : 'MASTER_KEY encrypts mailbox credentials and OAuth tokens in your local database. It is stored encrypted via Windows DPAPI; back it up privately before reinstalling Windows.'
+              ? '主密钥用于解密本机保存的邮箱凭证，请妥善保管，勿泄露给他人。'
+              : 'Used to decrypt locally stored mailbox credentials. Keep it safe and never share it.'
           }
         />
         {exportedKey && (
@@ -1006,7 +927,7 @@ export function ServerConnectionPage({
             readOnly
             autoSize={{ minRows: 2, maxRows: 3 }}
             value={exportedKey}
-            style={{ fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: 12.5 }}
+            style={{ fontFamily: 'var(--ant-font-family-code)', fontSize: 12.5 }}
           />
         )}
       </Modal>

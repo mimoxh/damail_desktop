@@ -49,21 +49,21 @@ export function shouldAutoStartStandalone(opts: {
 export function formatStandaloneStatusLabel(status: StandaloneStatus, zh: boolean): string {
   switch (status.state) {
     case 'stopped':
-      return zh ? '本机服务未启动' : 'Local engine stopped';
+      return zh ? '未启动' : 'Stopped';
     case 'initializingDb':
-      return zh ? '正在初始化本地数据库...' : 'Initializing local PostgreSQL 17 database...';
+      return zh ? '正在初始化本地数据...' : 'Initializing local data...';
     case 'startingPostgres':
-      return zh ? '正在启动本地 PostgreSQL 17...' : 'Starting local PostgreSQL 17...';
+      return zh ? '正在启动本地数据库...' : 'Starting local database...';
     case 'startingServer':
-      return zh ? '正在启动本机邮件与 AI 引擎...' : 'Starting local DaMail & AI engine...';
+      return zh ? '正在启动本机服务...' : 'Starting local service...';
     case 'running':
       return zh
-        ? `本机服务已就绪 · 127.0.0.1:${status.port}`
-        : `Local engine ready · 127.0.0.1:${status.port}`;
+        ? `运行中 · 127.0.0.1:${status.port}`
+        : `Running · 127.0.0.1:${status.port}`;
     case 'stopping':
-      return zh ? '正在优雅停止本机服务...' : 'Stopping local engine...';
+      return zh ? '正在停止本机服务...' : 'Stopping local service...';
     case 'error':
-      return status.message || (zh ? '本机引擎启动异常' : 'Local engine error');
+      return status.message || (zh ? '本机服务启动失败' : 'Local service error');
   }
 }
 
@@ -86,7 +86,7 @@ export function formatTitleBarServerLabel(opts: {
   if (opts.mode === 'standalone') {
     return opts.zh
       ? `本机服务 · 127.0.0.1:${opts.standalonePort}`
-      : `Local Engine · 127.0.0.1:${opts.standalonePort}`;
+      : `Local Service · 127.0.0.1:${opts.standalonePort}`;
   }
   return opts.activeProfileName || opts.activeServerUrl || null;
 }

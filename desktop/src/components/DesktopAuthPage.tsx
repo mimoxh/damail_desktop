@@ -425,7 +425,7 @@ export function DesktopAuthPage({
         });
         if (!res.ok) {
           await wait(450 - (Date.now() - started));
-          fail('network', res.error || (zh ? '无法连接到本机服务' : 'Unable to reach local engine'));
+          fail('network', res.error || (zh ? '无法连接到本机服务' : 'Unable to reach local service'));
           return;
         }
         await completeEntry(started);
@@ -470,7 +470,7 @@ export function DesktopAuthPage({
         if (!act.ok) {
           setStandaloneProbe(act);
           await wait(450 - (Date.now() - started));
-          fail('network', act.error || (zh ? '无法连接到本机服务' : 'Cannot reach local engine'));
+          fail('network', act.error || (zh ? '无法连接到本机服务' : 'Cannot reach local service'));
           return;
         }
         const isSetup = Boolean(act.needsSetup);
@@ -629,7 +629,7 @@ export function DesktopAuthPage({
               {
                 value: 'standalone',
                 icon: <DesktopOutlined />,
-                label: zh ? '本机服务' : 'Local Engine',
+                label: zh ? '本机服务' : 'Local Service',
               },
             ]}
           />
@@ -646,8 +646,8 @@ export function DesktopAuthPage({
               ? t.auth.setupTitle
               : connMode === 'standalone'
                 ? zh
-                  ? '本机独立服务'
-                  : 'Standalone Local Engine'
+                  ? '本机服务'
+                  : 'Local Service'
                 : t.auth.welcome}
           </h2>
           <p className="auth-subtitle">
@@ -655,11 +655,11 @@ export function DesktopAuthPage({
               ? t.auth.setupHint
               : connMode === 'standalone'
                 ? zh
-                  ? '免 Docker 内置便携 PostgreSQL 17 与 DaMail 引擎，数据与密钥完全保存在本机。'
-                  : 'Zero-Docker embedded PostgreSQL 17 & DaMail server running privately on 127.0.0.1.'
+                  ? '所有邮件与数据均保存在当前电脑。'
+                  : 'All mail and data stay on this computer.'
                 : zh
-                  ? '输入 DaMail 服务器地址并登录，已存节点自动保持加密会话。'
-                  : 'Connect your self-hosted DaMail server with encrypted local session persistence.'}
+                  ? '连接到你的 DaMail 服务器。'
+                  : 'Connect to your DaMail server.'}
           </p>
 
           {error && (
@@ -717,7 +717,7 @@ export function DesktopAuthPage({
                     <span>
                       {!standaloneInfo.runtimeAvailable
                         ? standaloneInfo.runtimeError ||
-                          (zh ? '当前安装包缺少本机运行时组件' : 'Standalone runtime missing')
+                          (zh ? '本机服务组件缺失' : 'Local service runtime missing')
                         : formatStandaloneStatusLabel(standaloneStatus, zh)}
                       {standaloneRunning && standaloneProbe?.ok && standaloneProbe.needsSetup
                         ? zh
@@ -788,7 +788,7 @@ export function DesktopAuthPage({
                               : 'Retry Start'
                             : zh
                               ? '启动本机服务'
-                              : 'Start Local Engine'}
+                              : 'Start Local Service'}
                       </Button>
                     </Flex>
                   )}
@@ -815,16 +815,11 @@ export function DesktopAuthPage({
               {standaloneRunning && hasSavedSession && standaloneProbe?.username ? (
                 <div className="desktop-session-card">
                   <Flex align="center" justify="space-between" gap={12} style={{ marginBottom: 12 }}>
-                    <div>
-                      <Typography.Text strong style={{ display: 'block' }}>
-                        {zh
-                          ? `本机已保持登录 · ${standaloneProbe.username}`
-                          : `Saved local session · ${standaloneProbe.username}`}
-                      </Typography.Text>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {zh ? '通过 Windows DPAPI 本地加密保存，点击直接进入' : 'Protected via Windows DPAPI'}
-                      </Typography.Text>
-                    </div>
+                    <Typography.Text strong>
+                      {zh
+                        ? `本机已保持登录 · ${standaloneProbe.username}`
+                        : `Saved local session · ${standaloneProbe.username}`}
+                    </Typography.Text>
                     <Tag color="success">{zh ? '已就绪' : 'Ready'}</Tag>
                   </Flex>
                   <Button
@@ -980,61 +975,54 @@ export function DesktopAuthPage({
               </Form.Item>
 
               {/* Live connectivity probe feedback line */}
-              <div className="desktop-probe-line" style={{ marginTop: -8, marginBottom: 14 }}>
-                {probingRemote ? (
-                  <span className="desktop-probe-status loading">
-                    <span className="desktop-probe-dot" />
-                    <span>{zh ? '正在探测 DaMail 服务...' : 'Probing DaMail server...'}</span>
-                  </span>
-                ) : remoteProbe?.ok ? (
-                  <span className="desktop-probe-status ok">
-                    <span className="desktop-probe-dot" />
-                    <span>
-                      {zh
-                        ? `已连通 · ${remoteProbe.latencyMs} ms${remoteProbe.needsSetup ? ' · 需初始化管理员' : ''}`
-                        : `Connected · ${remoteProbe.latencyMs} ms${remoteProbe.needsSetup ? ' · Setup required' : ''}`}
-                    </span>
-                  </span>
-                ) : remoteProbe && !remoteProbe.ok ? (
-                  <Flex align="center" justify="space-between" gap={8} style={{ width: '100%' }}>
-                    <span className="desktop-probe-status err" style={{ flex: 1 }}>
+              {(probingRemote || remoteProbe) && (
+                <div className="desktop-probe-line" style={{ marginTop: -8, marginBottom: 14 }}>
+                  {probingRemote ? (
+                    <span className="desktop-probe-status loading">
                       <span className="desktop-probe-dot" />
-                      <span
-                        style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                        title={remoteProbe.error ?? ''}
-                      >
-                        {remoteProbe.error}
+                      <span>{zh ? '正在连接服务器...' : 'Connecting to server...'}</span>
+                    </span>
+                  ) : remoteProbe?.ok ? (
+                    <span className="desktop-probe-status ok">
+                      <span className="desktop-probe-dot" />
+                      <span>
+                        {zh
+                          ? `已连通 · ${remoteProbe.latencyMs} ms${remoteProbe.needsSetup ? ' · 需初始化管理员' : ''}`
+                          : `Connected · ${remoteProbe.latencyMs} ms${remoteProbe.needsSetup ? ' · Setup required' : ''}`}
                       </span>
                     </span>
-                    <Button
-                      type="link"
-                      size="small"
-                      icon={<ReloadOutlined />}
-                      style={{ padding: 0, height: 'auto', fontSize: 12 }}
-                      onClick={() => void runRemoteProbe(serverUrl, selectedProfileId)}
-                    >
-                      {zh ? '重试' : 'Retry'}
-                    </Button>
-                  </Flex>
-                ) : (
-                  <span style={{ color: 'var(--ant-color-text-quaternary)' }}>
-                    {zh ? '支持局域网 NAS、Docker 或 HTTPS 域名' : 'Supports LAN NAS, Docker, or HTTPS domain'}
-                  </span>
-                )}
-              </div>
+                  ) : remoteProbe ? (
+                    <Flex align="center" justify="space-between" gap={8} style={{ width: '100%' }}>
+                      <span className="desktop-probe-status err" style={{ flex: 1 }}>
+                        <span className="desktop-probe-dot" />
+                        <span
+                          style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          title={remoteProbe.error ?? ''}
+                        >
+                          {remoteProbe.error}
+                        </span>
+                      </span>
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<ReloadOutlined />}
+                        style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                        onClick={() => void runRemoteProbe(serverUrl, selectedProfileId)}
+                      >
+                        {zh ? '重试' : 'Retry'}
+                      </Button>
+                    </Flex>
+                  ) : null}
+                </div>
+              )}
 
               {hasSavedSession && remoteProbe?.username ? (
                 <div className="desktop-session-card">
                   <Flex align="center" justify="space-between" gap={12} style={{ marginBottom: 12 }}>
-                    <div>
-                      <Typography.Text strong style={{ display: 'block' }}>
-                        {zh ? `已保持登录会话 · ${remoteProbe.username}` : `Saved session · ${remoteProbe.username}`}
-                      </Typography.Text>
-                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                        {zh ? '通过 Windows DPAPI 本地加密保存，无需重复输入密码' : 'Protected locally via Windows DPAPI'}
-                      </Typography.Text>
-                    </div>
-                    <Tag color="success">{zh ? '已鉴权' : 'Active'}</Tag>
+                    <Typography.Text strong>
+                      {zh ? `已保持登录 · ${remoteProbe.username}` : `Saved session · ${remoteProbe.username}`}
+                    </Typography.Text>
+                    <Tag color="success">{zh ? '已就绪' : 'Ready'}</Tag>
                   </Flex>
                   <Button
                     type="primary"
@@ -1139,7 +1127,7 @@ export function DesktopAuthPage({
 
       <Drawer
         open={logsDrawerOpen}
-        title={zh ? '本机引擎运行日志（已自动脱敏）' : 'Local Engine Logs (Redacted)'}
+        title={zh ? '运行日志' : 'Service Logs'}
         width={680}
         onClose={() => setLogsDrawerOpen(false)}
         extra={
@@ -1153,11 +1141,7 @@ export function DesktopAuthPage({
         }
       >
         <pre className="desktop-log-viewer">
-          {engineLogs.length > 0
-            ? engineLogs.join('\n')
-            : zh
-              ? '暂无日志输出。'
-              : 'No log entries yet.'}
+          {engineLogs.length > 0 ? engineLogs.join('\n') : zh ? '暂无日志' : 'No logs yet'}
         </pre>
       </Drawer>
     </div>

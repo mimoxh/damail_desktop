@@ -1,5 +1,4 @@
 import {
-  BellOutlined,
   ClearOutlined,
   CopyOutlined,
   DownOutlined,
@@ -9,8 +8,8 @@ import {
 import {
   App,
   Button,
+  Card,
   Dropdown,
-  Empty,
   Flex,
   Segmented,
   Space,
@@ -44,18 +43,18 @@ const KIND_META: Record<
   NotificationKind,
   { color: string; zh: string; en: string }
 > = {
-  verificationCode: { color: 'blue', zh: '验证码', en: 'OTP' },
+  verificationCode: { color: 'blue', zh: '验证码', en: 'Code' },
   newMail: { color: 'geekblue', zh: '新邮件', en: 'New Mail' },
   pendingApproval: { color: 'gold', zh: '待审批', en: 'Approval' },
-  draftFailed: { color: 'red', zh: '发信失败', en: 'Send Failed' },
+  draftFailed: { color: 'red', zh: '发送失败', en: 'Send Failed' },
   followupDue: { color: 'purple', zh: '跟进到期', en: 'Follow-up' },
   accountError: { color: 'error', zh: '邮箱异常', en: 'Account Error' },
   summary: { color: 'cyan', zh: '汇总', en: 'Summary' },
 };
 
 /**
- * Native Windows 11 Desktop Notifications center (`/notify/desktop`),
- * seamlessly mounted at the top of the left-sidebar Bell ("通知") section.
+ * Notifications -> Desktop Notifications (`/notify/desktop`):
+ * Aligned 1:1 with upstream SettingsPage / Card / SettingRow layout.
  */
 export function DesktopNotificationsPage({
   desktopState,
@@ -96,11 +95,11 @@ export function DesktopNotificationsPage({
       message.success(
         kind === 'verification'
           ? zh
-            ? '已发送 Windows 11 测试验证码通知（可体验后台复制与标为已读）'
-            : 'Sent test verification code Windows 11 Toast'
+            ? '已发送测试验证码通知'
+            : 'Test verification code notification sent'
           : zh
-            ? '已发送 Windows 11 测试新邮件通知'
-            : 'Sent test new mail Windows 11 Toast',
+            ? '已发送测试新邮件通知'
+            : 'Test new mail notification sent',
       );
     } catch (e) {
       message.error(String(e));
@@ -114,7 +113,7 @@ export function DesktopNotificationsPage({
     try {
       await desktopApi.clearRecentNotifications();
       await onRefreshDesktopState();
-      message.success(zh ? '已清空本机最近桌面通知记录' : 'Cleared recent desktop notifications');
+      message.success(zh ? '已清空通知记录' : 'Notifications cleared');
     } catch (e) {
       message.error(String(e));
     } finally {
@@ -141,11 +140,11 @@ export function DesktopNotificationsPage({
     items: [
       {
         key: 'verification',
-        label: zh ? '测试验证码通知（含复制与标已读按钮）' : 'Test Verification Code Toast',
+        label: zh ? '测试验证码通知' : 'Test Verification Code',
       },
       {
         key: 'newMail',
-        label: zh ? '测试新邮件通知（含打开与标已读按钮）' : 'Test New Mail Toast',
+        label: zh ? '测试新邮件通知' : 'Test New Mail',
       },
     ],
     onClick: ({ key }: { key: string }) => {
@@ -158,8 +157,8 @@ export function DesktopNotificationsPage({
       title={zh ? '本机桌面通知' : 'Desktop Notifications'}
       description={
         zh
-          ? '配置当前 Windows 设备的原生 Win11 交互式 Toast、任务栏未读角标、免打扰时段、AI/多邮箱过滤及本机通知记录。'
-          : 'Configure native Windows 11 interactive Toast notifications, taskbar unread badge, quiet hours, AI/mailbox filters, and local history.'
+          ? '当前设备的系统通知、免打扰与提醒范围。'
+          : 'System notifications, quiet hours, and alert filters for this PC.'
       }
       extra={
         <Space.Compact>
@@ -169,7 +168,7 @@ export function DesktopNotificationsPage({
             loading={sendingTest}
             onClick={() => void handleSendTest('verification')}
           >
-            {zh ? '发送测试通知' : 'Send Test Toast'}
+            {zh ? '发送测试通知' : 'Send Test Notification'}
           </Button>
           <Dropdown menu={testMenu} trigger={['click']} placement="bottomRight">
             <Button
@@ -182,44 +181,22 @@ export function DesktopNotificationsPage({
         </Space.Compact>
       }
     >
-      <div className="desktop-settings-wrap">
-        {/* 1. Master switches & Win11 presentation */}
-        <section className="desktop-settings-section">
-          <Flex align="center" justify="space-between" style={{ marginBottom: 8 }}>
-            <Typography.Text strong style={{ fontSize: 15 }}>
-              {zh ? '总控与呈现' : 'General & Presentation'}
-            </Typography.Text>
-            {!n.enabled ? (
-              <Tag>{zh ? '已关闭' : 'Off'}</Tag>
-            ) : n.doNotDisturb ? (
-              <Tag color="warning">{zh ? '免打扰中' : 'Do Not Disturb'}</Tag>
-            ) : (
-              <Tag color="success">{zh ? '运行中' : 'Active'}</Tag>
-            )}
-          </Flex>
+      <Flex vertical gap={16} style={{ maxWidth: 880 }}>
+        {/* 1. General */}
+        <Card
+          size="small"
+          title={zh ? '常规' : 'General'}
+          styles={{ body: { paddingBlock: 0 } }}
+        >
           <div className="setting-rows">
-            <SettingRow
-              title={zh ? '启用 Windows 11 原生系统通知' : 'Enable Native Windows 11 Notifications'}
-              desc={
-                zh
-                  ? '首次启动或切换服务器时仅建立基线游标，绝不批量弹出历史未读；突发超过 3 条自动汇总。'
-                  : 'Seeds baseline on startup/server switch without flooding; folds bursts over 3 items.'
-              }
-            >
+            <SettingRow title={zh ? '启用桌面通知' : 'Enable Desktop Notifications'}>
               <Switch
                 checked={n.enabled}
                 onChange={(v) => void patchNotifications({ enabled: v })}
               />
             </SettingRow>
 
-            <SettingRow
-              title={zh ? '通知提示音' : 'Notification Sound'}
-              desc={
-                zh
-                  ? '开启时使用 Windows 11 系统默认通知音效；关闭后以静音 Toast 弹出。'
-                  : 'Uses the default Windows 11 notification sound; sends silent toasts when off.'
-              }
-            >
+            <SettingRow title={zh ? '通知提示音' : 'Notification Sound'}>
               <Switch
                 checked={n.soundEnabled}
                 disabled={!n.enabled}
@@ -227,34 +204,28 @@ export function DesktopNotificationsPage({
               />
             </SettingRow>
 
-            <SettingRow
-              title={zh ? 'Windows 任务栏未读数字角标' : 'Windows Taskbar Unread Badge'}
-              desc={
-                zh
-                  ? '在任务栏应用图标右下角实时绘制未读与待审批总数（1–99 / 99+），清零或退出登录时自动清除。'
-                  : 'Displays numeric unread & pending count (1–99 / 99+) on the taskbar icon.'
-              }
-            >
+            <SettingRow title={zh ? '任务栏未读角标' : 'Taskbar Unread Badge'}>
               <Switch
                 checked={n.taskbarBadge}
                 onChange={(v) => void patchNotifications({ taskbarBadge: v })}
               />
             </SettingRow>
           </div>
-        </section>
+        </Card>
 
-        {/* 2. DND & Scheduled Quiet Hours */}
-        <section className="desktop-settings-section">
-          <Typography.Text strong style={{ fontSize: 15, display: 'block', marginBottom: 8 }}>
-            {zh ? '免打扰与定时静音' : 'Do Not Disturb & Quiet Hours'}
-          </Typography.Text>
+        {/* 2. Do Not Disturb */}
+        <Card
+          size="small"
+          title={zh ? '免打扰' : 'Do Not Disturb'}
+          styles={{ body: { paddingBlock: 0 } }}
+        >
           <div className="setting-rows">
             <SettingRow
-              title={zh ? '免打扰模式（DND）' : 'Do Not Disturb'}
+              title={zh ? '免打扰' : 'Do Not Disturb'}
               desc={
                 zh
-                  ? '与系统托盘右键菜单「免打扰模式」实时双向同步；期间仅更新角标与下方通知记录，不弹窗、不发声、不自动写剪贴板。'
-                  : 'Synced bi-directionally with the system tray menu; pauses popups, sound, and OTP auto-copy.'
+                  ? '暂停弹窗、提示音与自动复制验证码。'
+                  : 'Pause popups, sounds, and auto-copied codes.'
               }
             >
               <Switch
@@ -263,15 +234,8 @@ export function DesktopNotificationsPage({
               />
             </SettingRow>
 
-            <SettingRow
-              title={zh ? '每日定时静音时段' : 'Scheduled Quiet Hours'}
-              desc={
-                zh
-                  ? '支持跨午夜（如 23:00 – 08:00）与同日（如 12:30 – 14:00）时段自动静音。'
-                  : 'Automatically silence notifications during a daily time window (supports overnight).'
-              }
-            >
-              <Flex align="center" gap={10} wrap="wrap">
+            <SettingRow title={zh ? '定时免打扰' : 'Scheduled Quiet Hours'}>
+              <Flex align="center" gap={10} wrap>
                 <Switch
                   checked={n.quietHoursEnabled}
                   disabled={!n.enabled}
@@ -303,42 +267,35 @@ export function DesktopNotificationsPage({
               </Flex>
             </SettingRow>
           </div>
-        </section>
+        </Card>
 
-        {/* 3. Mail Filter, OTP & Per-Account Control */}
-        <section className="desktop-settings-section">
-          <Typography.Text strong style={{ fontSize: 15, display: 'block', marginBottom: 8 }}>
-            {zh ? '新邮件过滤、验证码与邮箱分控' : 'Mail Filter, Verification Codes & Accounts'}
-          </Typography.Text>
+        {/* 3. Mail & Verification Codes */}
+        <Card
+          size="small"
+          title={zh ? '邮件与验证码' : 'Mail & Verification Codes'}
+          styles={{ body: { paddingBlock: 0 } }}
+        >
           <div className="setting-rows">
             <SettingRow
-              title={zh ? '新邮件提醒范围' : 'New Mail Filter'}
+              title={zh ? '新邮件提醒范围' : 'New Mail Alerts'}
               desc={
                 zh
-                  ? '选择「仅 AI 重要邮件」时仅推送高优先级 / 建议回复邮件；开启验证码提醒后验证码不受此过滤阻挡。'
-                  : 'Important Only notifies AI high-priority / needs-reply mail; verification codes remain delivered when enabled.'
+                  ? '选「仅重要邮件」时，验证码仍会正常提醒。'
+                  : 'Verification codes still notify when set to Important Only.'
               }
             >
               <Segmented<MailFilterMode>
-                value={n.mailFilterMode}
+                value={n.mailFilterMode === 'importantOnly' ? 'importantOnly' : 'all'}
                 disabled={!n.enabled}
                 onChange={(val) => void patchNotifications({ mailFilterMode: val })}
                 options={[
-                  { value: 'all', label: zh ? '全部新邮件' : 'All Mail' },
-                  { value: 'importantOnly', label: zh ? '仅 AI 重要邮件' : 'AI Important Only' },
-                  { value: 'off', label: zh ? '关闭' : 'Off' },
+                  { value: 'all', label: zh ? '全部新邮件' : 'All New Mail' },
+                  { value: 'importantOnly', label: zh ? '仅重要邮件' : 'Important Only' },
                 ]}
               />
             </SettingRow>
 
-            <SettingRow
-              title={zh ? '验证码醒目提醒' : 'Verification Code (OTP) Alerts'}
-              desc={
-                zh
-                  ? '通知卡片直接附带「复制验证码」与「标为已读」后台快捷按钮，不抢占浏览器焦点；危险钓鱼邮件自动跳过。'
-                  : 'Includes silent background Copy & Mark Read buttons; strictly skips dangerous phishing mail.'
-              }
-            >
+            <SettingRow title={zh ? '验证码提醒' : 'Verification Code Alerts'}>
               <Switch
                 checked={n.otpAlert}
                 disabled={!n.enabled}
@@ -346,14 +303,7 @@ export function DesktopNotificationsPage({
               />
             </SettingRow>
 
-            <SettingRow
-              title={zh ? '收到验证码自动复制到剪贴板' : 'Auto-copy OTP to Clipboard'}
-              desc={
-                zh
-                  ? '仅在非免打扰、非静音时段、非静音邮箱且邮件未被判为危险时生效。'
-                  : 'Active only outside quiet/DND hours, for unmuted mailboxes, and never on dangerous mail.'
-              }
-            >
+            <SettingRow title={zh ? '自动复制验证码' : 'Auto-copy Verification Codes'}>
               <Switch
                 checked={n.autoCopyOtp}
                 disabled={!n.enabled}
@@ -361,78 +311,110 @@ export function DesktopNotificationsPage({
               />
             </SettingRow>
           </div>
+        </Card>
 
-          {/* Per-account independent notification switches */}
-          <div style={{ marginTop: 14 }}>
-            <Typography.Text strong style={{ fontSize: 13, display: 'block', marginBottom: 8 }}>
-              {zh ? '按邮箱账户独立控制' : 'Per-Mailbox Notification Switches'}
-            </Typography.Text>
-            {accountList.length === 0 ? (
-              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                {zh ? '暂未添加邮箱账户。' : 'No mailbox accounts configured yet.'}
-              </Typography.Text>
-            ) : (
-              <div className="desktop-account-notify-list">
-                {accountList.map((acc) => {
-                  const notifyOn = !mutedSet.has(acc.id);
-                  return (
-                    <div key={acc.id} className="desktop-account-notify-row">
-                      <Flex align="center" gap={10} style={{ minWidth: 0 }}>
+        {/* 4. Per-Mailbox Alerts */}
+        <Card
+          size="small"
+          title={zh ? '邮箱开关' : 'Per-Mailbox Alerts'}
+          styles={{ body: { paddingBlock: 0 } }}
+        >
+          {accountList.length === 0 ? (
+            <div className="desktop-empty-row">
+              {zh ? '暂未添加邮箱账户' : 'No mailboxes added yet'}
+            </div>
+          ) : (
+            <div className="setting-rows">
+              {accountList.map((acc) => {
+                const notifyOn = !mutedSet.has(acc.id);
+                return (
+                  <SettingRow
+                    key={acc.id}
+                    title={
+                      <Flex align="center" gap={8} wrap>
                         <span
                           className="desktop-account-dot"
                           style={{ background: acc.color ?? colorFor(acc.id) }}
                         />
-                        <div style={{ minWidth: 0 }}>
-                          <Flex align="center" gap={6}>
-                            <Typography.Text strong ellipsis>
-                              {acc.name}
-                            </Typography.Text>
-                            {acc.status === 'error' && (
-                              <Tag color="error" style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                                {zh ? '连接异常' : 'Error'}
-                              </Tag>
-                            )}
-                            {!acc.enabled && (
-                              <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                                {zh ? '已停用' : 'Disabled'}
-                              </Tag>
-                            )}
-                          </Flex>
-                          <Typography.Text
-                            type="secondary"
-                            ellipsis
-                            style={{ fontSize: 12, display: 'block' }}
-                          >
-                            {acc.email}
-                          </Typography.Text>
-                        </div>
+                        <span>{acc.name}</span>
+                        {acc.status === 'error' && (
+                          <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                            {zh ? '连接异常' : 'Error'}
+                          </Tag>
+                        )}
+                        {!acc.enabled && (
+                          <Tag style={{ marginInlineEnd: 0 }}>
+                            {zh ? '已停用' : 'Disabled'}
+                          </Tag>
+                        )}
                       </Flex>
-                      <Switch
-                        size="small"
-                        checked={notifyOn}
-                        disabled={!n.enabled}
-                        onChange={(checked) => toggleAccountNotify(acc.id, checked)}
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+                    }
+                    desc={acc.email}
+                  >
+                    <Switch
+                      checked={notifyOn}
+                      disabled={!n.enabled}
+                      onChange={(checked) => toggleAccountNotify(acc.id, checked)}
+                    />
+                  </SettingRow>
+                );
+              })}
+            </div>
+          )}
+        </Card>
 
-          {/* Recent captured verification codes */}
-          <div style={{ marginTop: 14 }}>
-            <Typography.Text strong style={{ fontSize: 13, display: 'block', marginBottom: 8 }}>
-              {zh ? '最近捕获的验证码' : 'Recent Verification Codes'}
-            </Typography.Text>
-            {desktopState.recentCodes.length === 0 ? (
-              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                {zh ? '暂无最近收到的验证码。' : 'No recent verification codes captured.'}
-              </Typography.Text>
-            ) : (
-              desktopState.recentCodes.map((c) => (
-                <div key={`${c.messageId}-${c.code}`} className="desktop-otp-row">
-                  <div style={{ minWidth: 0 }}>
+        {/* 5. Event Alerts */}
+        <Card
+          size="small"
+          title={zh ? '事件提醒' : 'Event Alerts'}
+          styles={{ body: { paddingBlock: 0 } }}
+        >
+          <div className="setting-rows">
+            <SettingRow title={zh ? '待审批发信' : 'Pending Agent Drafts'}>
+              <Switch
+                checked={n.pendingApproval}
+                disabled={!n.enabled}
+                onChange={(v) => void patchNotifications({ pendingApproval: v })}
+              />
+            </SettingRow>
+
+            <SettingRow title={zh ? '邮件发送失败' : 'Failed Outgoing Mail'}>
+              <Switch
+                checked={n.draftFailed}
+                disabled={!n.enabled}
+                onChange={(v) => void patchNotifications({ draftFailed: v })}
+              />
+            </SettingRow>
+
+            <SettingRow title={zh ? '跟进提醒到期' : 'Follow-up Reminders Due'}>
+              <Switch
+                checked={n.followupDue}
+                disabled={!n.enabled}
+                onChange={(v) => void patchNotifications({ followupDue: v })}
+              />
+            </SettingRow>
+
+            <SettingRow title={zh ? '邮箱连接异常' : 'Mailbox Connection Errors'}>
+              <Switch
+                checked={n.accountError}
+                disabled={!n.enabled}
+                onChange={(v) => void patchNotifications({ accountError: v })}
+              />
+            </SettingRow>
+          </div>
+        </Card>
+
+        {/* 6. Recent Verification Codes (only shown when populated) */}
+        {desktopState.recentCodes.length > 0 && (
+          <Card
+            size="small"
+            title={zh ? '最近验证码' : 'Recent Verification Codes'}
+            styles={{ body: { paddingBlock: 0 } }}
+          >
+            <div className="desktop-flat-list">
+              {desktopState.recentCodes.map((c) => (
+                <div key={`${c.messageId}-${c.code}`} className="desktop-flat-row">
+                  <div style={{ minWidth: 0, flex: 1 }}>
                     <div className="desktop-otp-code">{c.code}</div>
                     <Typography.Text
                       type="secondary"
@@ -447,119 +429,42 @@ export function DesktopNotificationsPage({
                     icon={<CopyOutlined />}
                     onClick={async () => {
                       await desktopApi.copyText(c.code);
-                      message.success(zh ? `已复制验证码 ${c.code}` : `Copied ${c.code}`);
+                      message.success(zh ? `已复制 ${c.code}` : `Copied ${c.code}`);
                     }}
                   >
                     {zh ? '复制' : 'Copy'}
                   </Button>
                 </div>
-              ))
-            )}
-          </div>
-        </section>
+              ))}
+            </div>
+          </Card>
+        )}
 
-        {/* 4. Collaboration & Anomaly Events */}
-        <section className="desktop-settings-section">
-          <Typography.Text strong style={{ fontSize: 15, display: 'block', marginBottom: 8 }}>
-            {zh ? '协同与异常事件提醒' : 'Collaboration & System Alerts'}
-          </Typography.Text>
-          <div className="setting-rows">
-            <SettingRow
-              title={zh ? 'AI Agent 待审批发信提醒' : 'AI Agent Pending Approval Alerts'}
-              desc={
-                zh
-                  ? 'Agent 提交待审批发信草稿时优先弹窗提醒，点击直达待审批发件箱。'
-                  : 'High-priority alert when an agent submits a draft awaiting your approval.'
-              }
-            >
-              <Switch
-                checked={n.pendingApproval}
-                disabled={!n.enabled}
-                onChange={(v) => void patchNotifications({ pendingApproval: v })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? '邮件发送失败提醒' : 'Failed Send Alerts'}
-              desc={
-                zh
-                  ? '外发邮件投递失败时即时提醒，点击直达发件箱「发送失败」列表。'
-                  : 'Alerts when an outgoing draft fails to send, jumping to Failed Outbox.'
-              }
-            >
-              <Switch
-                checked={n.draftFailed}
-                disabled={!n.enabled}
-                onChange={(v) => void patchNotifications({ draftFailed: v })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? '跟进提醒到期未回复' : 'Follow-up Due Alerts'}
-              desc={
-                zh
-                  ? '发出的重要邮件到期尚未收到对方回复时提醒，点击直达「等回复」会话。'
-                  : 'Alerts when a follow-up reminder becomes due with no reply yet.'
-              }
-            >
-              <Switch
-                checked={n.followupDue}
-                disabled={!n.enabled}
-                onChange={(v) => void patchNotifications({ followupDue: v })}
-              />
-            </SettingRow>
-
-            <SettingRow
-              title={zh ? '邮箱账户连接异常' : 'Mailbox Connection Error Alerts'}
-              desc={
-                zh
-                  ? '当某个邮箱同步或认证报错时通知一次（恢复正常前不重复轰炸），点击直达邮箱账户设置。'
-                  : 'Notifies once when a mailbox enters error state until it recovers.'
-              }
-            >
-              <Switch
-                checked={n.accountError}
-                disabled={!n.enabled}
-                onChange={(v) => void patchNotifications({ accountError: v })}
-              />
-            </SettingRow>
-          </div>
-        </section>
-
-        {/* 5. Recent Local Desktop Notification History */}
-        <section className="desktop-settings-section">
-          <div className="desktop-settings-section-title">
-            <Flex align="center" gap={8}>
-              <BellOutlined style={{ color: 'var(--ant-color-primary)' }} />
-              <Typography.Text strong style={{ fontSize: 15 }}>
-                {zh ? '本机最近桌面通知记录' : 'Recent Desktop Notifications'}
-              </Typography.Text>
-              <Tag style={{ marginInlineEnd: 0 }}>
-                {desktopState.recentNotifications.length} / 30
-              </Tag>
-            </Flex>
-            <Button
-              size="small"
-              icon={<ClearOutlined />}
-              disabled={desktopState.recentNotifications.length === 0}
-              loading={clearingHistory}
-              onClick={() => void handleClearRecent()}
-            >
-              {zh ? '清空记录' : 'Clear'}
-            </Button>
-          </div>
-
+        {/* 7. Recent Notifications */}
+        <Card
+          size="small"
+          title={zh ? '最近通知' : 'Recent Notifications'}
+          extra={
+            desktopState.recentNotifications.length > 0 ? (
+              <Button
+                size="small"
+                type="text"
+                icon={<ClearOutlined />}
+                loading={clearingHistory}
+                onClick={() => void handleClearRecent()}
+              >
+                {zh ? '清空' : 'Clear'}
+              </Button>
+            ) : undefined
+          }
+          styles={{ body: { paddingBlock: 0 } }}
+        >
           {desktopState.recentNotifications.length === 0 ? (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description={
-                zh
-                  ? '当前会话暂无桌面通知记录，可点击右上角「发送测试通知」立即体验。'
-                  : 'No desktop notifications recorded in this session yet.'
-              }
-            />
+            <div className="desktop-empty-row">
+              {zh ? '暂无通知记录' : 'No notifications yet'}
+            </div>
           ) : (
-            <div className="desktop-recent-notifs">
+            <div className="desktop-flat-list">
               {desktopState.recentNotifications.map((item) => {
                 const meta = KIND_META[item.kind] ?? KIND_META.newMail;
                 const ts = dayjs(item.receivedAtMs);
@@ -569,9 +474,9 @@ export function DesktopNotificationsPage({
                     ? `/mail?view=all&thread=${encodeURIComponent(item.threadId)}`
                     : null);
                 return (
-                  <div key={item.id} className="desktop-recent-notif-row">
+                  <div key={item.id} className="desktop-flat-row">
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <Flex align="center" gap={6} wrap="wrap" style={{ marginBottom: 2 }}>
+                      <Flex align="center" gap={6} wrap style={{ marginBottom: 2 }}>
                         <Tag color={meta.color} style={{ marginInlineEnd: 0, fontSize: 11 }}>
                           {zh ? meta.zh : meta.en}
                         </Tag>
@@ -592,7 +497,7 @@ export function DesktopNotificationsPage({
                         <Tooltip title={ts.format('YYYY-MM-DD HH:mm:ss')}>
                           <Typography.Text
                             type="secondary"
-                            style={{ fontSize: 11.5, marginLeft: 'auto' }}
+                            style={{ fontSize: 12, marginLeft: 'auto' }}
                           >
                             {ts.format('HH:mm:ss')}
                           </Typography.Text>
@@ -619,11 +524,11 @@ export function DesktopNotificationsPage({
                           onClick={async () => {
                             await desktopApi.copyText(item.otpCode!);
                             message.success(
-                              zh ? `已复制验证码 ${item.otpCode}` : `Copied ${item.otpCode}`,
+                              zh ? `已复制 ${item.otpCode}` : `Copied ${item.otpCode}`,
                             );
                           }}
                         >
-                          {zh ? '复制验证码' : 'Copy OTP'}
+                          {zh ? '复制' : 'Copy'}
                         </Button>
                       )}
                       {targetRoute && (
@@ -641,8 +546,8 @@ export function DesktopNotificationsPage({
               })}
             </div>
           )}
-        </section>
-      </div>
+        </Card>
+      </Flex>
     </SettingsPage>
   );
 }
