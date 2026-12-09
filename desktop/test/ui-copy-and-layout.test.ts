@@ -98,10 +98,38 @@ describe('desktop UI copy & upstream layout alignment', () => {
     const conn = stripComments(readSrc('components/ServerConnectionPage.tsx'));
     assert.equal(conn.includes('desktop-standalone-card'), false);
 
+    // ServerConnectionPage buttons must use default AntD size (size="small" only inside Alert action, matching upstream)
+    const smallBtnMatches = conn.match(/<Button\b[^>]*size="small"/g) ?? [];
+    assert.equal(
+      smallBtnMatches.length,
+      1,
+      `Expected only 1 size="small" Button (inside error Alert action) in ServerConnectionPage.tsx, found ${smallBtnMatches.length}`,
+    );
+    assert.match(conn, /type="text"[\s\S]*?icon=\{<EditOutlined \/>\}/);
+    assert.match(conn, /type="text"[\s\S]*?danger[\s\S]*?icon=\{<DeleteOutlined \/>\}/);
+
     // DesktopSettingsPage must not render a permanent blue info Alert, and must use upstream .about-foot
     const settings = stripComments(readSrc('components/DesktopSettingsPage.tsx'));
     assert.equal(/type="info"/.test(settings), false);
     assert.match(settings, /className="about-foot"/);
+
+    // DesktopNotificationsPage must not render Recent Verification Codes or Recent Notifications history sections
+    const notify = stripComments(readSrc('components/DesktopNotificationsPage.tsx'));
+    for (const removed of [
+      '最近验证码',
+      'Recent Verification Codes',
+      '最近通知',
+      'Recent Notifications',
+      'recentCodes',
+      'recentNotifications',
+      'clearRecentNotifications',
+    ]) {
+      assert.equal(
+        notify.includes(removed),
+        false,
+        `Removed history token "${removed}" must not exist in DesktopNotificationsPage.tsx`,
+      );
+    }
   });
 
   it('retains the exact Owner-approved concise zh-CN & en-US copy across all 4 pages', () => {

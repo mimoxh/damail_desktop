@@ -1,4 +1,5 @@
 import {
+  ApiOutlined,
   CloudServerOutlined,
   CopyOutlined,
   DeleteOutlined,
@@ -30,10 +31,11 @@ import {
   Popconfirm,
   Space,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { Link } from 'react-router';
 import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useLocale } from '@web/i18n';
 import { validateServerUrlInput } from '../bridge-helpers';
@@ -64,7 +66,7 @@ interface ProfileFormValues {
 
 /**
  * Settings -> Server Connection (`/settings/connection`):
- * Aligned 1:1 with upstream SettingsPage / Card / SettingRow layout.
+ * Aligned 1:1 with upstream SettingsPage / Card / SettingRow layout and button conventions.
  */
 export function ServerConnectionPage({
   desktopState,
@@ -76,7 +78,6 @@ export function ServerConnectionPage({
 }: ServerConnectionPageProps) {
   const { message } = App.useApp();
   const qc = useQueryClient();
-  const navigate = useNavigate();
   const zh = useLocale() === 'zh-CN';
 
   const [profileModalOpen, setProfileModalOpen] = useState(false);
@@ -489,7 +490,6 @@ export function ServerConnectionPage({
 
               <Space size={8} wrap>
                 <Button
-                  size="small"
                   icon={<ThunderboltOutlined />}
                   loading={testingCurrent}
                   onClick={() => void handleTestCurrentServer()}
@@ -497,7 +497,6 @@ export function ServerConnectionPage({
                   {zh ? '测试连接' : 'Test'}
                 </Button>
                 <Button
-                  size="small"
                   icon={<DisconnectOutlined />}
                   onClick={() => void handleDisconnect(false)}
                 >
@@ -554,8 +553,6 @@ export function ServerConnectionPage({
               <Space wrap size={8}>
                 {!isStandaloneActive && (
                   <Button
-                    type="primary"
-                    size="small"
                     icon={<DesktopOutlined />}
                     disabled={!standaloneInfo.runtimeAvailable}
                     loading={standaloneBusy}
@@ -567,8 +564,6 @@ export function ServerConnectionPage({
 
                 {!standaloneRunning ? (
                   <Button
-                    size="small"
-                    type={isStandaloneActive ? 'primary' : 'default'}
                     icon={<PlayCircleOutlined />}
                     disabled={!standaloneInfo.runtimeAvailable}
                     loading={standaloneBusy}
@@ -579,7 +574,6 @@ export function ServerConnectionPage({
                 ) : (
                   <>
                     <Button
-                      size="small"
                       icon={<ReloadOutlined />}
                       loading={standaloneBusy}
                       onClick={() => void handleStandaloneStartOrRestart(true)}
@@ -596,16 +590,18 @@ export function ServerConnectionPage({
                             ? '确认停止本机服务？'
                             : 'Stop local service?'
                       }
+                      okText={zh ? '停止' : 'Stop'}
+                      okButtonProps={{ danger: true }}
                       onConfirm={() => void handleStandaloneStop()}
                     >
-                      <Button size="small" danger icon={<PoweroffOutlined />} loading={standaloneBusy}>
+                      <Button danger icon={<PoweroffOutlined />} loading={standaloneBusy}>
                         {zh ? '停止' : 'Stop'}
                       </Button>
                     </Popconfirm>
                   </>
                 )}
 
-                <Button size="small" icon={<FileTextOutlined />} onClick={() => void handleOpenLogs()}>
+                <Button icon={<FileTextOutlined />} onClick={() => void handleOpenLogs()}>
                   {zh ? '运行日志' : 'Logs'}
                 </Button>
               </Space>
@@ -616,14 +612,12 @@ export function ServerConnectionPage({
                 <Typography.Text code style={{ fontSize: 12, wordBreak: 'break-all' }}>
                   {standaloneInfo.mcpUrl}
                 </Typography.Text>
-                <Space size={6} wrap>
-                  <Button size="small" icon={<CopyOutlined />} onClick={() => void handleCopyMcpUrl()}>
+                <Space size={8} wrap>
+                  <Button icon={<CopyOutlined />} onClick={() => void handleCopyMcpUrl()}>
                     {zh ? '复制' : 'Copy'}
                   </Button>
                   {isStandaloneActive && (
-                    <Button size="small" type="link" style={{ paddingInline: 4 }} onClick={() => navigate('/settings/mcp')}>
-                      {zh ? '接入方式' : 'MCP Setup'}
-                    </Button>
+                    <Link to="/settings/mcp">{zh ? '接入方式' : 'MCP Setup'}</Link>
                   )}
                 </Space>
               </Flex>
@@ -673,11 +667,10 @@ export function ServerConnectionPage({
                   </Typography.Text>
                 </Flex>
                 <Space size={8} wrap>
-                  <Button size="small" icon={<FolderOpenOutlined />} onClick={() => void handleOpenDataDir()}>
+                  <Button icon={<FolderOpenOutlined />} onClick={() => void handleOpenDataDir()}>
                     {zh ? '打开目录' : 'Open Folder'}
                   </Button>
                   <Button
-                    size="small"
                     icon={<KeyOutlined />}
                     onClick={() => {
                       setExportedKey(null);
@@ -745,38 +738,39 @@ export function ServerConnectionPage({
                         </Typography.Text>
                       )}
                     </div>
-                    <Space size={4}>
+                    <Flex align="center" gap={4}>
                       {!isActive && (
                         <Button
-                          size="small"
-                          type="primary"
                           loading={switchingId === p.id}
                           onClick={() => void handleSwitchProfile(p)}
                         >
                           {zh ? '切换' : 'Switch'}
                         </Button>
                       )}
-                      <Button
-                        type="text"
-                        size="small"
-                        aria-label={zh ? '编辑' : 'Edit'}
-                        icon={<EditOutlined />}
-                        onClick={() => openEditModal(p)}
-                      />
+                      <Tooltip title={zh ? '编辑' : 'Edit'}>
+                        <Button
+                          type="text"
+                          aria-label={zh ? '编辑' : 'Edit'}
+                          icon={<EditOutlined />}
+                          onClick={() => openEditModal(p)}
+                        />
+                      </Tooltip>
                       <Popconfirm
                         title={zh ? '确认删除该服务器？' : 'Delete this server?'}
+                        okText={zh ? '删除' : 'Delete'}
                         okButtonProps={{ danger: true }}
                         onConfirm={() => void handleDeleteProfile(p.id)}
                       >
-                        <Button
-                          type="text"
-                          size="small"
-                          danger
-                          aria-label={zh ? '删除' : 'Delete'}
-                          icon={<DeleteOutlined />}
-                        />
+                        <Tooltip title={zh ? '删除' : 'Delete'}>
+                          <Button
+                            type="text"
+                            danger
+                            aria-label={zh ? '删除' : 'Delete'}
+                            icon={<DeleteOutlined />}
+                          />
+                        </Tooltip>
                       </Popconfirm>
-                    </Space>
+                    </Flex>
                   </div>
                 );
               })}
@@ -798,9 +792,20 @@ export function ServerConnectionPage({
               : 'Add Server'
         }
         onCancel={() => setProfileModalOpen(false)}
-        onOk={() => profileForm.submit()}
-        okText={zh ? '保存' : 'Save'}
         destroyOnHidden
+        footer={
+          <Flex justify="space-between" gap={8}>
+            <Button icon={<ApiOutlined />} loading={probingModal} onClick={() => void handleProbeModal()}>
+              {zh ? '测试连接' : 'Test Connection'}
+            </Button>
+            <Flex gap={8}>
+              <Button onClick={() => setProfileModalOpen(false)}>{zh ? '取消' : 'Cancel'}</Button>
+              <Button type="primary" onClick={() => profileForm.submit()}>
+                {zh ? '保存' : 'Save'}
+              </Button>
+            </Flex>
+          </Flex>
+        }
       >
         <Form form={profileForm} layout="vertical" requiredMark={false} onFinish={(v) => void handleSaveProfile(v)}>
           <Form.Item
@@ -817,15 +822,11 @@ export function ServerConnectionPage({
           >
             <Input placeholder="https://mail.example.com" />
           </Form.Item>
-          <Form.Item name="note" label={zh ? '备注（可选）' : 'Note (optional)'}>
+          <Form.Item name="note" label={zh ? '备注（可选）' : 'Note (optional)'} style={{ marginBottom: modalProbe ? 16 : 0 }}>
             <Input placeholder={zh ? '选填' : 'Optional'} />
           </Form.Item>
-          <Button icon={<ReloadOutlined />} loading={probingModal} onClick={() => void handleProbeModal()}>
-            {zh ? '测试连接' : 'Test Connection'}
-          </Button>
           {modalProbe && (
             <Alert
-              style={{ marginTop: 12 }}
               type={modalProbe.ok ? 'success' : 'error'}
               showIcon
               title={
@@ -847,9 +848,8 @@ export function ServerConnectionPage({
         width={680}
         onClose={() => setLogsOpen(false)}
         extra={
-          <Space>
+          <Space size={8}>
             <Button
-              size="small"
               icon={<CopyOutlined />}
               disabled={engineLogs.length === 0}
               onClick={() => {
@@ -860,7 +860,7 @@ export function ServerConnectionPage({
             >
               {zh ? '复制' : 'Copy'}
             </Button>
-            <Button size="small" icon={<ReloadOutlined />} onClick={() => void handleOpenLogs()}>
+            <Button icon={<ReloadOutlined />} onClick={() => void handleOpenLogs()}>
               {zh ? '刷新' : 'Refresh'}
             </Button>
           </Space>
@@ -881,7 +881,7 @@ export function ServerConnectionPage({
         }}
         footer={
           exportedKey ? (
-            <Space>
+            <Space size={8}>
               <Button
                 type="primary"
                 icon={<CopyOutlined />}
@@ -903,7 +903,7 @@ export function ServerConnectionPage({
               </Button>
             </Space>
           ) : (
-            <Space>
+            <Space size={8}>
               <Button onClick={() => setKeyModalOpen(false)}>{zh ? '取消' : 'Cancel'}</Button>
               <Button type="primary" danger loading={exportingKey} onClick={() => void handleRevealMasterKey()}>
                 {zh ? '显示主密钥' : 'Reveal Master Key'}

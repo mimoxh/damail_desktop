@@ -1,10 +1,4 @@
-import {
-  ClearOutlined,
-  CopyOutlined,
-  DownOutlined,
-  EyeOutlined,
-  SendOutlined,
-} from '@ant-design/icons';
+import { DownOutlined, SendOutlined } from '@ant-design/icons';
 import {
   App,
   Button,
@@ -16,41 +10,21 @@ import {
   Switch,
   Tag,
   TimePicker,
-  Tooltip,
   Typography,
 } from 'antd';
 import dayjs from 'dayjs';
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
 import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useAccounts } from '@web/hooks/data';
 import { useLocale } from '@web/i18n';
 import { colorFor } from '@web/lib/format';
 import { desktopApi } from '../desktop-api';
-import type {
-  DesktopState,
-  MailFilterMode,
-  NotificationKind,
-  NotificationSettings,
-} from '../types';
+import type { DesktopState, MailFilterMode, NotificationSettings } from '../types';
 
 interface DesktopNotificationsPageProps {
   desktopState: DesktopState;
   onRefreshDesktopState: () => Promise<void>;
 }
-
-const KIND_META: Record<
-  NotificationKind,
-  { color: string; zh: string; en: string }
-> = {
-  verificationCode: { color: 'blue', zh: '验证码', en: 'Code' },
-  newMail: { color: 'geekblue', zh: '新邮件', en: 'New Mail' },
-  pendingApproval: { color: 'gold', zh: '待审批', en: 'Approval' },
-  draftFailed: { color: 'red', zh: '发送失败', en: 'Send Failed' },
-  followupDue: { color: 'purple', zh: '跟进到期', en: 'Follow-up' },
-  accountError: { color: 'error', zh: '邮箱异常', en: 'Account Error' },
-  summary: { color: 'cyan', zh: '汇总', en: 'Summary' },
-};
 
 /**
  * Notifications -> Desktop Notifications (`/notify/desktop`):
@@ -61,12 +35,10 @@ export function DesktopNotificationsPage({
   onRefreshDesktopState,
 }: DesktopNotificationsPageProps) {
   const { message } = App.useApp();
-  const navigate = useNavigate();
   const zh = useLocale() === 'zh-CN';
   const accounts = useAccounts();
 
   const [sendingTest, setSendingTest] = useState(false);
-  const [clearingHistory, setClearingHistory] = useState(false);
 
   const n = desktopState.config.notifications;
 
@@ -105,19 +77,6 @@ export function DesktopNotificationsPage({
       message.error(String(e));
     } finally {
       setSendingTest(false);
-    }
-  };
-
-  const handleClearRecent = async () => {
-    setClearingHistory(true);
-    try {
-      await desktopApi.clearRecentNotifications();
-      await onRefreshDesktopState();
-      message.success(zh ? '已清空通知记录' : 'Notifications cleared');
-    } catch (e) {
-      message.error(String(e));
-    } finally {
-      setClearingHistory(false);
     }
   };
 
@@ -402,150 +361,6 @@ export function DesktopNotificationsPage({
               />
             </SettingRow>
           </div>
-        </Card>
-
-        {/* 6. Recent Verification Codes (only shown when populated) */}
-        {desktopState.recentCodes.length > 0 && (
-          <Card
-            size="small"
-            title={zh ? '最近验证码' : 'Recent Verification Codes'}
-            styles={{ body: { paddingBlock: 0 } }}
-          >
-            <div className="desktop-flat-list">
-              {desktopState.recentCodes.map((c) => (
-                <div key={`${c.messageId}-${c.code}`} className="desktop-flat-row">
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div className="desktop-otp-code">{c.code}</div>
-                    <Typography.Text
-                      type="secondary"
-                      ellipsis
-                      style={{ fontSize: 12, display: 'block' }}
-                    >
-                      {c.from} · {c.subject}
-                    </Typography.Text>
-                  </div>
-                  <Button
-                    size="small"
-                    icon={<CopyOutlined />}
-                    onClick={async () => {
-                      await desktopApi.copyText(c.code);
-                      message.success(zh ? `已复制 ${c.code}` : `Copied ${c.code}`);
-                    }}
-                  >
-                    {zh ? '复制' : 'Copy'}
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </Card>
-        )}
-
-        {/* 7. Recent Notifications */}
-        <Card
-          size="small"
-          title={zh ? '最近通知' : 'Recent Notifications'}
-          extra={
-            desktopState.recentNotifications.length > 0 ? (
-              <Button
-                size="small"
-                type="text"
-                icon={<ClearOutlined />}
-                loading={clearingHistory}
-                onClick={() => void handleClearRecent()}
-              >
-                {zh ? '清空' : 'Clear'}
-              </Button>
-            ) : undefined
-          }
-          styles={{ body: { paddingBlock: 0 } }}
-        >
-          {desktopState.recentNotifications.length === 0 ? (
-            <div className="desktop-empty-row">
-              {zh ? '暂无通知记录' : 'No notifications yet'}
-            </div>
-          ) : (
-            <div className="desktop-flat-list">
-              {desktopState.recentNotifications.map((item) => {
-                const meta = KIND_META[item.kind] ?? KIND_META.newMail;
-                const ts = dayjs(item.receivedAtMs);
-                const targetRoute =
-                  item.route ||
-                  (item.threadId
-                    ? `/mail?view=all&thread=${encodeURIComponent(item.threadId)}`
-                    : null);
-                return (
-                  <div key={item.id} className="desktop-flat-row">
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <Flex align="center" gap={6} wrap style={{ marginBottom: 2 }}>
-                        <Tag color={meta.color} style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                          {zh ? meta.zh : meta.en}
-                        </Tag>
-                        {item.silenced && (
-                          <Tag style={{ marginInlineEnd: 0, fontSize: 11 }}>
-                            {zh ? '已静音' : 'Silenced'}
-                          </Tag>
-                        )}
-                        {item.attribution && (
-                          <Typography.Text
-                            type="secondary"
-                            ellipsis
-                            style={{ fontSize: 12, maxWidth: 260 }}
-                          >
-                            {item.attribution}
-                          </Typography.Text>
-                        )}
-                        <Tooltip title={ts.format('YYYY-MM-DD HH:mm:ss')}>
-                          <Typography.Text
-                            type="secondary"
-                            style={{ fontSize: 12, marginLeft: 'auto' }}
-                          >
-                            {ts.format('HH:mm:ss')}
-                          </Typography.Text>
-                        </Tooltip>
-                      </Flex>
-                      <Typography.Text strong ellipsis style={{ display: 'block', fontSize: 13 }}>
-                        {item.title}
-                      </Typography.Text>
-                      {item.body && (
-                        <Typography.Text
-                          type="secondary"
-                          ellipsis
-                          style={{ display: 'block', fontSize: 12 }}
-                        >
-                          {item.body.replace(/\n+/g, ' · ')}
-                        </Typography.Text>
-                      )}
-                    </div>
-                    <Space size={6} style={{ flex: 'none' }}>
-                      {item.otpCode && (
-                        <Button
-                          size="small"
-                          icon={<CopyOutlined />}
-                          onClick={async () => {
-                            await desktopApi.copyText(item.otpCode!);
-                            message.success(
-                              zh ? `已复制 ${item.otpCode}` : `Copied ${item.otpCode}`,
-                            );
-                          }}
-                        >
-                          {zh ? '复制' : 'Copy'}
-                        </Button>
-                      )}
-                      {targetRoute && (
-                        <Button
-                          size="small"
-                          icon={<EyeOutlined />}
-                          onClick={() => navigate(targetRoute)}
-                        >
-                          {zh ? '查看' : 'View'}
-                        </Button>
-                      )}
-                    </Space>
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </Card>
       </Flex>
     </SettingsPage>

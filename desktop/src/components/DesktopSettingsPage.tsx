@@ -131,6 +131,9 @@ export function DesktopSettingsPage({
   };
 
   const n = desktopState.config.notifications;
+  const shortcutDirty =
+    shortcutEnabled !== desktopState.config.shortcuts.enabled ||
+    shortcutKey !== desktopState.config.shortcuts.toggleWindow;
 
   return (
     <SettingsPage
@@ -198,7 +201,8 @@ export function DesktopSettingsPage({
                     style={{ width: 150 }}
                   />
                   <Button
-                    type="primary"
+                    type={shortcutDirty ? 'primary' : 'default'}
+                    disabled={savingShortcut || (!shortcutDirty && !desktopState.shortcutError)}
                     loading={savingShortcut}
                     onClick={() => void handleApplyShortcut()}
                   >

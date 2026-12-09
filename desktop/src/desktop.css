@@ -362,14 +362,6 @@ body,
   color: var(--ant-color-text-tertiary);
 }
 
-.desktop-otp-code {
-  font-family: var(--ant-font-family-code);
-  font-size: 15px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  color: var(--ant-color-primary);
-}
-
 /* ───────────────────── Notifications Module Portal ───────────────────── */
 
 .app-nav.ant-menu > li.desktop-notify-nav-host {
