@@ -33,8 +33,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use cli::parse_cli_args;
 use config::{
-    validate_local_data_dir, CloseBehavior, ConnectionMode, DesktopConfig, NotificationSettings,
-    ServerProfile, ShortcutSettings, WindowBounds,
+    is_zh_locale, validate_local_data_dir, CloseBehavior, ConnectionMode, DesktopConfig,
+    NotificationSettings, ServerProfile, ShortcutSettings, WindowBounds,
 };
 use cookie_jar::ProfileCookieStore;
 use gateway::{start_gateway, ActiveUpstream, GatewayState, TauriAssetSource};
@@ -144,12 +144,67 @@ struct DesktopSettingsPatch {
     start_minimized: Option<bool>,
     notifications: Option<NotificationSettings>,
     shortcuts: Option<ShortcutSettings>,
+    locale: Option<String>,
 }
 
 struct TrayHandles {
     status_item: MenuItem<tauri::Wry>,
+    show_item: MenuItem<tauri::Wry>,
+    compose_item: MenuItem<tauri::Wry>,
+    check_item: MenuItem<tauri::Wry>,
     approvals_item: MenuItem<tauri::Wry>,
     dnd_item: CheckMenuItem<tauri::Wry>,
+    notifications_item: MenuItem<tauri::Wry>,
+    connection_item: MenuItem<tauri::Wry>,
+    settings_item: MenuItem<tauri::Wry>,
+    about_item: MenuItem<tauri::Wry>,
+    quit_item: MenuItem<tauri::Wry>,
+}
+
+struct TrayStrings {
+    status_ready: &'static str,
+    show: &'static str,
+    compose: &'static str,
+    check_now: &'static str,
+    approvals: &'static str,
+    toggle_dnd: &'static str,
+    notifications: &'static str,
+    connection: &'static str,
+    settings: &'static str,
+    about: &'static str,
+    quit: &'static str,
+}
+
+fn tray_strings(zh: bool) -> TrayStrings {
+    if zh {
+        TrayStrings {
+            status_ready: "状态：准备就绪",
+            show: "打开主窗口",
+            compose: "写新邮件",
+            check_now: "立即检查动态",
+            approvals: "待审批发信",
+            toggle_dnd: "免打扰模式",
+            notifications: "桌面通知...",
+            connection: "服务连接...",
+            settings: "桌面设置...",
+            about: "关于 DaMail Desktop",
+            quit: "退出 DaMail Desktop",
+        }
+    } else {
+        TrayStrings {
+            status_ready: "Status: Ready",
+            show: "Open DaMail",
+            compose: "New Message",
+            check_now: "Check Now",
+            approvals: "Pending Approvals",
+            toggle_dnd: "Do Not Disturb",
+            notifications: "Desktop Notifications...",
+            connection: "Server Connection...",
+            settings: "Desktop Settings...",
+            about: "About DaMail Desktop",
+            quit: "Quit DaMail Desktop",
+        }
+    }
 }
 
 struct AppState {
@@ -408,15 +463,23 @@ fn refresh_taskbar_overlay_badge(app: &AppHandle, force: bool) {
     let state = app.state::<AppState>();
     let unread = *state.unread_total.lock().unwrap();
     let pending = *state.pending_approval_total.lock().unwrap();
-    let badge_enabled =
-        state.config().notifications.taskbar_badge && state.active_server_url().is_some();
+    let cfg = state.config();
+    let zh = is_zh_locale(cfg.locale.as_deref());
+    let badge_enabled = cfg.notifications.taskbar_badge && state.active_server_url().is_some();
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "windows")]
         if let Ok(hwnd) = window.hwnd() {
-            win::set_taskbar_overlay_badge(hwnd.0 as isize, badge_enabled, unread, pending, force);
+            win::set_taskbar_overlay_badge(
+                hwnd.0 as isize,
+                badge_enabled,
+                unread,
+                pending,
+                force,
+                zh,
+            );
         }
         #[cfg(not(target_os = "windows"))]
-        let _ = (window, badge_enabled, unread, pending, force);
+        let _ = (window, badge_enabled, unread, pending, force, zh);
     }
 }
 
@@ -892,44 +955,106 @@ fn send_desktop_notification(
     }
 }
 
+fn format_tray_dynamic_labels(
+    zh: bool,
+    profile_name: &str,
+    dnd: bool,
+    unread: u32,
+    pending: u32,
+) -> (String, String, String, String) {
+    let strings = tray_strings(zh);
+    let dnd_suffix = if dnd {
+        if zh {
+            "（免打扰）"
+        } else {
+            " (Do Not Disturb)"
+        }
+    } else {
+        ""
+    };
+
+    let tooltip = if zh {
+        match (unread, pending) {
+            (0, 0) => format!("{APP_TITLE} · {profile_name}{dnd_suffix}"),
+            (u, 0) => format!("{APP_TITLE} · {u} 封未读{dnd_suffix}"),
+            (0, p) => format!("{APP_TITLE} · {p} 封待审批发信{dnd_suffix}"),
+            (u, p) => format!("{APP_TITLE} · {u} 封未读 / {p} 封待审批{dnd_suffix}"),
+        }
+    } else {
+        match (unread, pending) {
+            (0, 0) => format!("{APP_TITLE} · {profile_name}{dnd_suffix}"),
+            (u, 0) => format!("{APP_TITLE} · {u} unread{dnd_suffix}"),
+            (0, p) => format!("{APP_TITLE} · {p} pending approval{dnd_suffix}"),
+            (u, p) => format!("{APP_TITLE} · {u} unread / {p} pending{dnd_suffix}"),
+        }
+    };
+
+    let status_label = if zh {
+        format!("状态：未读 {unread} · 待审批 {pending}{dnd_suffix}")
+    } else {
+        format!("Status: {unread} unread · {pending} pending{dnd_suffix}")
+    };
+
+    let approvals_label = if pending > 0 {
+        format!("{} ({pending})", strings.approvals)
+    } else {
+        strings.approvals.to_string()
+    };
+
+    let window_title = if zh {
+        match (unread, pending) {
+            (0, 0) => APP_TITLE.to_string(),
+            (u, 0) => format!("({u}) {APP_TITLE}"),
+            (0, p) => format!("[待审批 {p}] {APP_TITLE}"),
+            (u, p) => format!("({u} · 审批 {p}) {APP_TITLE}"),
+        }
+    } else {
+        match (unread, pending) {
+            (0, 0) => APP_TITLE.to_string(),
+            (u, 0) => format!("({u}) {APP_TITLE}"),
+            (0, p) => format!("[Pending {p}] {APP_TITLE}"),
+            (u, p) => format!("({u} · {p} pending) {APP_TITLE}"),
+        }
+    };
+
+    (tooltip, status_label, approvals_label, window_title)
+}
+
 fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
     let state = app.state::<AppState>();
     *state.unread_total.lock().unwrap() = unread;
     *state.pending_approval_total.lock().unwrap() = pending;
 
     let cfg = state.config();
+    let zh = is_zh_locale(cfg.locale.as_deref());
+    let strings = tray_strings(zh);
     let profile_name = match cfg.mode {
         ConnectionMode::Standalone => {
             if state.standalone.running_base_url().is_some() {
-                format!("本机服务 · 127.0.0.1:{}", cfg.standalone.port)
-            } else {
+                if zh {
+                    format!("本机服务 · 127.0.0.1:{}", cfg.standalone.port)
+                } else {
+                    format!("Local Service · 127.0.0.1:{}", cfg.standalone.port)
+                }
+            } else if zh {
                 "本机服务（未启动）".into()
+            } else {
+                "Local Service (Stopped)".into()
             }
         }
         ConnectionMode::Remote => cfg
             .active_profile()
             .map(|p| p.name.clone())
-            .unwrap_or_else(|| "未连接".into()),
-    };
-    let dnd_suffix = if cfg.notifications.do_not_disturb {
-        "（免打扰）"
-    } else {
-        ""
+            .unwrap_or_else(|| if zh { "未连接" } else { "Disconnected" }.into()),
     };
 
-    let tooltip = match (unread, pending) {
-        (0, 0) => format!("{APP_TITLE} · {profile_name}{dnd_suffix}"),
-        (u, 0) => format!("{APP_TITLE} · {u} 封未读{dnd_suffix}"),
-        (0, p) => format!("{APP_TITLE} · {p} 封待审批发信{dnd_suffix}"),
-        (u, p) => format!("{APP_TITLE} · {u} 封未读 / {p} 封待审批{dnd_suffix}"),
-    };
-
-    let status_label = format!("状态：未读 {unread} · 待审批 {pending}{dnd_suffix}");
-    let approvals_label = if pending > 0 {
-        format!("待审批发信 ({pending})")
-    } else {
-        "待审批发信".to_string()
-    };
+    let (tooltip, status_label, approvals_label, title) = format_tray_dynamic_labels(
+        zh,
+        &profile_name,
+        cfg.notifications.do_not_disturb,
+        unread,
+        pending,
+    );
 
     let badge_state = if pending > 0 {
         TrayBadgeState::PendingApproval
@@ -945,24 +1070,34 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
     }
     if let Some(handles) = state.tray_handles.lock().unwrap().as_ref() {
         let _ = handles.status_item.set_text(status_label);
+        let _ = handles.show_item.set_text(strings.show);
+        let _ = handles.compose_item.set_text(strings.compose);
+        let _ = handles.check_item.set_text(strings.check_now);
         let _ = handles.approvals_item.set_text(approvals_label);
+        let _ = handles.dnd_item.set_text(strings.toggle_dnd);
         let _ = handles.dnd_item.set_checked(cfg.notifications.do_not_disturb);
+        let _ = handles.notifications_item.set_text(strings.notifications);
+        let _ = handles.connection_item.set_text(strings.connection);
+        let _ = handles.settings_item.set_text(strings.settings);
+        let _ = handles.about_item.set_text(strings.about);
+        let _ = handles.quit_item.set_text(strings.quit);
     }
 
     if let Some(window) = app.get_webview_window("main") {
-        let title = match (unread, pending) {
-            (0, 0) => APP_TITLE.to_string(),
-            (u, 0) => format!("({u}) {APP_TITLE}"),
-            (0, p) => format!("[待审批 {p}] {APP_TITLE}"),
-            (u, p) => format!("({u} · 审批 {p}) {APP_TITLE}"),
-        };
         let _ = window.set_title(&title);
 
         let badge_enabled =
             cfg.notifications.taskbar_badge && state.active_server_url().is_some();
         #[cfg(target_os = "windows")]
         if let Ok(hwnd) = window.hwnd() {
-            win::set_taskbar_overlay_badge(hwnd.0 as isize, badge_enabled, unread, pending, false);
+            win::set_taskbar_overlay_badge(
+                hwnd.0 as isize,
+                badge_enabled,
+                unread,
+                pending,
+                false,
+                zh,
+            );
         }
     }
 }
@@ -1342,7 +1477,7 @@ async fn activate_server(
             Url::parse(&probe.normalized_url)
                 .ok()
                 .and_then(|u| u.host_str().map(String::from))
-                .unwrap_or_else(|| "DaMail 服务器".into())
+                .unwrap_or_else(|| "DaMail Server".into())
         });
 
     let final_origin_changed = existing_profile
@@ -1483,6 +1618,9 @@ fn update_desktop_settings(
         }
         if let Some(sc) = patch.shortcuts {
             cfg.shortcuts = sc;
+        }
+        if let Some(loc) = patch.locale.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            cfg.locale = Some(loc.to_string());
         }
     })?;
 
@@ -2063,21 +2201,26 @@ fn standalone_open_data_dir(
 // ───────────────────────── Tray & Window Bounds Debounce ─────────────────────────
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
-    let initial_dnd = app.state::<AppState>().config().notifications.do_not_disturb;
-    let status_item = MenuItem::with_id(app, "status", "状态：准备就绪", false, None::<&str>)?;
+    let initial_cfg = app.state::<AppState>().config();
+    let initial_dnd = initial_cfg.notifications.do_not_disturb;
+    let strings = tray_strings(is_zh_locale(initial_cfg.locale.as_deref()));
+    let status_item = MenuItem::with_id(app, "status", strings.status_ready, false, None::<&str>)?;
     let sep0 = PredefinedMenuItem::separator(app)?;
-    let show_item = MenuItem::with_id(app, "show", "打开主窗口", true, None::<&str>)?;
-    let compose_item = MenuItem::with_id(app, "compose", "写新邮件", true, None::<&str>)?;
-    let check_item = MenuItem::with_id(app, "check_now", "立即检查动态", true, None::<&str>)?;
-    let approvals_item = MenuItem::with_id(app, "approvals", "待审批发信", true, None::<&str>)?;
-    let dnd_item = CheckMenuItem::with_id(app, "toggle_dnd", "免打扰模式", true, initial_dnd, None::<&str>)?;
+    let show_item = MenuItem::with_id(app, "show", strings.show, true, None::<&str>)?;
+    let compose_item = MenuItem::with_id(app, "compose", strings.compose, true, None::<&str>)?;
+    let check_item = MenuItem::with_id(app, "check_now", strings.check_now, true, None::<&str>)?;
+    let approvals_item = MenuItem::with_id(app, "approvals", strings.approvals, true, None::<&str>)?;
+    let dnd_item =
+        CheckMenuItem::with_id(app, "toggle_dnd", strings.toggle_dnd, true, initial_dnd, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let notifications_item = MenuItem::with_id(app, "notifications", "桌面通知...", true, None::<&str>)?;
-    let connection_item = MenuItem::with_id(app, "connection", "服务连接...", true, None::<&str>)?;
-    let settings_item = MenuItem::with_id(app, "settings", "桌面设置...", true, None::<&str>)?;
-    let about_item = MenuItem::with_id(app, "about", "关于 DaMail Desktop", true, None::<&str>)?;
+    let notifications_item =
+        MenuItem::with_id(app, "notifications", strings.notifications, true, None::<&str>)?;
+    let connection_item =
+        MenuItem::with_id(app, "connection", strings.connection, true, None::<&str>)?;
+    let settings_item = MenuItem::with_id(app, "settings", strings.settings, true, None::<&str>)?;
+    let about_item = MenuItem::with_id(app, "about", strings.about, true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 DaMail Desktop", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", strings.quit, true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -2101,8 +2244,16 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 
     *app.state::<AppState>().tray_handles.lock().unwrap() = Some(TrayHandles {
         status_item,
+        show_item,
+        compose_item,
+        check_item,
         approvals_item,
         dnd_item,
+        notifications_item,
+        connection_item,
+        settings_item,
+        about_item,
+        quit_item,
     });
 
     TrayIconBuilder::with_id("main-tray")
@@ -3181,5 +3332,44 @@ mod tests {
             json_keys(&serde_json::to_value(&sample_win).unwrap()),
             extract_ts_interface_fields("WindowStatePayload")
         );
+    }
+
+    #[test]
+    fn tray_menu_strings_and_dynamic_labels_are_fully_bilingual_with_zero_cjk_in_english() {
+        let zh_s = tray_strings(true);
+        let en_s = tray_strings(false);
+        assert_eq!(zh_s.quit, "退出 DaMail Desktop");
+        assert_eq!(en_s.quit, "Quit DaMail Desktop");
+
+        let en_all = [
+            en_s.status_ready,
+            en_s.show,
+            en_s.compose,
+            en_s.check_now,
+            en_s.approvals,
+            en_s.toggle_dnd,
+            en_s.notifications,
+            en_s.connection,
+            en_s.settings,
+            en_s.about,
+            en_s.quit,
+        ];
+        for text in en_all {
+            assert!(
+                !text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "English tray label must contain zero CJK: {text}"
+            );
+        }
+
+        let (tip, status, approvals, title) =
+            format_tray_dynamic_labels(false, "Local Service · 127.0.0.1:8787", true, 3, 2);
+        for text in [&tip, &status, &approvals, &title] {
+            assert!(
+                !text.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "English dynamic tray/title label must contain zero CJK: {text}"
+            );
+        }
+        assert!(tip.contains("3 unread") && tip.contains("Do Not Disturb"));
+        assert!(approvals.contains("(2)"));
     }
 }

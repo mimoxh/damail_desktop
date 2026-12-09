@@ -358,7 +358,7 @@ pub async fn probe_damail_server_with_cookie(
                     username: None,
                     http_status: Some(redir_status),
                     error: Some(format!(
-                        "服务器重定向到了新地址：{redirected_base}，请确认后再使用新地址连接"
+                        "[dm:probe_cross_origin_redirect|{redirected_base}] Server redirected to {redirected_base}; please confirm before connecting"
                     )),
                 };
             }
@@ -547,5 +547,44 @@ mod tests {
         assert!(!res.ok);
         assert!(!res.is_damail);
         assert!(res.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn probe_healthz_cross_origin_redirect_returns_structured_error_code() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /api/auth/status ") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 302 Found\r\nLocation: https://mail.other-domain.example/healthz\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let res = probe_damail_server(&format!("http://127.0.0.1:{port}")).await;
+        assert!(!res.ok);
+        assert_eq!(
+            res.redirected_url.as_deref(),
+            Some("https://mail.other-domain.example")
+        );
+        let err = res.error.expect("expected structured error message");
+        assert!(
+            err.starts_with("[dm:probe_cross_origin_redirect|https://mail.other-domain.example]"),
+            "unexpected /healthz redirect error format: {err}"
+        );
+        assert!(
+            !err.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+            "structured error fallback must not contain hardcoded Chinese: {err}"
+        );
     }
 }

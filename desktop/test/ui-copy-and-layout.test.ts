@@ -274,8 +274,14 @@ describe('desktop UI copy & upstream layout alignment', () => {
     const hooks = fs.readFileSync(path.join(TAURI_DIR, 'nsis/hooks.nsh'), 'utf8');
     assert.match(hooks, /!macro NSIS_HOOK_PREINSTALL/);
     assert.match(hooks, /!macro NSIS_HOOK_PREUNINSTALL/);
+    assert.ok(hooks.includes('IfFileExists "$INSTDIR\\damail-desktop.exe"'));
+    assert.ok(hooks.includes('/TIMEOUT=30000'));
     assert.ok(hooks.includes('--shutdown-engine'));
-    assert.ok(hooks.includes('StartsWith'));
+    assert.equal(
+      /powershell/i.test(hooks),
+      false,
+      'NSIS hook must NEVER invoke PowerShell (blocked/hung by Kaspersky/EDR on Windows 11)',
+    );
     assert.equal(/taskkill\s+\/IM/i.test(hooks), false, 'NSIS hook must never globally kill by process name');
   });
 });

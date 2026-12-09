@@ -79,6 +79,7 @@ export interface DesktopConfig {
   shortcuts: ShortcutSettings;
   standalone: StandaloneReservation;
   gatewayPort?: number | null;
+  locale?: string | null;
 }
 
 export interface RecentOtpEntry {

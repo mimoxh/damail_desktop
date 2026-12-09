@@ -195,6 +195,11 @@ describe('standalone helpers', () => {
       '[dm:shortcut_register_failed|Alt+Shift+M] Failed to register shortcut.',
       '[dm:updates_rate_limited] Rate limited.',
       '[dm:config_save_failed|disk full] Failed to save config.',
+      '[dm:probe_cross_origin_redirect|https://mail2.example.com] Server redirected to https://mail2.example.com.',
+      '[dm:cred_decrypt_failed|access denied] Failed to decrypt local credentials.',
+      '[dm:file_write_failed|disk full] Failed to write local file.',
+      '[dm:notif_show_failed|denied] Failed to display desktop notification.',
+      '[dm:standalone_os_error|access denied] Local service system operation failed.',
     ];
 
     for (const raw of samples) {

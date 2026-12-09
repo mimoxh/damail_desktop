@@ -173,6 +173,23 @@ function DesktopMainApp() {
     void refreshDesktopState();
   }, [refreshDesktopState]);
 
+  // Persist & synchronize UI locale with Rust so tray menu & taskbar descriptions match zh-CN / en immediately
+  const uiLocale = getLocale();
+  const syncedLocaleRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!hasTauri() || !desktopState) return;
+    if (desktopState.config.locale === uiLocale) {
+      syncedLocaleRef.current = uiLocale;
+      return;
+    }
+    if (syncedLocaleRef.current === uiLocale) return;
+    syncedLocaleRef.current = uiLocale;
+    void desktopApi
+      .updateSettings({ locale: uiLocale })
+      .then(() => refreshDesktopState())
+      .catch(() => {});
+  }, [desktopState, uiLocale, refreshDesktopState]);
+
   useEffect(() => {
     return subscribeDesktopUnauthorized(() => {
       void refreshDesktopState();

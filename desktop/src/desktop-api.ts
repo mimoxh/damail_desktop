@@ -74,6 +74,7 @@ export const desktopApi = {
     startMinimized?: boolean;
     notifications?: NotificationSettings;
     shortcuts?: ShortcutSettings;
+    locale?: string;
   }) => invokeDesktop<DesktopConfig>('update_desktop_settings', { patch }),
   setAutostart: (enabled: boolean) => invokeDesktop<boolean>('set_autostart_enabled', { enabled }),
   registerShortcut: (enabled: boolean, shortcut: string) =>

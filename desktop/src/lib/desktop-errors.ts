@@ -117,6 +117,23 @@ export function localizeDesktopError(err: unknown, zh: boolean): string {
       return zh ? '目标路径不是文件夹' : 'Target path is not a folder';
     case 'config_save_failed':
       return zh ? '保存设置失败，请检查磁盘空间或权限' : 'Failed to save settings. Check disk space or permissions.';
+    case 'file_write_failed':
+      return zh ? '写入本地文件失败，请检查磁盘空间或权限' : 'Failed to write local file. Check disk space or permissions.';
+    case 'cred_encrypt_failed':
+      return zh ? '加密保存本地凭据失败，请检查当前系统账户权限' : 'Failed to encrypt local credentials.';
+    case 'cred_decrypt_failed':
+    case 'cred_invalid_header':
+      return zh ? '解密本地凭据失败，请重新登录或导入备份主密钥' : 'Failed to decrypt local credentials.';
+    case 'cookie_serialize_failed':
+      return zh ? '保存登录状态失败' : 'Failed to save session state.';
+    case 'notif_show_failed':
+      return zh ? '发送系统通知失败，请检查 Windows 通知权限' : 'Failed to display desktop notification. Check Windows notification settings.';
+    case 'notif_unsupported':
+      return zh ? '当前系统不支持桌面通知' : 'Desktop notifications are not supported on this platform.';
+    case 'standalone_os_error':
+      return zh ? '本机服务运行环境操作失败，请查看运行日志' : 'Local service system operation failed. Check service logs.';
+    case 'gateway_bind_failed':
+      return zh ? '无法启动本地服务端口，请检查防火墙或安全软件' : 'Failed to bind local service port. Check firewall or security software.';
     case 'standalone_not_running':
       return zh ? '本机服务尚未运行' : 'Local service is not running';
     case 'standalone_failed_to_enter_running':

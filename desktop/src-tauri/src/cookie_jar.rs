@@ -69,7 +69,7 @@ pub fn dpapi_encrypt(plaintext: &[u8]) -> Result<Vec<u8>, String> {
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut output,
         )
-        .map_err(|e| format!("DPAPI 加密失败: {e}"))?;
+        .map_err(|e| format!("[dm:cred_encrypt_failed|{e}] Failed to encrypt local credentials: {e}"))?;
 
         let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
         let mut out = Vec::with_capacity(DPAPI_MAGIC.len() + slice.len());
@@ -91,7 +91,7 @@ pub fn dpapi_decrypt(blob: &[u8]) -> Result<Vec<u8>, String> {
 
     let ciphertext = blob
         .strip_prefix(DPAPI_MAGIC)
-        .ok_or_else(|| "无效的 DPAPI Cookie 文件头".to_string())?;
+        .ok_or_else(|| "[dm:cred_invalid_header] Invalid encrypted credential header".to_string())?;
     let input = CRYPT_INTEGER_BLOB {
         cbData: ciphertext.len() as u32,
         pbData: ciphertext.as_ptr() as *mut u8,
@@ -107,7 +107,7 @@ pub fn dpapi_decrypt(blob: &[u8]) -> Result<Vec<u8>, String> {
             CRYPTPROTECT_UI_FORBIDDEN,
             &mut output,
         )
-        .map_err(|e| format!("DPAPI 解密失败: {e}"))?;
+        .map_err(|e| format!("[dm:cred_decrypt_failed|{e}] Failed to decrypt local credentials: {e}"))?;
 
         let slice = std::slice::from_raw_parts(output.pbData, output.cbData as usize);
         let plain = slice.to_vec();
@@ -388,7 +388,8 @@ impl ProfileCookieStore {
     }
 
     fn persist_locked(&self, payload: &CookieFilePayload) -> Result<(), String> {
-        let json = serde_json::to_vec(payload).map_err(|e| format!("序列化 Cookie 失败: {e}"))?;
+        let json = serde_json::to_vec(payload)
+            .map_err(|e| format!("[dm:cookie_serialize_failed|{e}] Failed to serialize session data: {e}"))?;
         let encrypted = dpapi_encrypt(&json)?;
         let tmp = self.path.with_extension("dpapi.tmp");
         crate::win::write_file_atomic(&self.path, &tmp, &encrypted)

@@ -103,11 +103,12 @@ pub fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
             )
         }
-        .map_err(|e| format!("原子替换文件失败: {e}"))
+        .map_err(|e| format!("[dm:file_write_failed|{e}] Failed to replace local file atomically: {e}"))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::fs::rename(src, dst).map_err(|e| format!("替换文件失败: {e}"))
+        std::fs::rename(src, dst)
+            .map_err(|e| format!("[dm:file_write_failed|{e}] Failed to replace local file: {e}"))
     }
 }
 
@@ -117,14 +118,14 @@ pub fn write_file_atomic(dst: &Path, tmp: &Path, data: &[u8]) -> Result<(), Stri
     use std::io::Write;
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("无法创建目录 {}: {e}", parent.display()))?;
+            .map_err(|e| format!("[dm:dir_create_failed|{e}] Failed to create directory: {e}"))?;
     }
-    let mut file =
-        std::fs::File::create(tmp).map_err(|e| format!("创建临时文件失败: {e}"))?;
+    let mut file = std::fs::File::create(tmp)
+        .map_err(|e| format!("[dm:file_write_failed|{e}] Failed to create temporary file: {e}"))?;
     if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
         drop(file);
         let _ = std::fs::remove_file(tmp);
-        return Err(format!("写入并落盘临时文件失败: {e}"));
+        return Err(format!("[dm:file_write_failed|{e}] Failed to flush temporary file: {e}"));
     }
     drop(file);
     if let Err(err) = atomic_replace_file(tmp, dst) {
@@ -1063,7 +1064,8 @@ where
     if try_show(app_id).is_ok() {
         return Ok(());
     }
-    try_show(POWERSHELL_AUMID).map_err(|e| format!("发送 Windows 通知失败: {e}"))
+    try_show(POWERSHELL_AUMID)
+        .map_err(|e| format!("[dm:notif_show_failed|{e}] Failed to display desktop notification: {e}"))
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1075,7 +1077,7 @@ pub fn show_interactive_toast<F>(
 where
     F: Fn(Option<String>) + Send + Sync + 'static,
 {
-    Err("当前平台不支持 WinRT Toast".into())
+    Err("[dm:notif_unsupported] Desktop notifications are not supported on this platform".into())
 }
 
 /// Crisp 5x7 pixel font bitmaps for digits `'0'`..`'9'` and `'+'` (MSB = leftmost column of 5).
@@ -1277,6 +1279,7 @@ pub fn set_taskbar_overlay_badge(
     unread_count: u32,
     pending_count: u32,
     force: bool,
+    zh: bool,
 ) {
     use std::sync::Mutex;
     use windows::core::HSTRING;
@@ -1354,10 +1357,16 @@ pub fn set_taskbar_overlay_badge(
             hbmColor: color_bmp,
         };
         if let Ok(hicon) = CreateIconIndirect(&info) {
-            let desc = if pending_count > 0 {
-                format!("{pending_count} 封待审批，{unread_count} 封未读")
+            let desc = if zh {
+                if pending_count > 0 {
+                    format!("{pending_count} 封待审批，{unread_count} 封未读")
+                } else {
+                    format!("{unread_count} 封未读邮件")
+                }
+            } else if pending_count > 0 {
+                format!("{pending_count} pending, {unread_count} unread")
             } else {
-                format!("{unread_count} 封未读邮件")
+                format!("{unread_count} unread")
             };
             if taskbar
                 .SetOverlayIcon(hwnd, hicon, &HSTRING::from(desc))
@@ -1379,6 +1388,7 @@ pub fn set_taskbar_overlay_badge(
     _unread_count: u32,
     _pending_count: u32,
     _force: bool,
+    _zh: bool,
 ) {
 }
 

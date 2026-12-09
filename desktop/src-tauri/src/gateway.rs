@@ -675,11 +675,11 @@ async fn bind_gateway_listener(preferred_port: Option<u16>) -> Result<(TcpListen
         Ok(l) => l,
         Err(_) => TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
-            .map_err(|e| format!("无法绑定本地回环网关端口: {e}"))?,
+            .map_err(|e| format!("[dm:gateway_bind_failed|{e}] Failed to bind local loopback gateway port: {e}"))?,
     };
     let port = listener
         .local_addr()
-        .map_err(|e| format!("无法获取本地网关端口: {e}"))?
+        .map_err(|e| format!("[dm:gateway_bind_failed|{e}] Failed to resolve local gateway port: {e}"))?
         .port();
     Ok((listener, port))
 }
@@ -698,7 +698,7 @@ pub async fn start_gateway(
         .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("DaMailDesktop/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|e| format!("初始化网关 HTTP 客户端失败: {e}"))?;
+        .map_err(|e| format!("[dm:gateway_proxy_failed|{e}] Failed to initialize gateway HTTP client: {e}"))?;
 
     let (upstream_gen_tx, _rx) = watch::channel(0u64);
 

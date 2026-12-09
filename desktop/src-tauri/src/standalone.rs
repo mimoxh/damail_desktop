@@ -234,7 +234,7 @@ impl JobObjectGuard {
 
         unsafe {
             let handle = CreateJobObjectW(None, PCWSTR::null())
-                .map_err(|e| format!("创建 Windows Job Object 失败: {e}"))?;
+                .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to create Job Object: {e}"))?;
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             if let Err(e) = SetInformationJobObject(
@@ -244,7 +244,7 @@ impl JobObjectGuard {
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             ) {
                 let _ = windows::Win32::Foundation::CloseHandle(handle);
-                return Err(format!("配置 Windows Job Object 失败: {e}"));
+                return Err(format!("[dm:standalone_os_error|{e}] Failed to configure Job Object: {e}"));
             }
             Ok(Self {
                 raw_handle: handle.0 as isize,
@@ -266,15 +266,15 @@ impl JobObjectGuard {
         };
 
         if self.raw_handle == 0 {
-            return Err("无效的 Job Object 句柄".into());
+            return Err("[dm:standalone_os_error|invalid_job] Invalid Job Object handle".into());
         }
         unsafe {
             let proc_handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, false, pid)
-                .map_err(|e| format!("打开子进程句柄失败 (PID {pid}): {e}"))?;
+                .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to open child process (PID {pid}): {e}"))?;
             let job = HANDLE(self.raw_handle as *mut core::ffi::c_void);
             let res = AssignProcessToJobObject(job, proc_handle);
             let _ = CloseHandle(proc_handle);
-            res.map_err(|e| format!("绑定子进程到 Job Object 失败 (PID {pid}): {e}"))
+            res.map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to assign child process to Job Object (PID {pid}): {e}"))
         }
     }
 
@@ -287,7 +287,7 @@ impl JobObjectGuard {
     /// into this Job Object so kernel cleanup leaves zero orphan processes on crash/kill.
     fn assign_process_tree(&self, root_pid: u32) -> Result<(), String> {
         if root_pid == 0 {
-            return Err("无效的进程 PID (0)".into());
+            return Err("[dm:standalone_os_error|invalid_pid] Invalid process PID (0)".into());
         }
         self.assign_pid(root_pid)?;
         for child_pid in win::list_descendant_pids(root_pid) {
@@ -320,13 +320,13 @@ struct TempSecretFile {
 impl TempSecretFile {
     fn create(dir: &Path, secret: &str) -> Result<Self, String> {
         fs::create_dir_all(dir)
-            .map_err(|e| format!("无法创建临时密钥目录 {}: {e}", dir.display()))?;
+            .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to create temporary secret directory: {e}"))?;
         let mut rnd = [0u8; 8];
         rand::rng().fill_bytes(&mut rnd);
         let suffix: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
         let path = dir.join(format!(".initdb_pw_{suffix}.tmp"));
         fs::write(&path, format!("{secret}\n"))
-            .map_err(|e| format!("写入临时初始化口令文件失败: {e}"))?;
+            .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to write temporary database init file: {e}"))?;
         Ok(Self { path })
     }
 
@@ -660,14 +660,15 @@ const PG_CLUSTER_SUBDIRS: &[&str] = &[
 
 fn dir_contains_any_file_or_pg_subdir(dir: &Path) -> Result<bool, String> {
     let entries = fs::read_dir(dir)
-        .map_err(|e| format!("读取数据目录 {} 失败: {e}", dir.display()))?;
+        .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to read data directory: {e}"))?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("遍历数据目录失败: {e}"))?;
+        let entry = entry
+            .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to traverse data directory: {e}"))?;
         let path = entry.path();
         let file_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
         let meta = entry
             .metadata()
-            .map_err(|e| format!("检查数据目录项失败: {e}"))?;
+            .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to inspect data directory entry: {e}"))?;
         if meta.is_file() || meta.file_type().is_symlink() {
             return Ok(true);
         }
@@ -685,14 +686,15 @@ fn dir_contains_any_file_or_pg_subdir(dir: &Path) -> Result<bool, String> {
 
 fn remove_only_empty_subdirs(dir: &Path) -> Result<(), String> {
     let entries = fs::read_dir(dir)
-        .map_err(|e| format!("读取数据目录 {} 失败: {e}", dir.display()))?;
+        .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to read data directory: {e}"))?;
     for entry in entries {
-        let entry = entry.map_err(|e| format!("遍历数据目录失败: {e}"))?;
+        let entry = entry
+            .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to traverse data directory: {e}"))?;
         let path = entry.path();
         if path.is_dir() {
             remove_only_empty_subdirs(&path)?;
             fs::remove_dir(&path)
-                .map_err(|e| format!("清理空目录 {} 失败: {e}", path.display()))?;
+                .map_err(|e| format!("[dm:standalone_os_error|{e}] Failed to clean empty directory: {e}"))?;
         }
     }
     Ok(())
@@ -2532,18 +2534,99 @@ fn stop_postgres_sync(
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .map_err(|e| format!("pg_ctl immediate stop 失败: {e}"))?;
+            .map_err(|e| format!("[dm:standalone_os_error|{e}] Local database immediate stop failed: {e}"))?;
         if !imm.status.success() {
-            return Err(format!("pg_ctl stop 返回 {:?}", imm.status.code()));
+            return Err(format!(
+                "[dm:standalone_os_error|{:?}] Local database stop exited with {:?}",
+                imm.status.code(),
+                imm.status.code()
+            ));
         }
     }
     Ok(())
 }
 
+/// Deduplicate normalized candidate roots (discovered runtime root + install directory of current exe)
+/// used for strictly path-scoped Win32 process cleanup during `--shutdown-engine`.
+fn collect_shutdown_roots(runtime_root: Option<&Path>, current_exe: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        let normalized = strip_windows_verbatim_prefix(&candidate);
+        let key = normalized.to_string_lossy().to_ascii_lowercase();
+        if !key.is_empty()
+            && !roots
+                .iter()
+                .any(|existing| existing.to_string_lossy().to_ascii_lowercase() == key)
+        {
+            roots.push(normalized);
+        }
+    };
+
+    if let Some(rt) = runtime_root {
+        push_unique(rt.to_path_buf());
+    }
+    if let Some(exe_dir) = current_exe.and_then(|p| p.parent()) {
+        push_unique(exe_dir.to_path_buf());
+    }
+    roots
+}
+
+/// Native Win32 strictly path-scoped fallback sweep for `node.exe` and `postgres.exe` under `roots`.
+/// Excludes `self_pid`, terminates any matching executables strictly inside `roots`, and polls briefly
+/// (up to `wait_timeout`) until zero matching processes remain so NSIS can safely replace/remove files.
+fn sweep_scoped_engine_processes(roots: &[PathBuf], self_pid: u32, wait_timeout: Duration) -> bool {
+    if roots.is_empty() {
+        return true;
+    }
+    const TARGET_EXES: [&str; 2] = ["node.exe", "postgres.exe"];
+
+    let terminate_pass = || -> bool {
+        let mut found_any = false;
+        for root in roots {
+            for exe_name in TARGET_EXES {
+                for pid in win::find_pids_under_dir(root, exe_name) {
+                    if pid == self_pid {
+                        continue;
+                    }
+                    found_any = true;
+                    let _ = win::terminate_pid_if_matches(pid, Some(root), exe_name);
+                }
+            }
+        }
+        found_any
+    };
+
+    if !terminate_pass() {
+        return true;
+    }
+
+    let deadline = Instant::now() + wait_timeout;
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        let mut remaining = false;
+        for root in roots {
+            for exe_name in TARGET_EXES {
+                for pid in win::find_pids_under_dir(root, exe_name) {
+                    if pid == self_pid {
+                        continue;
+                    }
+                    remaining = true;
+                    let _ = win::terminate_pid_if_matches(pid, Some(root), exe_name);
+                }
+            }
+        }
+        if !remaining {
+            return true;
+        }
+    }
+    false
+}
+
 /// Headless, zero-window shutdown entry used by `damail-desktop.exe --shutdown-engine`
 /// (invoked by NSIS `PREINSTALL` / `PREUNINSTALL` hooks before replacing or deleting files).
-/// Strictly limits any process termination to bundled runtime binaries under `runtime.root`
-/// and uses `CREATE_NO_WINDOW` for every subprocess. Returns `0` on clean stop / no-op, `1` on error.
+/// Runs graceful Node + PostgreSQL shutdown followed by a strictly path-scoped native Win32
+/// fallback sweep covering both the discovered runtime root and the executable's install directory
+/// (zero external shell dependencies). Returns `0` on clean stop / no-op, `1` on error.
 pub fn shutdown_engine_headless(config_dir: &Path, custom_data_dir: Option<&str>) -> i32 {
     let default_standalone_dir = config_dir.join("standalone");
     let standalone_dir = custom_data_dir
@@ -2557,29 +2640,49 @@ pub fn shutdown_engine_headless(config_dir: &Path, custom_data_dir: Option<&str>
 
     let runtime = StandaloneRuntimePaths::discover(None).ok();
     let runtime_root = runtime.as_ref().map(|r| r.root.as_path());
+    let current_exe = std::env::current_exe().ok();
+    let scoped_roots = collect_shutdown_roots(runtime_root, current_exe.as_deref());
+    let self_pid = std::process::id();
 
     // 1. Stop our local Node.js server FIRST (strictly path-verified so we never kill host node.exe)
     if let Some(pid) = read_server_pid_file(&server_pid_file) {
-        if let Some(root) = runtime_root {
-            let _ = win::terminate_pid_if_matches(pid, Some(root), "node.exe");
+        if pid != self_pid {
+            for root in &scoped_roots {
+                if win::terminate_pid_if_matches(pid, Some(root), "node.exe") {
+                    break;
+                }
+            }
         }
         let _ = fs::remove_file(&server_pid_file);
     }
-    if let Some(root) = runtime_root {
+    for root in &scoped_roots {
         for pid in win::find_pids_under_dir(root, "node.exe") {
-            let _ = win::terminate_pid_if_matches(pid, Some(root), "node.exe");
+            if pid != self_pid {
+                let _ = win::terminate_pid_if_matches(pid, Some(root), "node.exe");
+            }
         }
     }
 
     // 2. Gracefully stop embedded PostgreSQL via `pg_ctl stop -m fast -w -t 20` (fallback `-m immediate`)
+    let mut graceful_pg_failed = false;
     if pgdata_dir.join("postmaster.pid").exists() {
         if let Some(ref rt) = runtime {
             if stop_postgres_sync(&rt.pg_ctl_exe, &pgdata_dir, &rt.pg_bin).is_err() {
-                return 1;
+                graceful_pg_failed = true;
             }
         } else {
-            return 1;
+            graceful_pg_failed = true;
         }
+    }
+
+    // 3. Strictly path-scoped native Win32 fallback sweep for any lingering node.exe / postgres.exe
+    //    inside the runtime or install directory, waiting up to 3s for OS handles to release cleanly.
+    let swept_clean = sweep_scoped_engine_processes(&scoped_roots, self_pid, Duration::from_secs(3));
+    if !swept_clean {
+        return 1;
+    }
+    if graceful_pg_failed && scoped_roots.is_empty() {
+        return 1;
     }
 
     0
@@ -3047,5 +3150,32 @@ mod tests {
         mgr.invalidate_dir_size_cache();
         let info2 = mgr.info_async(8787, None).await;
         assert_eq!(info2.data_size_bytes, 3072);
+    }
+
+    #[test]
+    fn collect_shutdown_roots_deduplicates_runtime_and_install_dirs_and_sweep_returns_clean_when_idle() {
+        let dir = tempdir().unwrap();
+        let inst = dir.path().join("DaMail Desktop");
+        let rt = inst.join("standalone");
+        let exe = inst.join("damail-desktop.exe");
+        fs::create_dir_all(&rt).unwrap();
+
+        let roots = collect_shutdown_roots(Some(&rt), Some(&exe));
+        assert_eq!(roots.len(), 2);
+        assert!(roots.iter().any(|p| p == &rt));
+        assert!(roots.iter().any(|p| p == &inst));
+
+        // Duplicate root (case-insensitive on Windows) must collapse to a single entry
+        let dup = collect_shutdown_roots(Some(&inst), Some(&exe));
+        assert_eq!(dup.len(), 1);
+
+        // Idle temporary root contains no node.exe or postgres.exe processes and exits immediately
+        let started = Instant::now();
+        assert!(sweep_scoped_engine_processes(
+            &roots,
+            std::process::id(),
+            Duration::from_secs(2)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

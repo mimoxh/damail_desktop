@@ -298,6 +298,18 @@ pub struct DesktopConfig {
     /// and preserves upstream localStorage preferences (theme, accent, sidebar, search history).
     #[serde(default)]
     pub gateway_port: Option<u16>,
+    /// Last active UI locale (`"zh-CN"` / `"en"`) persisted so native tray menus & tooltips
+    /// initialize in the user's chosen language on cold boot.
+    #[serde(default)]
+    pub locale: Option<String>,
+}
+
+/// Returns `true` when `locale` requests Simplified Chinese (or defaults to Chinese when unset).
+pub fn is_zh_locale(locale: Option<&str>) -> bool {
+    match locale.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(loc) => loc.to_ascii_lowercase().starts_with("zh"),
+        None => true,
+    }
 }
 
 fn default_true() -> bool {
@@ -331,6 +343,7 @@ impl Default for DesktopConfig {
             window_bounds: None,
             standalone: StandaloneReservation::default(),
             gateway_port: None,
+            locale: None,
         }
     }
 }
