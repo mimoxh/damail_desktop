@@ -58,13 +58,14 @@ use updates::{
 };
 use url_guard::{
     canonical_origin, classify_navigation, is_gateway_origin, is_oauth_start_path,
-    is_safe_popup_navigation, normalize_server_url, NavigationDecision,
+    is_safe_popup_navigation, normalize_server_url, url_origin, NavigationDecision,
 };
 use window_state::{
     sanitize_window_bounds, MonitorRect, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH,
 };
 
 const APP_TITLE: &str = "DaMail Desktop";
+const APP_IDENTIFIER: &str = "app.damail.desktop.community";
 const EMBEDDED_ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 static POPUP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -101,6 +102,7 @@ struct DesktopStateResponse {
     active_server_url: Option<String>,
     active_profile_name: Option<String>,
     standalone: StandaloneInfo,
+    config_recovery_notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -154,6 +156,8 @@ struct TrayHandles {
 struct AppState {
     config: Mutex<DesktopConfig>,
     config_path: PathBuf,
+    webview_data_dir: PathBuf,
+    config_recovery_notice: Mutex<Option<String>>,
     gateway: Arc<GatewayState>,
     cookies: Arc<ProfileCookieStore>,
     standalone: Arc<StandaloneManager>,
@@ -186,11 +190,15 @@ impl AppState {
         }
     }
 
+    /// Transactionally mutate & persist `DesktopConfig`. If writing to disk fails,
+    /// in-memory config remains unmodified so memory and disk never diverge.
     fn update_config(&self, f: impl FnOnce(&mut DesktopConfig)) -> Result<DesktopConfig, String> {
-        let mut cfg = self.config.lock().unwrap();
-        f(&mut cfg);
-        cfg.save(&self.config_path)?;
-        Ok(cfg.clone())
+        let mut guard = self.config.lock().unwrap();
+        let mut candidate = guard.clone();
+        f(&mut candidate);
+        candidate.save(&self.config_path)?;
+        *guard = candidate.clone();
+        Ok(candidate)
     }
 
     fn sync_gateway_upstream(&self) {
@@ -347,7 +355,9 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
         };
         let remote_origin = canonical_origin(&remote_start_url).unwrap_or_default();
         let remote_host = remote_start_url.host_str().unwrap_or("").to_string();
-        let profile_cookies = state.cookies.cookies_for(&upstream.profile_id);
+        let profile_cookies = state
+            .cookies
+            .cookies_for_url(&upstream.profile_id, remote_start_url.as_str());
         let cleanup_specs: Vec<(String, String)> = profile_cookies
             .iter()
             .map(|c| (c.name.clone(), c.path.clone()))
@@ -373,6 +383,7 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
             label,
             WebviewUrl::External(Url::parse("about:blank").unwrap()),
         )
+        .data_directory(state.webview_data_dir.clone())
         .title("DaMail · OAuth")
         .inner_size(640.0, 740.0)
         .min_inner_size(460.0, 520.0)
@@ -481,6 +492,7 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
     let label = format!("popup-{id}");
     let app_handle = app.clone();
     let _ = WebviewWindowBuilder::new(app, label, WebviewUrl::External(target_url.clone()))
+        .data_directory(state.webview_data_dir.clone())
         .title("DaMail")
         .inner_size(960.0, 740.0)
         .min_inner_size(480.0, 480.0)
@@ -574,7 +586,9 @@ async fn mark_threads_read_in_background(app: AppHandle, thread_ids: Vec<String>
         let Some(upstream) = state.gateway.active_upstream() else {
             return;
         };
-        let cookie = state.cookies.cookie_header_for(&upstream.profile_id);
+        let cookie = state
+            .cookies
+            .cookie_header_for_url(&upstream.profile_id, &upstream.base_url);
         (upstream.base_url, upstream.profile_id, cookie)
     };
 
@@ -586,7 +600,9 @@ async fn mark_threads_read_in_background(app: AppHandle, thread_ids: Vec<String>
 
     if !set_cookies.is_empty() {
         let state = app.state::<AppState>();
-        let _ = state.cookies.apply_set_cookies(&profile_id, &set_cookies);
+        let _ = state
+            .cookies
+            .apply_set_cookies_for_url(&profile_id, &base_url, &set_cookies);
     }
 
     if let Some(unread) = next_unread {
@@ -909,6 +925,7 @@ fn get_desktop_state(
     let unread_total = *state.unread_total.lock().unwrap();
     let pending_approval_total = *state.pending_approval_total.lock().unwrap();
     let autostart_actual = app.autolaunch().is_enabled().unwrap_or(cfg.autostart);
+    let config_recovery_notice = state.config_recovery_notice.lock().unwrap().clone();
 
     Ok(DesktopStateResponse {
         config: cfg,
@@ -926,7 +943,85 @@ fn get_desktop_state(
         active_server_url,
         active_profile_name,
         standalone: standalone_info,
+        config_recovery_notice,
     })
+}
+
+/// Strictly resolve a saved profile's `Cookie` header for probing `target_url`.
+/// NEVER attaches a profile's cookies unless `target_url` shares the exact same `origin`
+/// as that profile's saved URL (blocks cross-origin credential leakage when editing a server URL).
+pub fn resolve_probe_cookie_header(
+    cfg: &DesktopConfig,
+    cookies: &ProfileCookieStore,
+    target_url: &str,
+    profile_id: Option<&str>,
+) -> Option<String> {
+    let normalized = normalize_server_url(target_url).ok()?;
+    let target_origin = url_origin(&normalized)?;
+
+    let matched_pid = match profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(pid) => {
+            let profile = cfg.profiles.iter().find(|p| p.id == pid)?;
+            let saved_origin = url_origin(&profile.url)?;
+            if !saved_origin.eq_ignore_ascii_case(&target_origin) {
+                return None;
+            }
+            profile.id.as_str()
+        }
+        None => cfg
+            .profiles
+            .iter()
+            .find(|p| p.url.eq_ignore_ascii_case(&normalized))
+            .map(|p| p.id.as_str())?,
+    };
+
+    cookies.cookie_header_for_url(matched_pid, &normalized)
+}
+
+/// Update or insert a profile while strictly clearing the profile's stored cookies
+/// whenever its `origin` changes (returns `true` if origin changed).
+pub fn apply_save_profile_origin_guard(
+    cfg: &mut DesktopConfig,
+    cookies: &ProfileCookieStore,
+    id: String,
+    name: String,
+    normalized_url: String,
+    note: String,
+) -> Result<bool, String> {
+    let prev = cfg.profiles.iter().find(|p| p.id == id).cloned();
+    let origin_changed = prev
+        .as_ref()
+        .map(|p| match (url_origin(&p.url), url_origin(&normalized_url)) {
+            (Some(o1), Some(o2)) => !o1.eq_ignore_ascii_case(&o2),
+            _ => !p.url.eq_ignore_ascii_case(&normalized_url),
+        })
+        .unwrap_or(false);
+
+    if origin_changed {
+        cookies.clear_profile(&id)?;
+    }
+
+    let profile = ServerProfile {
+        id: id.clone(),
+        name,
+        url: normalized_url,
+        note,
+        last_connected_at: if origin_changed {
+            None
+        } else {
+            prev.as_ref().and_then(|p| p.last_connected_at.clone())
+        },
+        last_status: if origin_changed {
+            None
+        } else {
+            prev.as_ref().and_then(|p| p.last_status.clone())
+        },
+    };
+    cfg.upsert_profile(profile);
+    if cfg.active_profile_id.is_none() {
+        cfg.active_profile_id = Some(id);
+    }
+    Ok(origin_changed)
 }
 
 #[tauri::command]
@@ -937,24 +1032,14 @@ async fn probe_server(
     profile_id: Option<String>,
 ) -> Result<ServerProbeResult, String> {
     ensure_main_gateway_origin(&window, &state)?;
-    // If probing a known saved profile (or matching URL), attach its DPAPI cookie to detect active session
-    let effective_pid = profile_id.or_else(|| {
-        let norm = normalize_server_url(&url).ok()?;
-        state
-            .config()
-            .profiles
-            .into_iter()
-            .find(|p| p.url.eq_ignore_ascii_case(&norm))
-            .map(|p| p.id)
-    });
-    let cookie_hdr = effective_pid
-        .as_deref()
-        .and_then(|pid| state.cookies.cookie_header_for(pid));
+    let cfg = state.config();
+    let cookie_hdr = resolve_probe_cookie_header(&cfg, &state.cookies, &url, profile_id.as_deref());
     Ok(probe_damail_server_with_cookie(&url, cookie_hdr.as_deref()).await)
 }
 
 #[tauri::command]
 fn save_profile(
+    app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
     input: ProfileInput,
@@ -970,22 +1055,49 @@ fn save_profile(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("srv-{}", now_ms()));
 
+    let prev_cfg = state.config();
+    let prev = prev_cfg.profiles.iter().find(|p| p.id == id).cloned();
+    let origin_changed = prev
+        .as_ref()
+        .map(|p| match (url_origin(&p.url), url_origin(&normalized)) {
+            (Some(o1), Some(o2)) => !o1.eq_ignore_ascii_case(&o2),
+            _ => !p.url.eq_ignore_ascii_case(&normalized),
+        })
+        .unwrap_or(false);
+
     let cfg = state.update_config(|cfg| {
-        let prev = cfg.profiles.iter().find(|p| p.id == id).cloned();
         let profile = ServerProfile {
             id: id.clone(),
             name: name.to_string(),
-            url: normalized,
+            url: normalized.clone(),
             note: input.note.trim().to_string(),
-            last_connected_at: prev.as_ref().and_then(|p| p.last_connected_at.clone()),
-            last_status: prev.as_ref().and_then(|p| p.last_status.clone()),
+            last_connected_at: if origin_changed {
+                None
+            } else {
+                prev.as_ref().and_then(|p| p.last_connected_at.clone())
+            },
+            last_status: if origin_changed {
+                None
+            } else {
+                prev.as_ref().and_then(|p| p.last_status.clone())
+            },
         };
         cfg.upsert_profile(profile);
         if cfg.active_profile_id.is_none() {
-            cfg.active_profile_id = Some(id);
+            cfg.active_profile_id = Some(id.clone());
         }
     })?;
+
+    if origin_changed {
+        state.cookies.clear_profile(&id)?;
+        if cfg.mode == ConnectionMode::Remote && cfg.active_profile_id.as_deref() == Some(id.as_str()) {
+            state.tracker.lock().unwrap().reset();
+            state.gateway.bump_upstream_generation();
+            update_tray_and_badge(&app, 0, 0);
+        }
+    }
     state.sync_gateway_upstream();
+    let _ = app.emit("desktop:state-changed", ());
     Ok(cfg)
 }
 
@@ -1027,25 +1139,47 @@ async fn activate_server(
     ensure_main_gateway_origin(&window, &state)?;
     let normalized_req = normalize_server_url(&input.url)?;
 
-    let existing_id = input.profile_id.filter(|s| !s.trim().is_empty()).or_else(|| {
-        state
-            .config()
-            .profiles
-            .into_iter()
-            .find(|p| p.url.eq_ignore_ascii_case(&normalized_req))
-            .map(|p| p.id)
-    });
+    let snapshot_cfg = state.config();
+    let existing_profile = input
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|pid| snapshot_cfg.profiles.iter().find(|p| p.id == pid).cloned())
+        .or_else(|| {
+            snapshot_cfg
+                .profiles
+                .iter()
+                .find(|p| p.url.eq_ignore_ascii_case(&normalized_req))
+                .cloned()
+        });
+    let existing_id = existing_profile.as_ref().map(|p| p.id.clone());
 
-    if input.clear_session {
+    let origin_changed = existing_profile
+        .as_ref()
+        .map(|p| match (url_origin(&p.url), url_origin(&normalized_req)) {
+            (Some(o1), Some(o2)) => !o1.eq_ignore_ascii_case(&o2),
+            _ => !p.url.eq_ignore_ascii_case(&normalized_req),
+        })
+        .unwrap_or(false);
+
+    if input.clear_session || origin_changed {
         if let Some(ref pid) = existing_id {
             let _ = state.cookies.clear_profile(pid);
         }
         state.gateway.bump_upstream_generation();
     }
 
-    let cookie_hdr = existing_id
-        .as_deref()
-        .and_then(|pid| state.cookies.cookie_header_for(pid));
+    let cookie_hdr = if input.clear_session || origin_changed {
+        None
+    } else {
+        resolve_probe_cookie_header(
+            &snapshot_cfg,
+            &state.cookies,
+            &normalized_req,
+            existing_id.as_deref(),
+        )
+    };
     let probe = probe_damail_server_with_cookie(&normalized_req, cookie_hdr.as_deref()).await;
     if !probe.ok {
         return Ok(probe);
@@ -1056,14 +1190,7 @@ async fn activate_server(
         .name
         .map(|n| n.trim().to_string())
         .filter(|n| !n.is_empty())
-        .or_else(|| {
-            state
-                .config()
-                .profiles
-                .into_iter()
-                .find(|p| p.id == target_id)
-                .map(|p| p.name)
-        })
+        .or_else(|| existing_profile.as_ref().map(|p| p.name.clone()))
         .unwrap_or_else(|| {
             Url::parse(&probe.normalized_url)
                 .ok()
@@ -1071,16 +1198,21 @@ async fn activate_server(
                 .unwrap_or_else(|| "DaMail 服务器".into())
         });
 
-    *state.runtime_server_override.lock().unwrap() = None;
+    let final_origin_changed = existing_profile
+        .as_ref()
+        .map(|p| match (url_origin(&p.url), url_origin(&probe.normalized_url)) {
+            (Some(o1), Some(o2)) => !o1.eq_ignore_ascii_case(&o2),
+            _ => !p.url.eq_ignore_ascii_case(&probe.normalized_url),
+        })
+        .unwrap_or(false);
+
     let prev_cfg = state.config();
     let was_standalone = prev_cfg.mode == ConnectionMode::Standalone;
     let switched = was_standalone
         || prev_cfg.active_profile_id.as_deref() != Some(target_id.as_str());
-    if switched || input.clear_session {
-        state.tracker.lock().unwrap().reset();
-    }
 
-    let _ = state.update_config(|cfg| {
+    // Persist config BEFORE mutating runtime state so disk write errors never leave memory/disk diverged
+    state.update_config(|cfg| {
         cfg.mode = ConnectionMode::Remote;
         cfg.active_profile_id = Some(target_id.clone());
         let note = if input.note.trim().is_empty() {
@@ -1100,7 +1232,15 @@ async fn activate_server(
             last_connected_at: Some(iso_now_approx()),
             last_status: Some(format!("ok ({}ms)", probe.latency_ms)),
         });
-    });
+    })?;
+
+    if final_origin_changed {
+        let _ = state.cookies.clear_profile(&target_id);
+    }
+    *state.runtime_server_override.lock().unwrap() = None;
+    if switched || input.clear_session || final_origin_changed {
+        state.tracker.lock().unwrap().reset();
+    }
 
     state.sync_gateway_upstream();
     if was_standalone && input.stop_standalone.unwrap_or(true) {
@@ -1225,9 +1365,17 @@ fn set_autostart_enabled(
             .map_err(|e| format!("关闭开机自启失败: {e}"))?;
     }
     let actual = manager.is_enabled().unwrap_or(enabled);
-    let _ = state.update_config(|cfg| {
+    if let Err(err) = state.update_config(|cfg| {
         cfg.autostart = actual;
-    });
+    }) {
+        // Best-effort rollback autostart registry state if persisting config failed
+        if enabled {
+            let _ = manager.disable();
+        } else {
+            let _ = manager.enable();
+        }
+        return Err(format!("开机自启配置写入失败: {err}"));
+    }
     Ok(actual)
 }
 
@@ -1277,9 +1425,31 @@ fn copy_text(
     window: WebviewWindow,
     state: State<'_, AppState>,
     text: String,
+    auto_clear_secs: Option<u64>,
 ) -> Result<(), String> {
     ensure_main_gateway_origin(&window, &state)?;
-    win::copy_to_clipboard(&text)
+    win::copy_to_clipboard(&text)?;
+    if let Some(secs) = auto_clear_secs.filter(|&s| s > 0 && s <= 300) {
+        let expected = text;
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+            let _ = tokio::task::spawn_blocking(move || {
+                win::clear_clipboard_if_matches(&expected);
+            })
+            .await;
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn dismiss_config_recovery_notice(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    *state.config_recovery_notice.lock().unwrap() = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1468,23 +1638,36 @@ async fn standalone_start(
     port: Option<u16>,
 ) -> Result<StandaloneStatus, String> {
     ensure_main_gateway_origin(&window, &state)?;
-    if let Some(p) = port {
-        let valid = validate_standalone_port(p)?;
-        state.update_config(|cfg| {
-            cfg.standalone.port = valid;
-        })?;
-    }
     let cfg = state.config();
-    let status = state
+    let target_port = match port {
+        Some(p) => validate_standalone_port(p)?,
+        None => cfg.standalone.port,
+    };
+
+    // Start FIRST before persisting new port so a port conflict / boot failure never corrupts config.json
+    let start_res = state
         .standalone
-        .start(cfg.standalone.port, cfg.standalone.data_dir.as_deref())
-        .await?;
-    state.sync_gateway_upstream();
-    let unread = *state.unread_total.lock().unwrap();
-    let pending = *state.pending_approval_total.lock().unwrap();
-    update_tray_and_badge(&app, unread, pending);
-    let _ = app.emit("desktop:state-changed", ());
-    Ok(status)
+        .start(target_port, cfg.standalone.data_dir.as_deref())
+        .await;
+    match start_res {
+        Ok(status) => {
+            if cfg.standalone.port != target_port {
+                state.update_config(|c| {
+                    c.standalone.port = target_port;
+                })?;
+            }
+            state.sync_gateway_upstream();
+            let unread = *state.unread_total.lock().unwrap();
+            let pending = *state.pending_approval_total.lock().unwrap();
+            update_tray_and_badge(&app, unread, pending);
+            let _ = app.emit("desktop:state-changed", ());
+            Ok(status)
+        }
+        Err(err) => {
+            let _ = app.emit("desktop:state-changed", ());
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -1512,20 +1695,26 @@ async fn standalone_restart(
     port: Option<u16>,
 ) -> Result<StandaloneStatus, String> {
     ensure_main_gateway_origin(&window, &state)?;
-    if let Some(p) = port {
-        let valid = validate_standalone_port(p)?;
-        state.update_config(|cfg| {
-            cfg.standalone.port = valid;
-        })?;
-    }
     let cfg = state.config();
+    let target_port = match port {
+        Some(p) => validate_standalone_port(p)?,
+        None => cfg.standalone.port,
+    };
+
+    // Restart FIRST before persisting new port; on failure, original config port remains intact
+    // and standalone status is explicitly `Error` (never silently left in `Stopped`).
     let restart_res = state
         .standalone
-        .restart(cfg.standalone.port, cfg.standalone.data_dir.as_deref())
+        .restart(target_port, cfg.standalone.data_dir.as_deref())
         .await;
     state.sync_gateway_upstream();
     match restart_res {
         Ok(status) => {
+            if cfg.standalone.port != target_port {
+                state.update_config(|c| {
+                    c.standalone.port = target_port;
+                })?;
+            }
             let unread = *state.unread_total.lock().unwrap();
             let pending = *state.pending_approval_total.lock().unwrap();
             update_tray_and_badge(&app, unread, pending);
@@ -1554,17 +1743,35 @@ async fn probe_standalone(
         return Ok(ServerProbeResult {
             ok: false,
             normalized_url: format!("http://127.0.0.1:{port}"),
+            redirected_url: None,
             is_damail: false,
             latency_ms: 0,
             needs_setup: None,
             logged_in: false,
             username: None,
             http_status: None,
-            error: Some("本机引擎尚未运行".into()),
+            error: Some("本机服务尚未运行".into()),
         });
     };
-    let cookie_hdr = state.cookies.cookie_header_for(STANDALONE_PROFILE_ID);
+    let cookie_hdr = state
+        .cookies
+        .cookie_header_for_url(STANDALONE_PROFILE_ID, &base_url);
     Ok(probe_damail_server_with_cookie(&base_url, cookie_hdr.as_deref()).await)
+}
+
+fn failed_standalone_probe(port: u16, error: String) -> ServerProbeResult {
+    ServerProbeResult {
+        ok: false,
+        normalized_url: format!("http://127.0.0.1:{port}"),
+        redirected_url: None,
+        is_damail: false,
+        latency_ms: 0,
+        needs_setup: None,
+        logged_in: false,
+        username: None,
+        http_status: None,
+        error: Some(error),
+    }
 }
 
 #[tauri::command]
@@ -1576,12 +1783,15 @@ async fn activate_standalone(
     clear_session: Option<bool>,
 ) -> Result<ServerProbeResult, String> {
     ensure_main_gateway_origin(&window, &state)?;
-    if let Some(p) = port {
-        let valid = validate_standalone_port(p)?;
-        state.update_config(|cfg| {
-            cfg.standalone.port = valid;
-        })?;
-    }
+
+    let prev_cfg = state.config();
+    let target_port = match port {
+        Some(p) => match validate_standalone_port(p) {
+            Ok(valid) => valid,
+            Err(err) => return Ok(failed_standalone_probe(prev_cfg.standalone.port, err)),
+        },
+        None => prev_cfg.standalone.port,
+    };
 
     let clear = clear_session.unwrap_or(false);
     if clear {
@@ -1589,35 +1799,53 @@ async fn activate_standalone(
         state.gateway.bump_upstream_generation();
     }
 
-    let prev_cfg = state.config();
     let switched = prev_cfg.mode != ConnectionMode::Standalone;
 
-    let status = state
+    // Unified structured error semantics: operational failures return `Ok(ServerProbeResult { ok: false, error })`
+    // and never persist an untested port into `config.json`.
+    let status = match state
         .standalone
-        .start(
-            prev_cfg.standalone.port,
-            prev_cfg.standalone.data_dir.as_deref(),
-        )
-        .await?;
+        .start(target_port, prev_cfg.standalone.data_dir.as_deref())
+        .await
+    {
+        Ok(st) => st,
+        Err(err) => {
+            let _ = app.emit("desktop:state-changed", ());
+            return Ok(failed_standalone_probe(target_port, err));
+        }
+    };
 
-    let base_url = status
-        .running_base_url()
-        .ok_or_else(|| "本机引擎未能进入运行状态".to_string())?;
+    let Some(base_url) = status.running_base_url() else {
+        let _ = app.emit("desktop:state-changed", ());
+        return Ok(failed_standalone_probe(
+            target_port,
+            "本机服务未能进入运行状态".into(),
+        ));
+    };
 
-    let cookie_hdr = state.cookies.cookie_header_for(STANDALONE_PROFILE_ID);
+    let cookie_hdr = state
+        .cookies
+        .cookie_header_for_url(STANDALONE_PROFILE_ID, &base_url);
     let probe = probe_damail_server_with_cookie(&base_url, cookie_hdr.as_deref()).await;
     if !probe.ok {
         return Ok(probe);
+    }
+
+    // Persist port + mode ONLY after both engine start and health probe succeed
+    if let Err(err) = state.update_config(|cfg| {
+        cfg.standalone.port = target_port;
+        cfg.mode = ConnectionMode::Standalone;
+    }) {
+        return Ok(failed_standalone_probe(
+            target_port,
+            format!("保存本机服务配置失败: {err}"),
+        ));
     }
 
     *state.runtime_server_override.lock().unwrap() = None;
     if switched || clear {
         state.tracker.lock().unwrap().reset();
     }
-
-    let _ = state.update_config(|cfg| {
-        cfg.mode = ConnectionMode::Standalone;
-    });
 
     state.sync_gateway_upstream();
     update_tray_and_badge(&app, 0, 0);
@@ -1651,6 +1879,22 @@ fn standalone_export_master_key(
     state
         .standalone
         .export_master_key(cfg.standalone.data_dir.as_deref())
+}
+
+#[tauri::command]
+fn standalone_import_master_key(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<(), String> {
+    ensure_main_gateway_origin(&window, &state)?;
+    let cfg = state.config();
+    state
+        .standalone
+        .import_master_key(cfg.standalone.data_dir.as_deref(), &key)?;
+    let _ = app.emit("desktop:state-changed", ());
+    Ok(())
 }
 
 #[tauri::command]
@@ -1731,9 +1975,12 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
             "toggle_dnd" => {
                 let state = app.state::<AppState>();
-                let _ = state.update_config(|cfg| {
+                if let Err(err) = state.update_config(|cfg| {
                     cfg.notifications.do_not_disturb = !cfg.notifications.do_not_disturb;
-                });
+                }) {
+                    eprintln!("[damail-desktop] failed to save DND toggle: {err}");
+                    let _ = app.emit("desktop:config-save-error", err);
+                }
                 let unread = *state.unread_total.lock().unwrap();
                 let pending = *state.pending_approval_total.lock().unwrap();
                 update_tray_and_badge(app, unread, pending);
@@ -1843,7 +2090,7 @@ fn flush_window_bounds_now(app: &AppHandle) {
     let Some(bounds) = state.pending_window_bounds.lock().unwrap().take() else {
         return;
     };
-    let _ = state.update_config(|cfg| {
+    if let Err(err) = state.update_config(|cfg| {
         if bounds.maximized {
             if let Some(existing) = cfg.window_bounds.as_mut() {
                 existing.maximized = true;
@@ -1853,7 +2100,9 @@ fn flush_window_bounds_now(app: &AppHandle) {
         } else {
             cfg.window_bounds = Some(bounds);
         }
-    });
+    }) {
+        eprintln!("[damail-desktop] failed to persist window bounds: {err}");
+    }
 }
 
 fn schedule_persist_window_bounds(window: &tauri::Window) {
@@ -1877,15 +2126,41 @@ fn schedule_persist_window_bounds(window: &tauri::Window) {
     });
 }
 
+fn resolve_headless_config_dir() -> Option<PathBuf> {
+    std::env::var_os("DAMAIL_DESKTOP_DATA_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| win::resolve_roaming_app_config_dir(APP_IDENTIFIER))
+}
+
+fn run_headless_shutdown_engine() -> i32 {
+    let Some(config_dir) = resolve_headless_config_dir() else {
+        return 0;
+    };
+    let config_path = config_dir.join("desktop-config.json");
+    let cfg = DesktopConfig::load_readonly(&config_path);
+    standalone::shutdown_engine_headless(&config_dir, cfg.standalone.data_dir.as_deref())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed_cli = parse_cli_args(&raw_args);
 
+    // Headless CLI branch invoked by NSIS PREINSTALL / PREUNINSTALL hooks:
+    // never opens a GUI window or registers single-instance lock.
+    if parsed_cli.shutdown_engine {
+        let code = run_headless_shutdown_engine();
+        std::process::exit(code);
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            reveal_main_window(app);
             let incoming = parse_cli_args(&args);
+            if incoming.shutdown_engine {
+                return;
+            }
+            reveal_main_window(app);
             if let Some(mailto) = incoming.mailto {
                 dispatch_action(app, PendingDesktopAction::Mailto { payload: mailto });
             }
@@ -1910,6 +2185,7 @@ pub fn run() {
             check_desktop_updates,
             open_external_url,
             copy_text,
+            dismiss_config_recovery_notice,
             sync_mail_snapshot,
             send_test_notification,
             clear_recent_notifications,
@@ -1927,6 +2203,7 @@ pub fn run() {
             probe_standalone,
             standalone_update_port,
             standalone_export_master_key,
+            standalone_import_master_key,
             standalone_open_data_dir,
         ])
         .setup(move |app| {
@@ -1955,8 +2232,17 @@ pub fn run() {
                 .unwrap_or(app.path().app_config_dir()?);
             let config_path = config_dir.join("desktop-config.json");
             let cookies_path = config_dir.join("cookies.dpapi");
+            let webview_data_dir = config_dir.join("webview2");
+            let _ = std::fs::create_dir_all(&webview_data_dir);
 
-            let cfg = DesktopConfig::load(&config_path);
+            let load_res = DesktopConfig::load_with_recovery(&config_path);
+            let mut cfg = load_res.config;
+            let config_recovery_notice = load_res.recovered_from_corrupt.map(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| p.to_string_lossy().into_owned())
+            });
             let cookies = Arc::new(ProfileCookieStore::load(cookies_path));
             let start_hidden =
                 parsed_cli.minimized || (parsed_cli.autostart && cfg.start_minimized);
@@ -1972,7 +2258,7 @@ pub fn run() {
             let saved_bounds = cfg.window_bounds.clone();
             let shortcut_cfg = cfg.shortcuts.clone();
 
-            // Start local loopback gateway (`127.0.0.1:0`) before building main window
+            // Start local loopback gateway reusing persisted preferred port (falls back to :0 on EADDRINUSE)
             let dev_origin = if cfg!(debug_assertions) {
                 Some("http://127.0.0.1:1420".to_string())
             } else {
@@ -1983,8 +2269,17 @@ pub fn run() {
                 Arc::clone(&cookies),
                 assets,
                 dev_origin,
+                cfg.gateway_port,
             ))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+            // Persist bound gateway port so subsequent launches reuse the same origin and preserve localStorage
+            if cfg.gateway_port != Some(gateway.port) {
+                cfg.gateway_port = Some(gateway.port);
+                if let Err(err) = cfg.save(&config_path) {
+                    eprintln!("[damail-desktop] failed to persist gateway port: {err}");
+                }
+            }
 
             let gateway_origin = gateway.origin();
             let bootstrap_url = Url::parse(&gateway.bootstrap_url("/"))
@@ -2013,6 +2308,7 @@ pub fn run() {
                     .permission("allow-check-desktop-updates")
                     .permission("allow-open-external-url")
                     .permission("allow-copy-text")
+                    .permission("allow-dismiss-config-recovery-notice")
                     .permission("allow-sync-mail-snapshot")
                     .permission("allow-send-test-notification")
                     .permission("allow-clear-recent-notifications")
@@ -2030,6 +2326,7 @@ pub fn run() {
                     .permission("allow-probe-standalone")
                     .permission("allow-standalone-update-port")
                     .permission("allow-standalone-export-master-key")
+                    .permission("allow-standalone-import-master-key")
                     .permission("allow-standalone-open-data-dir"),
             )?;
 
@@ -2062,6 +2359,8 @@ pub fn run() {
             let app_state = AppState {
                 config: Mutex::new(cfg),
                 config_path,
+                webview_data_dir: webview_data_dir.clone(),
+                config_recovery_notice: Mutex::new(config_recovery_notice),
                 gateway: Arc::clone(&gateway),
                 cookies,
                 standalone: Arc::clone(&standalone),
@@ -2115,6 +2414,7 @@ pub fn run() {
                 "main",
                 WebviewUrl::External(bootstrap_url),
             )
+            .data_directory(webview_data_dir)
             .title(APP_TITLE)
             .inner_size(DEFAULT_WIDTH as f64, DEFAULT_HEIGHT as f64)
             .min_inner_size(MIN_WIDTH as f64, MIN_HEIGHT as f64)
@@ -2331,5 +2631,121 @@ mod tests {
         .unwrap();
         assert_eq!(unread, Some(3));
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn same_profile_id_changed_origin_never_sends_old_cookie_during_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let cookies = ProfileCookieStore::load(dir.path().join("cookies.dpapi"));
+        cookies
+            .apply_set_cookies_for_url(
+                "srv-1",
+                "http://127.0.0.1:41001/api/auth/login",
+                ["dm_session=secret-old-host; Path=/; HttpOnly; Max-Age=3600"],
+            )
+            .unwrap();
+
+        let mut cfg = DesktopConfig::default();
+        cfg.upsert_profile(ServerProfile {
+            id: "srv-1".into(),
+            name: "Old Corp".into(),
+            url: "http://127.0.0.1:41001".into(),
+            note: String::new(),
+            last_connected_at: None,
+            last_status: Some("ok (10ms)".into()),
+        });
+
+        // Probing the SAME origin attaches cookie
+        assert_eq!(
+            resolve_probe_cookie_header(&cfg, &cookies, "http://127.0.0.1:41001", Some("srv-1"))
+                .as_deref(),
+            Some("dm_session=secret-old-host")
+        );
+
+        // Start a real mock server on a DIFFERENT port (different origin) and probe with same profile_id
+        let new_host_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let new_port = new_host_listener.local_addr().unwrap().port();
+        let new_url = format!("http://127.0.0.1:{new_port}");
+
+        let new_host_srv = tokio::spawn(async move {
+            let (mut sock, _) = new_host_listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            assert!(
+                !req.contains("cookie:") && !req.contains("secret-old-host"),
+                "cross-origin probe leaked old Cookie header: {req}"
+            );
+            let body = r#"{"needsSetup":false,"user":null}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        });
+
+        let hdr = resolve_probe_cookie_header(&cfg, &cookies, &new_url, Some("srv-1"));
+        assert!(hdr.is_none(), "different origin must not resolve old profile cookie");
+        let probe = probe_damail_server_with_cookie(&new_url, hdr.as_deref()).await;
+        assert!(probe.ok);
+        new_host_srv.await.unwrap();
+    }
+
+    #[test]
+    fn save_profile_clears_cookie_jar_when_origin_changes_but_keeps_when_same_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let cookies = ProfileCookieStore::load(dir.path().join("cookies.dpapi"));
+        cookies
+            .apply_set_cookies_for_url(
+                "srv-1",
+                "https://mail-a.example/api/auth/login",
+                ["dm_session=tok-a; Path=/; HttpOnly; Secure; Max-Age=3600"],
+            )
+            .unwrap();
+
+        let mut cfg = DesktopConfig::default();
+        cfg.upsert_profile(ServerProfile {
+            id: "srv-1".into(),
+            name: "Mail A".into(),
+            url: "https://mail-a.example".into(),
+            note: String::new(),
+            last_connected_at: Some("ts:100".into()),
+            last_status: Some("ok (12ms)".into()),
+        });
+
+        // 1. Same origin edit (rename + subpath) preserves cookies and last_status
+        let changed1 = apply_save_profile_origin_guard(
+            &mut cfg,
+            &cookies,
+            "srv-1".into(),
+            "Mail A Renamed".into(),
+            "https://mail-a.example/app".into(),
+            "note".into(),
+        )
+        .unwrap();
+        assert!(!changed1);
+        assert_eq!(
+            cookies
+                .cookie_header_for_url("srv-1", "https://mail-a.example/app/api/v1/stats")
+                .as_deref(),
+            Some("dm_session=tok-a")
+        );
+        assert_eq!(cfg.profiles[0].last_status.as_deref(), Some("ok (12ms)"));
+
+        // 2. Origin change clears cookies and resets last_status / last_connected_at
+        let changed2 = apply_save_profile_origin_guard(
+            &mut cfg,
+            &cookies,
+            "srv-1".into(),
+            "Mail B".into(),
+            "https://mail-b.example".into(),
+            String::new(),
+        )
+        .unwrap();
+        assert!(changed2);
+        assert!(cookies.cookie_header_for("srv-1").is_none());
+        assert!(cfg.profiles[0].last_status.is_none());
+        assert!(cfg.profiles[0].last_connected_at.is_none());
     }
 }

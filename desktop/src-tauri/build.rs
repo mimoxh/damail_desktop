@@ -30,7 +30,9 @@ fn main() {
         "probe_standalone",
         "standalone_update_port",
         "standalone_export_master_key",
+        "standalone_import_master_key",
         "standalone_open_data_dir",
+        "dismiss_config_recovery_notice",
     ];
 
     let attributes = tauri_build::Attributes::new()

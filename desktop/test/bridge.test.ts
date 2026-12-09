@@ -4,9 +4,12 @@ import {
   buildMailSnapshot,
   computeTotalUnread,
   extractOtpPreview,
+  isInsecureRemoteHttpUrl,
   isLocalLauncherLocation,
+  isLoopbackHost,
   nextHistoryState,
   selectSendingAccountId,
+  SERVER_URL_PLACEHOLDER,
   validateServerUrlInput,
 } from '../src/bridge-helpers.ts';
 
@@ -56,6 +59,20 @@ describe('validateServerUrlInput', () => {
       const res = validateServerUrlInput(bad);
       assert.equal(res.ok, false, `expected failure for ${bad}`);
     }
+  });
+
+  it('flags plaintext http:// on non-loopback remote hosts while allowing loopback and https://', () => {
+    assert.equal(SERVER_URL_PLACEHOLDER, 'https://mail.example.com');
+    assert.equal(isLoopbackHost('127.0.0.1'), true);
+    assert.equal(isLoopbackHost('localhost'), true);
+    assert.equal(isLoopbackHost('[::1]'), true);
+    assert.equal(isLoopbackHost('192.168.1.20'), false);
+
+    assert.equal(isInsecureRemoteHttpUrl('http://192.168.1.20:8787'), true);
+    assert.equal(isInsecureRemoteHttpUrl('http://mail.example.com'), true);
+    assert.equal(isInsecureRemoteHttpUrl('https://mail.example.com'), false);
+    assert.equal(isInsecureRemoteHttpUrl('http://127.0.0.1:8787'), false);
+    assert.equal(isInsecureRemoteHttpUrl('http://localhost:8787'), false);
   });
 });
 

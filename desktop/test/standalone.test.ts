@@ -6,8 +6,10 @@ import {
   formatTitleBarServerLabel,
   isStandaloneBusy,
   shouldAutoStartStandalone,
+  validateMasterKeyInput,
   validateStandalonePortInput,
 } from '../src/standalone-helpers.ts';
+import { filterDesktopReleases, REPO_URL, ISSUES_URL, RELEASES_URL } from '../src/lib/about-desktop.ts';
 
 describe('standalone helpers', () => {
   it('formats byte sizes cleanly across units', () => {
@@ -152,6 +154,34 @@ describe('standalone helpers', () => {
         false,
       ),
       'Running · 127.0.0.1:8787',
+    );
+  });
+
+  it('validates 64-character hex master key input and normalizes lowercase', () => {
+    const valid = '0123456789ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef';
+    assert.deepEqual(validateMasterKeyInput(`  ${valid}  `, true), {
+      ok: true,
+      key: valid.toLowerCase(),
+    });
+    assert.equal(validateMasterKeyInput('short', true).ok, false);
+    assert.equal(validateMasterKeyInput('g'.repeat(64), false).ok, false);
+  });
+
+  it('points desktop about metadata strictly to mimoxh/damail_desktop and filters desktop releases', () => {
+    assert.equal(REPO_URL, 'https://github.com/mimoxh/damail_desktop');
+    assert.equal(ISSUES_URL, 'https://github.com/mimoxh/damail_desktop/issues');
+    assert.equal(RELEASES_URL, 'https://github.com/mimoxh/damail_desktop/releases');
+
+    const filtered = filterDesktopReleases([
+      { tag_name: 'v0.5.0', html_url: 'https://github.com/mimoxh/damail_desktop/releases/tag/v0.5.0', assets: [] },
+      { tag_name: 'desktop-v0.3.0', html_url: 'u1', draft: true },
+      { tag_name: 'desktop-v0.2.0-rc.1', html_url: 'u2', prerelease: true },
+      { tag_name: 'desktop-v0.2.0', html_url: 'u3', assets: [{ name: 'DaMail_0.2.0_x64-setup.exe' }] },
+      { tag_name: 'v0.1.5', html_url: 'u4', assets: [{ name: 'DaMail_0.1.5_x64-setup.exe' }] },
+    ]);
+    assert.deepEqual(
+      filtered.map((r) => r.tag_name),
+      ['desktop-v0.2.0', 'v0.1.5'],
     );
   });
 });

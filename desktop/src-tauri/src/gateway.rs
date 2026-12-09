@@ -33,6 +33,9 @@ use crate::cookie_jar::ProfileCookieStore;
 
 pub const GATEWAY_COOKIE_NAME: &str = "dm_gw_auth";
 pub const MAX_PROXY_BODY_BYTES: usize = 128 * 1024 * 1024; // 128 MiB
+/// Default preferred loopback port (outside Windows ephemeral 49152-65535 range) so WebView2
+/// keeps a stable origin across launches and retains all upstream localStorage preferences.
+pub const DEFAULT_GATEWAY_PORT: u16 = 43871;
 const PROXY_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 type GatewayBody = BoxBody<Bytes, std::io::Error>;
@@ -369,7 +372,7 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
     let req_headers = req.headers().clone();
 
     let mut gen_rx = state.subscribe_upstream_gen();
-    let _ = gen_rx.borrow_and_update();
+    let request_gen = *gen_rx.borrow_and_update();
 
     let is_sse = path == "/api/v1/events"
         || req_headers
@@ -433,8 +436,11 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
         builder = builder.header(name.as_str(), val.as_bytes());
     }
 
-    // Inject active profile's DPAPI-encrypted Cookie jar
-    if let Some(cookie_hdr) = state.cookies.cookie_header_for(&upstream.profile_id) {
+    // Inject active profile's DPAPI-encrypted Cookie jar (origin-bound + Secure-flag enforced)
+    if let Some(cookie_hdr) = state
+        .cookies
+        .cookie_header_for_url(&upstream.profile_id, &target_url)
+    {
         builder = builder.header(header::COOKIE, cookie_hdr);
     }
 
@@ -483,25 +489,33 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
         }
     };
 
-    // Capture upstream Set-Cookie headers into this profile's isolated DPAPI jar
-    let set_cookies: Vec<String> = upstream_resp
-        .headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok().map(String::from))
-        .collect();
-    if !set_cookies.is_empty() {
-        let _ = state
-            .cookies
-            .apply_set_cookies(&upstream.profile_id, set_cookies);
+    let current_gen = *state.upstream_gen_tx.borrow();
+    let same_generation = current_gen == request_gen;
+
+    // Capture upstream Set-Cookie headers into this profile's isolated DPAPI jar (only if upstream generation matches)
+    if same_generation {
+        let set_cookies: Vec<String> = upstream_resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(String::from))
+            .collect();
+        if !set_cookies.is_empty() {
+            let _ = state.cookies.apply_set_cookies_for_url(
+                &upstream.profile_id,
+                &target_url,
+                set_cookies,
+            );
+        }
     }
 
     let status = StatusCode::from_u16(upstream_resp.status().as_u16())
         .unwrap_or(StatusCode::BAD_GATEWAY);
 
     // If a protected business API returns 401 Unauthorized, proactively evict the stale DPAPI
-    // session cookie for this profile so re-probing never falsely offers a dead saved session.
-    if status == StatusCode::UNAUTHORIZED && !path.starts_with("/api/auth/") {
+    // session cookie ONLY when `upstream_generation` has not advanced while this request was in flight
+    // (prevents an in-flight pre-switch / pre-password-change 401 from wiping a newly established session).
+    if same_generation && status == StatusCode::UNAUTHORIZED && !path.starts_with("/api/auth/") {
         let _ = state.cookies.clear_profile(&upstream.profile_id);
     }
 
@@ -631,19 +645,33 @@ async fn serve_frontend_asset(
     }
 }
 
-/// Spawn the local loopback gateway bound strictly to `127.0.0.1:0`.
-pub async fn start_gateway(
-    cookies: Arc<ProfileCookieStore>,
-    assets: Arc<dyn StaticAssetSource>,
-    dev_frontend_origin: Option<String>,
-) -> Result<Arc<GatewayState>, String> {
-    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
-        .await
-        .map_err(|e| format!("无法绑定本地回环网关端口: {e}"))?;
+/// Bind the local loopback gateway listener on `127.0.0.1`, preferring `preferred_port`
+/// (or `DEFAULT_GATEWAY_PORT` on first launch) and falling back cleanly to `:0` on `AddrInUse`.
+async fn bind_gateway_listener(preferred_port: Option<u16>) -> Result<(TcpListener, u16), String> {
+    let candidate = preferred_port
+        .filter(|&p| p >= 1024)
+        .unwrap_or(DEFAULT_GATEWAY_PORT);
+    let listener = match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], candidate))).await {
+        Ok(l) => l,
+        Err(_) => TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .map_err(|e| format!("无法绑定本地回环网关端口: {e}"))?,
+    };
     let port = listener
         .local_addr()
         .map_err(|e| format!("无法获取本地网关端口: {e}"))?
         .port();
+    Ok((listener, port))
+}
+
+/// Spawn the local loopback gateway bound strictly to `127.0.0.1` (reusing `preferred_port` when free).
+pub async fn start_gateway(
+    cookies: Arc<ProfileCookieStore>,
+    assets: Arc<dyn StaticAssetSource>,
+    dev_frontend_origin: Option<String>,
+    preferred_port: Option<u16>,
+) -> Result<Arc<GatewayState>, String> {
+    let (listener, port) = bind_gateway_listener(preferred_port).await?;
 
     let http_client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(6))
@@ -713,7 +741,7 @@ mod tests {
     async fn gateway_blocks_unauthenticated_and_cross_origin_requests() {
         let dir = tempdir().unwrap();
         let cookies = Arc::new(ProfileCookieStore::load(dir.path().join("cookies.dpapi")));
-        let gw = start_gateway(cookies, Arc::new(MemoryAssets), None)
+        let gw = start_gateway(cookies, Arc::new(MemoryAssets), None, Some(0))
             .await
             .unwrap();
 
@@ -874,7 +902,7 @@ mod tests {
             let _ = closed_tx.send(());
         });
 
-        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None)
+        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None, Some(0))
             .await
             .unwrap();
         gw.set_active_upstream(Some(ActiveUpstream {
@@ -968,7 +996,7 @@ mod tests {
             }
         });
 
-        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None)
+        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None, Some(0))
             .await
             .unwrap();
         gw.set_active_upstream(Some(ActiveUpstream {
@@ -1067,7 +1095,7 @@ mod tests {
             }
         });
 
-        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None)
+        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None, Some(0))
             .await
             .unwrap();
         gw.set_active_upstream(Some(ActiveUpstream {
@@ -1123,8 +1151,144 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sse.status(), StatusCode::OK);
-        assert!(sse.text().await.unwrap().contains("event: ready"));
+        assert_eq!(sse.text().await.unwrap(), "event: ready\ndata: {}\n\n");
 
         upstream_srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn gateway_401_from_stale_generation_does_not_evict_fresh_session_cookie() {
+        let dir = tempdir().unwrap();
+        let cookies = Arc::new(ProfileCookieStore::load(dir.path().join("cookies.dpapi")));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = listener.local_addr().unwrap().port();
+        let upstream_url = format!("http://127.0.0.1:{up_port}");
+
+        cookies
+            .apply_set_cookies_for_url(
+                "p1",
+                &upstream_url,
+                ["dm_session=old_tok; Path=/; HttpOnly; Max-Age=3600"],
+            )
+            .unwrap();
+
+        let (req_arrived_tx, req_arrived_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_401_tx, release_401_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let upstream_srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let _ = req_arrived_tx.send(());
+            let _ = release_401_rx.await;
+            let body = r#"{"error":"Unauthorized"}"#;
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+
+        let gw = start_gateway(Arc::clone(&cookies), Arc::new(MemoryAssets), None, Some(0))
+            .await
+            .unwrap();
+        gw.set_active_upstream(Some(ActiveUpstream {
+            profile_id: "p1".into(),
+            base_url: upstream_url.clone(),
+        }));
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot = client.get(gw.bootstrap_url("/")).send().await.unwrap();
+        let gw_cookie = boot
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        // Fire an in-flight request that will receive 401 after generation advances
+        let stats_url = format!("{}/api/v1/stats", gw.origin());
+        let client_clone = client.clone();
+        let gw_cookie_clone = gw_cookie.clone();
+        let inflight = tokio::spawn(async move {
+            client_clone
+                .get(stats_url)
+                .header(header::COOKIE, gw_cookie_clone)
+                .send()
+                .await
+                .unwrap()
+        });
+
+        req_arrived_rx.await.unwrap();
+
+        // Advance generation (e.g. password change / re-login) and write a fresh session cookie
+        gw.bump_upstream_generation();
+        cookies
+            .apply_set_cookies_for_url(
+                "p1",
+                &upstream_url,
+                ["dm_session=fresh_tok; Path=/; HttpOnly; Max-Age=3600"],
+            )
+            .unwrap();
+
+        // Release stale 401 response
+        let _ = release_401_tx.send(());
+        let resp = inflight.await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Fresh cookie MUST survive untouched
+        assert_eq!(
+            cookies
+                .cookie_header_for_url("p1", &format!("{upstream_url}/api/v1/stats"))
+                .as_deref(),
+            Some("dm_session=fresh_tok")
+        );
+
+        upstream_srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn gateway_reuses_preferred_port_and_falls_back_when_occupied() {
+        let dir = tempdir().unwrap();
+        let cookies = Arc::new(ProfileCookieStore::load(dir.path().join("cookies.dpapi")));
+
+        // Pick a currently free high port and release it so start_gateway can bind it directly
+        let probe_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let preferred_port = probe_listener.local_addr().unwrap().port();
+        drop(probe_listener);
+
+        let gw1 = start_gateway(
+            Arc::clone(&cookies),
+            Arc::new(MemoryAssets),
+            None,
+            Some(preferred_port),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            gw1.port, preferred_port,
+            "gateway should bind exact preferred port when available"
+        );
+
+        // While preferred_port is occupied by gw1, a second gateway requesting preferred_port falls back cleanly
+        let gw2 = start_gateway(
+            Arc::clone(&cookies),
+            Arc::new(MemoryAssets),
+            None,
+            Some(preferred_port),
+        )
+        .await
+        .unwrap();
+        assert_ne!(gw2.port, preferred_port);
+        assert!(gw2.port >= 1024);
     }
 }

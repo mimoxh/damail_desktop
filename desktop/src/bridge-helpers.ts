@@ -279,6 +279,25 @@ export function extractOtpPreview(text: string): string | null {
   return null;
 }
 
+/** Unified placeholder for server URL inputs across Login and Server Connection pages. */
+export const SERVER_URL_PLACEHOLDER = 'https://mail.example.com';
+
+/** Check whether a hostname refers to the local loopback interface. */
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host.endsWith('.localhost');
+}
+
+/** Return true when a server URL uses unencrypted `http://` to a non-loopback remote host. */
+export function isInsecureRemoteHttpUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** Validate a server URL client-side before sending to Rust probe. */
 export function validateServerUrlInput(raw: string): { ok: true; url: string } | { ok: false; error: string } {
   const trimmed = raw.trim();

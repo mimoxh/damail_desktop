@@ -15,6 +15,7 @@ use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -271,6 +272,19 @@ impl JobObjectGuard {
     fn assign_pid(&self, _pid: u32) -> Result<(), String> {
         Ok(())
     }
+
+    /// Assign `root_pid` and any already-spawned descendant processes (e.g. PostgreSQL worker processes)
+    /// into this Job Object so kernel cleanup leaves zero orphan processes on crash/kill.
+    fn assign_process_tree(&self, root_pid: u32) -> Result<(), String> {
+        if root_pid == 0 {
+            return Err("无效的进程 PID (0)".into());
+        }
+        self.assign_pid(root_pid)?;
+        for child_pid in win::list_descendant_pids(root_pid) {
+            let _ = self.assign_pid(child_pid);
+        }
+        Ok(())
+    }
 }
 
 impl Drop for JobObjectGuard {
@@ -487,33 +501,80 @@ pub fn sanitize_log_line(line: &str, secrets: &[&str]) -> String {
     out
 }
 
+/// Validate and normalize a user-supplied 64-char hex master key (returns lowercase hex).
+pub fn validate_master_key_hex(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 64 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        Ok(trimmed.to_ascii_lowercase())
+    } else {
+        Err("主密钥格式无效：请输入 64 位十六进制字符".into())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MasterKeyLoadError {
+    /// Existing key file could not be decrypted by the current Windows user account.
+    DecryptFailed(String),
+    Other(String),
+}
+
+impl MasterKeyLoadError {
+    pub fn into_message(self) -> String {
+        match self {
+            Self::DecryptFailed(m) | Self::Other(m) => m,
+        }
+    }
+
+    pub fn stage(&self) -> &'static str {
+        match self {
+            Self::DecryptFailed(_) => "master_key_decrypt_failed",
+            Self::Other(_) => "secrets",
+        }
+    }
+}
+
 /// Load or create DPAPI-encrypted `master_key.dpapi` (64 lowercase hex chars). Never writes plaintext `master.key`.
-pub fn ensure_dpapi_master_key(standalone_dir: &Path) -> Result<String, String> {
+pub fn ensure_dpapi_master_key_detailed(standalone_dir: &Path) -> Result<String, MasterKeyLoadError> {
     let path = standalone_dir.join("master_key.dpapi");
     if path.exists() {
-        let raw = fs::read(&path).map_err(|e| format!("读取主密钥文件失败: {e}"))?;
-        let plain = dpapi_decrypt(&raw)?;
+        let raw = fs::read(&path)
+            .map_err(|e| MasterKeyLoadError::Other(format!("读取主密钥文件失败: {e}")))?;
+        let plain = dpapi_decrypt(&raw).map_err(|_| {
+            MasterKeyLoadError::DecryptFailed(
+                "无法使用当前 Windows 账户解密已有主密钥，请在「服务连接 → 数据与主密钥」中导入备份主密钥后重试。".into(),
+            )
+        })?;
         let key = String::from_utf8(plain)
-            .map_err(|_| "主密钥文件格式受损".to_string())?
+            .map_err(|_| MasterKeyLoadError::Other("主密钥文件格式受损".to_string()))?
             .trim()
             .to_string();
-        if key.len() == 64 && key.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Ok(key);
-        }
-        return Err("主密钥长度无效（预期 64 位十六进制字符）".into());
+        return validate_master_key_hex(&key).map_err(MasterKeyLoadError::Other);
     }
 
     fs::create_dir_all(standalone_dir)
-        .map_err(|e| format!("创建本机引擎目录失败: {e}"))?;
+        .map_err(|e| MasterKeyLoadError::Other(format!("创建本机引擎目录失败: {e}")))?;
     let key = generate_master_key_hex();
-    let encrypted = dpapi_encrypt(key.as_bytes())?;
+    let encrypted = dpapi_encrypt(key.as_bytes()).map_err(MasterKeyLoadError::Other)?;
     let tmp = path.with_extension("dpapi.tmp");
-    fs::write(&tmp, encrypted).map_err(|e| format!("写入主密钥临时文件失败: {e}"))?;
-    if let Err(err) = win::atomic_replace_file(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
+    win::write_file_atomic(&path, &tmp, &encrypted).map_err(MasterKeyLoadError::Other)?;
     Ok(key)
+}
+
+/// Load or create DPAPI-encrypted `master_key.dpapi` (64 lowercase hex chars). Never writes plaintext `master.key`.
+pub fn ensure_dpapi_master_key(standalone_dir: &Path) -> Result<String, String> {
+    ensure_dpapi_master_key_detailed(standalone_dir).map_err(MasterKeyLoadError::into_message)
+}
+
+/// Import a user-backed-up 64-hex master key and re-encrypt it with the current Windows account via DPAPI.
+pub fn import_dpapi_master_key(standalone_dir: &Path, raw_key: &str) -> Result<String, String> {
+    let normalized = validate_master_key_hex(raw_key)?;
+    fs::create_dir_all(standalone_dir)
+        .map_err(|e| format!("创建本机引擎目录失败: {e}"))?;
+    let path = standalone_dir.join("master_key.dpapi");
+    let encrypted = dpapi_encrypt(normalized.as_bytes())?;
+    let tmp = path.with_extension("dpapi.tmp");
+    win::write_file_atomic(&path, &tmp, &encrypted)?;
+    Ok(normalized)
 }
 
 /// Load or create DPAPI-encrypted `pg_pass.dpapi` (32-char URL-safe alphanumeric).
@@ -536,12 +597,129 @@ pub fn ensure_dpapi_pg_password(standalone_dir: &Path) -> Result<String, String>
     let pass = generate_url_safe_password(32);
     let encrypted = dpapi_encrypt(pass.as_bytes())?;
     let tmp = path.with_extension("dpapi.tmp");
-    fs::write(&tmp, encrypted).map_err(|e| format!("写入数据库密钥临时文件失败: {e}"))?;
-    if let Err(err) = win::atomic_replace_file(&tmp, &path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
+    win::write_file_atomic(&path, &tmp, &encrypted)?;
     Ok(pass)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PgdataInitState {
+    AlreadyInitialized,
+    NeedsInit,
+}
+
+const PG_CLUSTER_SUBDIRS: &[&str] = &[
+    "base",
+    "global",
+    "pg_commit_ts",
+    "pg_dynshmem",
+    "pg_logical",
+    "pg_multixact",
+    "pg_notify",
+    "pg_replslot",
+    "pg_serial",
+    "pg_snapshots",
+    "pg_stat",
+    "pg_stat_tmp",
+    "pg_subtrans",
+    "pg_tblspc",
+    "pg_twophase",
+    "pg_wal",
+    "pg_xact",
+];
+
+fn dir_contains_any_file_or_pg_subdir(dir: &Path) -> Result<bool, String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("读取数据目录 {} 失败: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("遍历数据目录失败: {e}"))?;
+        let path = entry.path();
+        let file_name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        let meta = entry
+            .metadata()
+            .map_err(|e| format!("检查数据目录项失败: {e}"))?;
+        if meta.is_file() || meta.file_type().is_symlink() {
+            return Ok(true);
+        }
+        if meta.is_dir() {
+            if PG_CLUSTER_SUBDIRS.contains(&file_name.as_str()) {
+                return Ok(true);
+            }
+            if dir_contains_any_file_or_pg_subdir(&path)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn remove_only_empty_subdirs(dir: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|e| format!("读取数据目录 {} 失败: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("遍历数据目录失败: {e}"))?;
+        let path = entry.path();
+        if path.is_dir() {
+            remove_only_empty_subdirs(&path)?;
+            fs::remove_dir(&path)
+                .map_err(|e| format!("清理空目录 {} 失败: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Inspect `pgdata_dir` safely before running `initdb`.
+/// Never recursively wipes a non-empty data directory when `PG_VERSION` is missing!
+pub fn check_pgdata_ready_for_initdb(pgdata_dir: &Path) -> Result<PgdataInitState, String> {
+    if pgdata_dir.join("PG_VERSION").exists() {
+        return Ok(PgdataInitState::AlreadyInitialized);
+    }
+    if !pgdata_dir.exists() {
+        return Ok(PgdataInitState::NeedsInit);
+    }
+    if dir_contains_any_file_or_pg_subdir(pgdata_dir)? {
+        return Err(
+            "检测到本地数据目录存在已有数据文件但缺少 PG_VERSION 标记，为防止误删数据已中止自动初始化。请先打开数据目录备份并检查后再处理。".into(),
+        );
+    }
+    // Safe: directory contains zero files and zero PostgreSQL subdirectories; remove only harmless empty dirs.
+    remove_only_empty_subdirs(pgdata_dir)?;
+    Ok(PgdataInitState::NeedsInit)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StalePidAction {
+    StopRunning,
+    RemoveStalePid,
+    KeepAndLogOnly,
+}
+
+/// Narrow `heal_stale_postgres` decision:
+/// - `pg_ctl status` exit 0 -> running instance, stop cleanly
+/// - `pg_ctl status` exit 3 -> explicitly not running, safe to remove stale `postmaster.pid`
+/// - Any other exit code or spawn failure -> NEVER delete `postmaster.pid`, log only
+pub fn decide_stale_pid_action(status_code: Result<Option<i32>, &str>) -> StalePidAction {
+    match status_code {
+        Ok(Some(0)) => StalePidAction::StopRunning,
+        Ok(Some(3)) => StalePidAction::RemoveStalePid,
+        _ => StalePidAction::KeepAndLogOnly,
+    }
+}
+
+/// Parse the postmaster PID from the first line of `<pgdata>/postmaster.pid`.
+pub fn read_postmaster_pid(pgdata_dir: &Path) -> Option<u32> {
+    let raw = fs::read_to_string(pgdata_dir.join("postmaster.pid")).ok()?;
+    raw.lines().next()?.trim().parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+fn read_server_pid_file(path: &Path) -> Option<u32> {
+    let raw = fs::read_to_string(path).ok()?;
+    raw.lines().next()?.trim().parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+fn write_server_pid_file(path: &Path, pid: u32) {
+    if pid > 0 {
+        let _ = fs::write(path, format!("{pid}\n"));
+    }
 }
 
 /// Compute recursive disk usage of a directory (best-effort; returns 0 on missing dir).
@@ -635,13 +813,26 @@ impl LogStore {
     }
 }
 
-struct RunningHandles {
-    node_child: Child,
-    node_stdin: Option<ChildStdin>,
-    _job: Option<JobObjectGuard>,
+struct StartingHandles {
     pgdata_dir: PathBuf,
     pg_ctl_exe: PathBuf,
     pg_bin_dir: PathBuf,
+    runtime_root: PathBuf,
+    server_pid_file: PathBuf,
+    pg_job: Option<JobObjectGuard>,
+    node_pid: Option<u32>,
+    node_job: Option<JobObjectGuard>,
+}
+
+struct RunningHandles {
+    node_child: Child,
+    node_stdin: Option<ChildStdin>,
+    node_job: Option<JobObjectGuard>,
+    pg_job: Option<JobObjectGuard>,
+    pgdata_dir: PathBuf,
+    pg_ctl_exe: PathBuf,
+    pg_bin_dir: PathBuf,
+    server_pid_file: PathBuf,
     port: u16,
     pg_port: u16,
     pid: u32,
@@ -655,7 +846,9 @@ pub struct StandaloneManager {
     lifecycle_lock: tokio::sync::Mutex<()>,
     status: Arc<Mutex<StandaloneStatus>>,
     logs: Arc<Mutex<LogStore>>,
+    starting: Arc<Mutex<Option<StartingHandles>>>,
     running: Arc<Mutex<Option<RunningHandles>>>,
+    exit_requested: Arc<AtomicBool>,
     on_status_change: Mutex<Option<StatusCallback>>,
 }
 
@@ -667,7 +860,9 @@ impl StandaloneManager {
             lifecycle_lock: tokio::sync::Mutex::new(()),
             status: Arc::new(Mutex::new(StandaloneStatus::Stopped)),
             logs: Arc::new(Mutex::new(LogStore::default())),
+            starting: Arc::new(Mutex::new(None)),
             running: Arc::new(Mutex::new(None)),
+            exit_requested: Arc::new(AtomicBool::new(false)),
             on_status_change: Mutex::new(None),
         }
     }
@@ -723,6 +918,24 @@ impl StandaloneManager {
         ensure_dpapi_master_key(&base_dir)
     }
 
+    pub fn import_master_key(&self, custom_dir: Option<&str>, raw_key: &str) -> Result<(), String> {
+        if self.running.lock().unwrap().is_some() || self.starting.lock().unwrap().is_some() {
+            return Err("请先停止本机服务后再导入主密钥".into());
+        }
+        let base_dir = self.resolve_data_dir(custom_dir);
+        import_dpapi_master_key(&base_dir, raw_key)?;
+        self.push_log("engine", "Master key imported and re-encrypted for current Windows user.");
+        let should_reset_error = matches!(
+            &*self.status.lock().unwrap(),
+            StandaloneStatus::Error { stage, .. }
+                if stage == "master_key_decrypt_failed" || stage == "secrets"
+        );
+        if should_reset_error {
+            self.set_status(StandaloneStatus::Stopped);
+        }
+        Ok(())
+    }
+
     fn set_status(&self, next: StandaloneStatus) {
         *self.status.lock().unwrap() = next.clone();
         if let Some(cb) = self.on_status_change.lock().unwrap().as_ref() {
@@ -734,6 +947,27 @@ impl StandaloneManager {
         self.logs.lock().unwrap().push(source, line);
     }
 
+    fn cleanup_starting_state(&self) {
+        if let Some(mut starting) = self.starting.lock().unwrap().take() {
+            drop(starting.node_job.take());
+            if let Some(node_pid) = starting.node_pid {
+                let _ = win::terminate_pid_if_matches(
+                    node_pid,
+                    Some(&starting.runtime_root),
+                    "node.exe",
+                );
+            }
+            let _ = fs::remove_file(&starting.server_pid_file);
+            self.stop_postgres_blocking(
+                &starting.pg_ctl_exe,
+                &starting.pgdata_dir,
+                &starting.pg_bin_dir,
+            );
+            // Drop pg_job strictly AFTER graceful pg_ctl stop completes.
+            drop(starting.pg_job.take());
+        }
+    }
+
     /// Start the standalone PostgreSQL 17 + DaMail Node.js 22 stack.
     /// Idempotent when already running on the same port.
     pub async fn start(
@@ -742,7 +976,28 @@ impl StandaloneManager {
         custom_dir: Option<&str>,
     ) -> Result<StandaloneStatus, String> {
         let _guard = self.lifecycle_lock.lock().await;
-        let port = validate_standalone_port(configured_port)?;
+        self.start_inner(configured_port, custom_dir).await
+    }
+
+    async fn start_inner(
+        &self,
+        configured_port: u16,
+        custom_dir: Option<&str>,
+    ) -> Result<StandaloneStatus, String> {
+        if self.exit_requested.load(Ordering::SeqCst) {
+            return Err("应用正在退出，已取消本机服务启动".into());
+        }
+
+        let port = match validate_standalone_port(configured_port) {
+            Ok(p) => p,
+            Err(err) => {
+                self.set_status(StandaloneStatus::Error {
+                    stage: "invalid_port".into(),
+                    message: err.clone(),
+                });
+                return Err(err);
+            }
+        };
 
         // If already running on the requested port and child process is still alive, return immediately.
         {
@@ -775,6 +1030,7 @@ impl StandaloneManager {
         let pgdata_dir = base_dir.join("pgdata");
         let mail_data_dir = base_dir.join("data");
         let logs_dir = base_dir.join("logs");
+        let server_pid_file = base_dir.join("server.pid");
 
         // Pre-flight port availability check before touching PG
         if !is_loopback_port_available(port) {
@@ -802,14 +1058,16 @@ impl StandaloneManager {
             }
         }
 
-        let master_key = match ensure_dpapi_master_key(&base_dir) {
+        let master_key = match ensure_dpapi_master_key_detailed(&base_dir) {
             Ok(k) => k,
             Err(e) => {
+                let stage = e.stage().to_string();
+                let msg = e.into_message();
                 self.set_status(StandaloneStatus::Error {
-                    stage: "secrets".into(),
-                    message: e.clone(),
+                    stage,
+                    message: msg.clone(),
                 });
-                return Err(e);
+                return Err(msg);
             }
         };
         let pg_pass = match ensure_dpapi_pg_password(&base_dir) {
@@ -844,94 +1102,98 @@ impl StandaloneManager {
         let safe_pg_log = pg_safe_path(&logs_dir).join("postgres.log");
         let pg_path_env = build_pg_path_env(&runtime.pg_bin);
 
-        // Initialize PostgreSQL cluster on first launch
-        if !pgdata_dir.join("PG_VERSION").exists() {
-            self.push_log("pg", "First launch detected; initializing PostgreSQL 17 cluster...");
-            // Clean any partial leftovers in pgdata from a previously interrupted initdb
-            if let Ok(entries) = fs::read_dir(&pgdata_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_dir() {
-                        let _ = fs::remove_dir_all(&p);
-                    } else {
-                        let _ = fs::remove_file(&p);
-                    }
-                }
+        // Initialize PostgreSQL cluster on first launch (strictly refusing to wipe non-empty pgdata missing PG_VERSION)
+        match check_pgdata_ready_for_initdb(&pgdata_dir) {
+            Ok(PgdataInitState::AlreadyInitialized) => {}
+            Err(msg) => {
+                self.push_log("pg", &msg);
+                self.set_status(StandaloneStatus::Error {
+                    stage: "pgdata_corrupt".into(),
+                    message: msg.clone(),
+                });
+                return Err(msg);
             }
+            Ok(PgdataInitState::NeedsInit) => {
+                self.push_log("pg", "First launch detected; initializing PostgreSQL 17 cluster...");
 
-            let pw_guard = match TempSecretFile::create(&base_dir, &pg_pass) {
-                Ok(g) => g,
-                Err(e) => {
-                    self.set_status(StandaloneStatus::Error {
-                        stage: "initdb".into(),
-                        message: e.clone(),
-                    });
-                    return Err(e);
-                }
-            };
-            let safe_pw_path = pg_safe_path(pw_guard.path());
+                let pw_guard = match TempSecretFile::create(&base_dir, &pg_pass) {
+                    Ok(g) => g,
+                    Err(e) => {
+                        self.set_status(StandaloneStatus::Error {
+                            stage: "initdb".into(),
+                            message: e.clone(),
+                        });
+                        return Err(e);
+                    }
+                };
+                let safe_pw_path = pg_safe_path(pw_guard.path());
 
-            let init_out = new_hidden_tokio_cmd(&runtime.initdb_exe)
-                .env("PATH", &pg_path_env)
-                .env("PGCLIENTENCODING", "UTF8")
-                .env("LC_MESSAGES", "C")
-                .arg("-D")
-                .arg(&safe_pgdata)
-                .arg("--username=damail")
-                .arg("--encoding=UTF8")
-                .arg("--locale=C")
-                .arg("--auth-local=scram-sha-256")
-                .arg("--auth-host=scram-sha-256")
-                .arg(format!("--pwfile={}", safe_pw_path.display()))
-                .arg("--no-instructions")
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .await;
+                let init_out = new_hidden_tokio_cmd(&runtime.initdb_exe)
+                    .env("PATH", &pg_path_env)
+                    .env("PGCLIENTENCODING", "UTF8")
+                    .env("LC_MESSAGES", "C")
+                    .arg("-D")
+                    .arg(&safe_pgdata)
+                    .arg("--username=damail")
+                    .arg("--encoding=UTF8")
+                    .arg("--locale=C")
+                    .arg("--auth-local=scram-sha-256")
+                    .arg("--auth-host=scram-sha-256")
+                    .arg(format!("--pwfile={}", safe_pw_path.display()))
+                    .arg("--no-instructions")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .output()
+                    .await;
 
-            // Explicitly destroy temporary password file right away (even before inspecting output)
-            drop(pw_guard);
+                // Explicitly destroy temporary password file right away (even before inspecting output)
+                drop(pw_guard);
 
-            match init_out {
-                Ok(out) if out.status.success() => {
-                    self.push_log("pg", "PostgreSQL 17 cluster initialized successfully.");
-                    // Harden postgresql.conf for local-only loopback operation
-                    let conf_path = pgdata_dir.join("postgresql.conf");
-                    if let Ok(mut f) = OpenOptions::new().append(true).open(&conf_path) {
-                        let _ = writeln!(
-                            f,
-                            "\n# DaMail Desktop Standalone defaults\nlisten_addresses = '127.0.0.1'\nshared_buffers = 64MB\nmax_connections = 32\nlogging_collector = off\nlog_timezone = 'UTC'\ntimezone = 'UTC'\n"
+                match init_out {
+                    Ok(out) if out.status.success() => {
+                        self.push_log("pg", "PostgreSQL 17 cluster initialized successfully.");
+                        // Harden postgresql.conf for local-only loopback operation
+                        let conf_path = pgdata_dir.join("postgresql.conf");
+                        if let Ok(mut f) = OpenOptions::new().append(true).open(&conf_path) {
+                            let _ = writeln!(
+                                f,
+                                "\n# DaMail Desktop Standalone defaults\nlisten_addresses = '127.0.0.1'\nshared_buffers = 64MB\nmax_connections = 32\nlogging_collector = off\nlog_timezone = 'UTC'\ntimezone = 'UTC'\n"
+                            );
+                        }
+                    }
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let stdout = String::from_utf8_lossy(&out.stdout);
+                        for line in stdout.lines().chain(stderr.lines()) {
+                            self.push_log("pg", line);
+                        }
+                        let msg = format!(
+                            "初始化本地数据库失败（exit {:?}）：{}",
+                            out.status.code(),
+                            stderr.lines().last().unwrap_or("请查看引擎日志")
                         );
+                        self.set_status(StandaloneStatus::Error {
+                            stage: "initdb".into(),
+                            message: msg.clone(),
+                        });
+                        return Err(msg);
                     }
-                }
-                Ok(out) => {
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    for line in stdout.lines().chain(stderr.lines()) {
-                        self.push_log("pg", line);
+                    Err(e) => {
+                        let msg = format!("无法启动数据库初始化程序：{e}");
+                        self.push_log("pg", &msg);
+                        self.set_status(StandaloneStatus::Error {
+                            stage: "initdb".into(),
+                            message: msg.clone(),
+                        });
+                        return Err(msg);
                     }
-                    let msg = format!(
-                        "初始化本地 PostgreSQL 17 数据库失败（exit {:?}）：{}",
-                        out.status.code(),
-                        stderr.lines().last().unwrap_or("请查看引擎日志")
-                    );
-                    self.set_status(StandaloneStatus::Error {
-                        stage: "initdb".into(),
-                        message: msg.clone(),
-                    });
-                    return Err(msg);
-                }
-                Err(e) => {
-                    let msg = format!("无法启动 initdb.exe：{e}");
-                    self.push_log("pg", &msg);
-                    self.set_status(StandaloneStatus::Error {
-                        stage: "initdb".into(),
-                        message: msg.clone(),
-                    });
-                    return Err(msg);
                 }
             }
+        }
+
+        if self.exit_requested.load(Ordering::SeqCst) {
+            return Err("应用正在退出，已取消本机服务启动".into());
         }
 
         // Stage 2: Crash self-healing & Start PostgreSQL 17
@@ -949,6 +1211,19 @@ impl StandaloneManager {
                 return Err(e);
             }
         };
+
+        // Register StartingHandles BEFORE invoking `pg_ctl start` so any app exit mid-startup
+        // reliably stops PostgreSQL and Node.js via `stop_blocking_for_exit`.
+        *self.starting.lock().unwrap() = Some(StartingHandles {
+            pgdata_dir: pgdata_dir.clone(),
+            pg_ctl_exe: runtime.pg_ctl_exe.clone(),
+            pg_bin_dir: runtime.pg_bin.clone(),
+            runtime_root: runtime.root.clone(),
+            server_pid_file: server_pid_file.clone(),
+            pg_job: None,
+            node_pid: None,
+            node_job: None,
+        });
 
         self.push_log(
             "pg",
@@ -983,9 +1258,10 @@ impl StandaloneManager {
                 self.push_log("pg", &format!("PostgreSQL 17 started on 127.0.0.1:{pg_port}"));
             }
             Ok(st) => {
+                self.cleanup_starting_state();
                 self.ingest_pg_log_tail(&pg_log_file, 25);
                 let msg = format!(
-                    "启动本地 PostgreSQL 17 失败（exit {:?}），请查看引擎日志",
+                    "启动本地数据库失败（exit {:?}），请查看运行日志",
                     st.code()
                 );
                 self.set_status(StandaloneStatus::Error {
@@ -995,7 +1271,8 @@ impl StandaloneManager {
                 return Err(msg);
             }
             Err(e) => {
-                let msg = format!("无法启动 pg_ctl.exe：{e}");
+                self.cleanup_starting_state();
+                let msg = format!("无法启动本地数据库进程：{e}");
                 self.push_log("pg", &msg);
                 self.set_status(StandaloneStatus::Error {
                     stage: "pg_start".into(),
@@ -1005,12 +1282,42 @@ impl StandaloneManager {
             }
         }
 
+        // Immediately bind postmaster + child workers to a dedicated Job Object (`pg_job`)
+        // so crashes/Task Manager kills never leave an orphan `postgres.exe` holding `$INSTDIR`.
+        let pg_job = match JobObjectGuard::create() {
+            Ok(j) => {
+                if let Some(pg_pid) = read_postmaster_pid(&pgdata_dir) {
+                    if let Err(err) = j.assign_process_tree(pg_pid) {
+                        self.push_log("pg", &format!("Warning: {err}"));
+                    }
+                }
+                Some(j)
+            }
+            Err(err) => {
+                self.push_log("pg", &format!("Warning: {err}"));
+                None
+            }
+        };
+
+        {
+            let mut st_guard = self.starting.lock().unwrap();
+            if self.exit_requested.load(Ordering::SeqCst) || st_guard.is_none() {
+                drop(st_guard);
+                self.stop_postgres_blocking(&runtime.pg_ctl_exe, &pgdata_dir, &runtime.pg_bin);
+                drop(pg_job);
+                return Err("应用正在退出，已中止本机服务启动".into());
+            }
+            if let Some(ref mut starting) = *st_guard {
+                starting.pg_job = pg_job;
+            }
+        }
+
         // Confirm pg_isready
         if let Err(err) = self
             .wait_for_pg_ready(&runtime, &pg_path_env, pg_port, Duration::from_secs(12))
             .await
         {
-            self.stop_postgres_blocking(&runtime.pg_ctl_exe, &pgdata_dir, &runtime.pg_bin);
+            self.cleanup_starting_state();
             self.set_status(StandaloneStatus::Error {
                 stage: "pg_ready".into(),
                 message: err.clone(),
@@ -1024,12 +1331,17 @@ impl StandaloneManager {
             .await
         {
             self.ingest_pg_log_tail(&pg_log_file, 20);
-            self.stop_postgres_blocking(&runtime.pg_ctl_exe, &pgdata_dir, &runtime.pg_bin);
+            self.cleanup_starting_state();
             self.set_status(StandaloneStatus::Error {
                 stage: "createdb".into(),
                 message: err.clone(),
             });
             return Err(err);
+        }
+
+        if self.exit_requested.load(Ordering::SeqCst) {
+            self.cleanup_starting_state();
+            return Err("应用正在退出，已中止本机服务启动".into());
         }
 
         // Stage 3: Spawn DaMail Node.js 22 Server via standalone-bootstrap.mjs
@@ -1058,6 +1370,9 @@ impl StandaloneManager {
             .env("DATABASE_URL", &database_url)
             .env("DATA_DIR", &mail_data_dir)
             .env("MASTER_KEY", &master_key)
+            // Disable embedded server's Docker-oriented update checker so desktop-side update check
+            // (`updates.rs`) is the single authoritative source against `mimoxh/damail_desktop`.
+            .env("UPDATE_CHECK", "false")
             .env("UPDATE_REPO", DESKTOP_REPO)
             .env("NODE_ENV", "production")
             .env("NO_COLOR", "1")
@@ -1069,9 +1384,9 @@ impl StandaloneManager {
         let mut node_child = match node_cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let msg = format!("启动内置 Node.js 服务端失败：{e}");
+                let msg = format!("启动本机服务进程失败：{e}");
                 self.push_log("server", &msg);
-                self.stop_postgres_blocking(&runtime.pg_ctl_exe, &pgdata_dir, &runtime.pg_bin);
+                self.cleanup_starting_state();
                 self.set_status(StandaloneStatus::Error {
                     stage: "node_spawn".into(),
                     message: msg.clone(),
@@ -1081,7 +1396,8 @@ impl StandaloneManager {
         };
 
         let pid = node_child.id().unwrap_or(0);
-        let job = match JobObjectGuard::create() {
+        write_server_pid_file(&server_pid_file, pid);
+        let node_job = match JobObjectGuard::create() {
             Ok(j) => {
                 if pid > 0 {
                     if let Err(err) = j.assign_pid(pid) {
@@ -1095,6 +1411,22 @@ impl StandaloneManager {
                 None
             }
         };
+
+        {
+            let mut st_guard = self.starting.lock().unwrap();
+            if self.exit_requested.load(Ordering::SeqCst) || st_guard.is_none() {
+                drop(st_guard);
+                let _ = node_child.start_kill();
+                drop(node_job);
+                let _ = fs::remove_file(&server_pid_file);
+                self.cleanup_starting_state();
+                return Err("应用正在退出，已中止本机服务启动".into());
+            }
+            if let Some(ref mut starting) = *st_guard {
+                starting.node_pid = if pid > 0 { Some(pid) } else { None };
+                starting.node_job = node_job;
+            }
+        }
 
         let node_stdin = node_child.stdin.take();
         if let Some(stdout) = node_child.stdout.take() {
@@ -1126,8 +1458,7 @@ impl StandaloneManager {
             drop(node_stdin);
             let _ = node_child.kill().await;
             let _ = node_child.wait().await;
-            drop(job);
-            self.stop_postgres_blocking(&runtime.pg_ctl_exe, &pgdata_dir, &runtime.pg_bin);
+            self.cleanup_starting_state();
             self.set_status(StandaloneStatus::Error {
                 stage: "server_ready".into(),
                 message: err.clone(),
@@ -1135,33 +1466,62 @@ impl StandaloneManager {
             return Err(err);
         }
 
-        let started_at = now_epoch_secs();
-        let mcp_url = format!("http://127.0.0.1:{port}/mcp");
-        *self.running.lock().unwrap() = Some(RunningHandles {
-            node_child,
-            node_stdin,
-            _job: job,
-            pgdata_dir,
-            pg_ctl_exe: runtime.pg_ctl_exe,
-            pg_bin_dir: runtime.pg_bin,
-            port,
-            pg_port,
-            pid,
-        });
-
-        let running_status = StandaloneStatus::Running {
-            port,
-            pg_port,
-            pid,
-            mcp_url,
-            started_at,
+        // Atomically transition from Starting -> Running (abort & clean up if app exit began in the meantime)
+        let taken_starting = {
+            let mut st_guard = self.starting.lock().unwrap();
+            if self.exit_requested.load(Ordering::SeqCst) {
+                st_guard.take()
+            } else {
+                let taken = st_guard.take();
+                if let Some(mut s) = taken {
+                    *self.running.lock().unwrap() = Some(RunningHandles {
+                        node_child,
+                        node_stdin,
+                        node_job: s.node_job.take(),
+                        pg_job: s.pg_job.take(),
+                        pgdata_dir,
+                        pg_ctl_exe: runtime.pg_ctl_exe,
+                        pg_bin_dir: runtime.pg_bin,
+                        server_pid_file,
+                        port,
+                        pg_port,
+                        pid,
+                    });
+                    let started_at = now_epoch_secs();
+                    let mcp_url = format!("http://127.0.0.1:{port}/mcp");
+                    drop(st_guard);
+                    let running_status = StandaloneStatus::Running {
+                        port,
+                        pg_port,
+                        pid,
+                        mcp_url,
+                        started_at,
+                    };
+                    self.push_log(
+                        "engine",
+                        &format!("DaMail standalone engine ready (PID={pid}, HTTP=127.0.0.1:{port}, PG=127.0.0.1:{pg_port})"),
+                    );
+                    self.set_status(running_status.clone());
+                    return Ok(running_status);
+                }
+                None
+            }
         };
-        self.push_log(
-            "engine",
-            &format!("DaMail standalone engine ready (PID={pid}, HTTP=127.0.0.1:{port}, PG=127.0.0.1:{pg_port})"),
-        );
-        self.set_status(running_status.clone());
-        Ok(running_status)
+
+        // App exit raced right as readiness succeeded: tear down everything cleanly.
+        drop(node_stdin);
+        let _ = node_child.kill().await;
+        let _ = node_child.wait().await;
+        if let Some(mut s) = taken_starting {
+            drop(s.node_job.take());
+            let _ = fs::remove_file(&s.server_pid_file);
+            self.stop_postgres_blocking(&s.pg_ctl_exe, &s.pgdata_dir, &s.pg_bin_dir);
+            drop(s.pg_job.take());
+        } else {
+            let _ = fs::remove_file(&server_pid_file);
+            self.stop_postgres_blocking(&runtime.pg_ctl_exe, &pgdata_dir, &runtime.pg_bin);
+        }
+        Err("应用正在退出，已中止本机服务启动".into())
     }
 
     /// Gracefully stop Node.js server (stdin EOF -> SIGINT -> full drain) then PostgreSQL (`pg_ctl stop -m fast`).
@@ -1171,76 +1531,88 @@ impl StandaloneManager {
         self.status()
     }
 
-    /// Restart the standalone engine cleanly (used when changing port or user clicks Restart).
+    /// Restart the standalone engine cleanly while holding `lifecycle_lock` continuously across
+    /// `stop + start` so concurrent lifecycle calls cannot interleave.
     pub async fn restart(
         &self,
         configured_port: u16,
         custom_dir: Option<&str>,
     ) -> Result<StandaloneStatus, String> {
-        {
-            let _guard = self.lifecycle_lock.lock().await;
-            self.stop_inner().await;
-        }
-        self.start(configured_port, custom_dir).await
+        let _guard = self.lifecycle_lock.lock().await;
+        self.stop_inner().await;
+        self.start_inner(configured_port, custom_dir).await
     }
 
     /// Synchronous, idempotent shutdown hook invoked during `RunEvent::Exit` to guarantee
-    /// zero lingering `node.exe` or `postgres.exe` processes when the desktop app terminates.
+    /// zero lingering `node.exe` or `postgres.exe` processes whether the engine is `Running` or mid-`Starting`.
     pub fn stop_blocking_for_exit(&self) {
-        let taken = self.running.lock().unwrap().take();
-        let Some(mut handles) = taken else {
-            return;
-        };
+        self.exit_requested.store(true, Ordering::SeqCst);
 
-        self.push_log("engine", "App exiting: shutting down standalone engine...");
+        let taken_running = self.running.lock().unwrap().take();
+        if let Some(mut handles) = taken_running {
+            self.push_log("engine", "App exiting: shutting down standalone engine...");
 
-        // 1. Signal Node.js graceful SIGINT via stdin command + EOF
-        if let Some(mut stdin) = handles.node_stdin.take() {
-            let _ = tauri::async_runtime::block_on(async {
-                let _ = stdin.write_all(b"SHUTDOWN\n").await;
-                let _ = stdin.flush().await;
-                let _ = stdin.shutdown().await;
-            });
-            drop(stdin);
-        }
-
-        // Wait up to 5 seconds for Node.js to exit cleanly
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut exited = false;
-        while Instant::now() < deadline {
-            match handles.node_child.try_wait() {
-                Ok(Some(_)) => {
-                    exited = true;
-                    break;
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(80)),
-                Err(_) => break,
+            // 1. Signal Node.js graceful SIGINT via stdin command + EOF
+            if let Some(mut stdin) = handles.node_stdin.take() {
+                let _ = tauri::async_runtime::block_on(async {
+                    let _ = stdin.write_all(b"SHUTDOWN\n").await;
+                    let _ = stdin.flush().await;
+                    let _ = stdin.shutdown().await;
+                });
+                drop(stdin);
             }
-        }
-        if !exited {
-            let _ = handles.node_child.start_kill();
-            let kill_deadline = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < kill_deadline {
-                if matches!(handles.node_child.try_wait(), Ok(Some(_))) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-        drop(handles._job);
 
-        // 2. Cleanly stop PostgreSQL 17 (`pg_ctl stop -m fast -w -t 10`)
-        self.stop_postgres_blocking(
-            &handles.pg_ctl_exe,
-            &handles.pgdata_dir,
-            &handles.pg_bin_dir,
-        );
-        *self.status.lock().unwrap() = StandaloneStatus::Stopped;
+            // Wait up to 5 seconds for Node.js to exit cleanly
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut exited = false;
+            while Instant::now() < deadline {
+                match handles.node_child.try_wait() {
+                    Ok(Some(_)) => {
+                        exited = true;
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(80)),
+                    Err(_) => break,
+                }
+            }
+            if !exited {
+                let _ = handles.node_child.start_kill();
+                let kill_deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < kill_deadline {
+                    if matches!(handles.node_child.try_wait(), Ok(Some(_))) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            drop(handles.node_job.take());
+            let _ = fs::remove_file(&handles.server_pid_file);
+
+            // 2. Cleanly stop PostgreSQL 17 (`pg_ctl stop -m fast -w -t 20`), THEN drop pg_job
+            self.stop_postgres_blocking(
+                &handles.pg_ctl_exe,
+                &handles.pgdata_dir,
+                &handles.pg_bin_dir,
+            );
+            drop(handles.pg_job.take());
+            *self.status.lock().unwrap() = StandaloneStatus::Stopped;
+        }
+
+        // 3. Also shut down any in-progress startup (`initdb` / `pg_ctl start` / `wait_for_server_ready`)
+        if self.starting.lock().unwrap().is_some() {
+            self.push_log(
+                "engine",
+                "App exiting during standalone startup: stopping in-flight local engine...",
+            );
+            self.cleanup_starting_state();
+            *self.status.lock().unwrap() = StandaloneStatus::Stopped;
+        }
     }
 
     async fn stop_inner(&self) {
         let taken = self.running.lock().unwrap().take();
         let Some(mut handles) = taken else {
+            self.cleanup_starting_state();
             self.set_status(StandaloneStatus::Stopped);
             return;
         };
@@ -1283,9 +1655,10 @@ impl StandaloneManager {
             let _ = handles.node_child.kill().await;
             let _ = handles.node_child.wait().await;
         }
-        drop(handles._job);
+        drop(handles.node_job.take());
+        let _ = fs::remove_file(&handles.server_pid_file);
 
-        // 2. Stop PostgreSQL cleanly on blocking thread
+        // 2. Stop PostgreSQL cleanly on blocking thread BEFORE dropping pg_job
         let pg_ctl = handles.pg_ctl_exe.clone();
         let pgdata = handles.pgdata_dir.clone();
         let pg_bin = handles.pg_bin_dir.clone();
@@ -1294,6 +1667,7 @@ impl StandaloneManager {
         })
         .await
         .unwrap_or_else(|e| Err(e.to_string()));
+        drop(handles.pg_job.take());
 
         match stop_msg {
             Ok(()) => self.push_log("pg", "PostgreSQL 17 stopped cleanly."),
@@ -1327,8 +1701,13 @@ impl StandaloneManager {
             .output()
             .await;
 
-        match status_out {
-            Ok(out) if out.status.success() => {
+        let action = match &status_out {
+            Ok(out) => decide_stale_pid_action(Ok(out.status.code())),
+            Err(_) => decide_stale_pid_action(Err("spawn failed")),
+        };
+
+        match action {
+            StalePidAction::StopRunning => {
                 self.push_log(
                     "pg",
                     "Detected lingering PostgreSQL instance on this pgdata; stopping cleanly before restart...",
@@ -1343,20 +1722,39 @@ impl StandaloneManager {
                     .arg("fast")
                     .arg("-w")
                     .arg("-t")
-                    .arg("10")
+                    .arg("15")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .output()
                     .await;
             }
-            _ => {
+            StalePidAction::RemoveStalePid => {
                 self.push_log(
                     "pg",
-                    "Detected stale postmaster.pid from previous unexpected shutdown; removing lock file.",
+                    "pg_ctl status returned 3 (not running); removing stale postmaster.pid lock file.",
                 );
                 let _ = fs::remove_file(&pid_file);
             }
+            StalePidAction::KeepAndLogOnly => match status_out {
+                Ok(out) => {
+                    self.push_log(
+                        "pg",
+                        &format!(
+                            "pg_ctl status returned unexpected exit code {:?}; preserving postmaster.pid without blind deletion.",
+                            out.status.code()
+                        ),
+                    );
+                }
+                Err(e) => {
+                    self.push_log(
+                        "pg",
+                        &format!(
+                            "Failed to execute pg_ctl status ({e}); preserving postmaster.pid without blind deletion."
+                        ),
+                    );
+                }
+            },
         }
     }
 
@@ -1463,6 +1861,9 @@ impl StandaloneManager {
         let deadline = Instant::now() + timeout;
 
         while Instant::now() < deadline {
+            if self.exit_requested.load(Ordering::SeqCst) {
+                return Err("应用正在退出，已中止启动等待".into());
+            }
             if let Ok(Some(exit_status)) = node_child.try_wait() {
                 let tail = self
                     .logs()
@@ -1541,7 +1942,7 @@ fn stop_postgres_sync(
         .arg("fast")
         .arg("-w")
         .arg("-t")
-        .arg("10")
+        .arg("20")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1589,6 +1990,51 @@ fn stop_postgres_sync(
         }
     }
     Ok(())
+}
+
+/// Headless, zero-window shutdown entry used by `damail-desktop.exe --shutdown-engine`
+/// (invoked by NSIS `PREINSTALL` / `PREUNINSTALL` hooks before replacing or deleting files).
+/// Strictly limits any process termination to bundled runtime binaries under `runtime.root`
+/// and uses `CREATE_NO_WINDOW` for every subprocess. Returns `0` on clean stop / no-op, `1` on error.
+pub fn shutdown_engine_headless(config_dir: &Path, custom_data_dir: Option<&str>) -> i32 {
+    let default_standalone_dir = config_dir.join("standalone");
+    let standalone_dir = custom_data_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or(default_standalone_dir);
+    let standalone_dir = strip_windows_verbatim_prefix(&standalone_dir);
+    let pgdata_dir = standalone_dir.join("pgdata");
+    let server_pid_file = standalone_dir.join("server.pid");
+
+    let runtime = StandaloneRuntimePaths::discover(None).ok();
+    let runtime_root = runtime.as_ref().map(|r| r.root.as_path());
+
+    // 1. Stop our local Node.js server FIRST (strictly path-verified so we never kill host node.exe)
+    if let Some(pid) = read_server_pid_file(&server_pid_file) {
+        if let Some(root) = runtime_root {
+            let _ = win::terminate_pid_if_matches(pid, Some(root), "node.exe");
+        }
+        let _ = fs::remove_file(&server_pid_file);
+    }
+    if let Some(root) = runtime_root {
+        for pid in win::find_pids_under_dir(root, "node.exe") {
+            let _ = win::terminate_pid_if_matches(pid, Some(root), "node.exe");
+        }
+    }
+
+    // 2. Gracefully stop embedded PostgreSQL via `pg_ctl stop -m fast -w -t 20` (fallback `-m immediate`)
+    if pgdata_dir.join("postmaster.pid").exists() {
+        if let Some(ref rt) = runtime {
+            if stop_postgres_sync(&rt.pg_ctl_exe, &pgdata_dir, &rt.pg_bin).is_err() {
+                return 1;
+            }
+        } else {
+            return 1;
+        }
+    }
+
+    0
 }
 
 #[cfg(test)]
@@ -1728,5 +2174,181 @@ mod tests {
         assert_eq!(json["pgPort"], 55432);
         assert_eq!(json["mcpUrl"], "http://127.0.0.1:8787/mcp");
         assert_eq!(st.running_base_url().as_deref(), Some("http://127.0.0.1:8787"));
+    }
+
+    #[test]
+    fn check_pgdata_refuses_to_wipe_non_empty_dir_missing_pg_version() {
+        let dir = tempdir().unwrap();
+
+        // 1. Missing pgdata dir -> NeedsInit
+        let missing = dir.path().join("missing_pgdata");
+        assert_eq!(
+            check_pgdata_ready_for_initdb(&missing).unwrap(),
+            PgdataInitState::NeedsInit
+        );
+
+        // 2. Empty pgdata dir -> NeedsInit
+        let empty = dir.path().join("empty_pgdata");
+        fs::create_dir_all(&empty).unwrap();
+        assert_eq!(
+            check_pgdata_ready_for_initdb(&empty).unwrap(),
+            PgdataInitState::NeedsInit
+        );
+
+        // 3. Harmless empty subdir -> cleaned safely -> NeedsInit
+        let harmless = dir.path().join("harmless_pgdata");
+        fs::create_dir_all(harmless.join("tmp_empty")).unwrap();
+        assert_eq!(
+            check_pgdata_ready_for_initdb(&harmless).unwrap(),
+            PgdataInitState::NeedsInit
+        );
+        assert!(!harmless.join("tmp_empty").exists());
+
+        // 4. Existing PG_VERSION -> AlreadyInitialized
+        let initialized = dir.path().join("ok_pgdata");
+        fs::create_dir_all(&initialized).unwrap();
+        fs::write(initialized.join("PG_VERSION"), "17\n").unwrap();
+        assert_eq!(
+            check_pgdata_ready_for_initdb(&initialized).unwrap(),
+            PgdataInitState::AlreadyInitialized
+        );
+
+        // 5. Missing PG_VERSION with existing base/ file -> REFUSED and files untouched!
+        let corrupt_with_data = dir.path().join("corrupt_data_pgdata");
+        let base_file = corrupt_with_data.join("base").join("16384").join("mail.dat");
+        fs::create_dir_all(base_file.parent().unwrap()).unwrap();
+        fs::write(&base_file, b"precious-user-mail").unwrap();
+        let err = check_pgdata_ready_for_initdb(&corrupt_with_data).unwrap_err();
+        assert!(err.contains("PG_VERSION"));
+        assert_eq!(fs::read(&base_file).unwrap(), b"precious-user-mail");
+
+        // 6. Missing PG_VERSION with empty `global/` PG directory -> REFUSED and untouched!
+        let corrupt_global = dir.path().join("corrupt_global_pgdata");
+        fs::create_dir_all(corrupt_global.join("global")).unwrap();
+        assert!(check_pgdata_ready_for_initdb(&corrupt_global).is_err());
+        assert!(corrupt_global.join("global").exists());
+    }
+
+    #[test]
+    fn decide_stale_pid_action_only_deletes_on_exit_code_3() {
+        assert_eq!(decide_stale_pid_action(Ok(Some(0))), StalePidAction::StopRunning);
+        assert_eq!(decide_stale_pid_action(Ok(Some(3))), StalePidAction::RemoveStalePid);
+        assert_eq!(decide_stale_pid_action(Ok(Some(1))), StalePidAction::KeepAndLogOnly);
+        assert_eq!(decide_stale_pid_action(Ok(Some(4))), StalePidAction::KeepAndLogOnly);
+        assert_eq!(decide_stale_pid_action(Ok(None)), StalePidAction::KeepAndLogOnly);
+        assert_eq!(
+            decide_stale_pid_action(Err("access denied")),
+            StalePidAction::KeepAndLogOnly
+        );
+    }
+
+    #[test]
+    fn master_key_import_export_roundtrip_and_decrypt_failure_recovery() {
+        let dir = tempdir().unwrap();
+
+        // Reject malformed keys
+        assert!(validate_master_key_hex("too-short").is_err());
+        assert!(validate_master_key_hex(&"z".repeat(64)).is_err());
+
+        // Import uppercase 64-hex key -> normalized lowercase & DPAPI-encrypted
+        let raw_upper = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF";
+        let expected_lower = raw_upper.to_ascii_lowercase();
+        let imported = import_dpapi_master_key(dir.path(), raw_upper).unwrap();
+        assert_eq!(imported, expected_lower);
+        assert_eq!(ensure_dpapi_master_key(dir.path()).unwrap(), expected_lower);
+
+        // Corrupt / other-Windows-account ciphertext -> classified as DecryptFailed (`master_key_decrypt_failed`)
+        fs::write(dir.path().join("master_key.dpapi"), b"DMCOOK1\0not-valid-dpapi-blob").unwrap();
+        let err = ensure_dpapi_master_key_detailed(dir.path()).unwrap_err();
+        assert_eq!(err.stage(), "master_key_decrypt_failed");
+
+        // Recover via import_master_key on StandaloneManager -> resets error & decrypts cleanly
+        let mgr = StandaloneManager::new(dir.path().to_path_buf(), None);
+        mgr.set_status(StandaloneStatus::Error {
+            stage: "master_key_decrypt_failed".into(),
+            message: err.into_message(),
+        });
+        mgr.import_master_key(None, &expected_lower).unwrap();
+        assert_eq!(mgr.status(), StandaloneStatus::Stopped);
+        assert_eq!(mgr.export_master_key(None).unwrap(), expected_lower);
+    }
+
+    fn create_stub_runtime_dir(root: &Path) {
+        for rel in [
+            "node/node.exe",
+            "standalone-bootstrap.mjs",
+            "server/index.js",
+            "pgsql/bin/initdb.exe",
+            "pgsql/bin/pg_ctl.exe",
+            "pgsql/bin/pg_isready.exe",
+            "pgsql/bin/createdb.exe",
+            "pgsql/bin/postgres.exe",
+            "pgsql/lib/pg_trgm.dll",
+            "pgsql/share/postgres.bki",
+        ] {
+            let p = root.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"stub").unwrap();
+        }
+        fs::create_dir_all(root.join("server/drizzle")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn restart_port_conflict_sets_error_status_and_preserves_original_config_port() {
+        let dir = tempdir().unwrap();
+        let res_dir = dir.path().join("res");
+        create_stub_runtime_dir(&res_dir.join("standalone"));
+
+        let data_dir = dir.path().join("data");
+        let cfg_path = dir.path().join("desktop-config.json");
+        let mut cfg = crate::config::DesktopConfig::default();
+        cfg.standalone.port = 8787;
+        cfg.save(&cfg_path).unwrap();
+
+        let occupied = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+
+        let mgr = StandaloneManager::new(data_dir, Some(res_dir));
+        let res = mgr.restart(busy_port, None).await;
+        assert!(res.is_err());
+        match mgr.status() {
+            StandaloneStatus::Error { stage, .. } => assert_eq!(stage, "port_conflict"),
+            other => panic!("expected Error(port_conflict) after failed restart, got {other:?}"),
+        }
+
+        // Original config port remains untouched because persistence only happens after startup succeeds
+        let reloaded = crate::config::DesktopConfig::load(&cfg_path);
+        assert_eq!(reloaded.standalone.port, 8787);
+    }
+
+    #[test]
+    fn stop_blocking_for_exit_cleans_in_flight_starting_state() {
+        let dir = tempdir().unwrap();
+        let pid_file = dir.path().join("server.pid");
+        fs::write(&pid_file, "999999\n").unwrap();
+
+        let mgr = StandaloneManager::new(dir.path().to_path_buf(), None);
+        *mgr.starting.lock().unwrap() = Some(StartingHandles {
+            pgdata_dir: dir.path().join("pgdata"),
+            pg_ctl_exe: dir.path().join("pg_ctl.exe"),
+            pg_bin_dir: dir.path().to_path_buf(),
+            runtime_root: dir.path().to_path_buf(),
+            server_pid_file: pid_file.clone(),
+            pg_job: None,
+            node_pid: None,
+            node_job: None,
+        });
+
+        mgr.stop_blocking_for_exit();
+        assert!(mgr.exit_requested.load(Ordering::SeqCst));
+        assert!(mgr.starting.lock().unwrap().is_none());
+        assert!(!pid_file.exists());
+        assert_eq!(mgr.status(), StandaloneStatus::Stopped);
+    }
+
+    #[test]
+    fn shutdown_engine_headless_is_idempotent_when_idle() {
+        let dir = tempdir().unwrap();
+        assert_eq!(shutdown_engine_headless(dir.path(), None), 0);
     }
 }

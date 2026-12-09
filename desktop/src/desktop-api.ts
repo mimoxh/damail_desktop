@@ -80,7 +80,9 @@ export const desktopApi = {
     invokeDesktop<ShortcutSettings>('register_global_shortcut', { enabled, shortcut }),
   checkUpdates: () => invokeDesktop<DesktopUpdateInfo>('check_desktop_updates'),
   openExternalUrl: (url: string) => invokeDesktop<void>('open_external_url', { url }),
-  copyText: (text: string) => invokeDesktop<void>('copy_text', { text }),
+  copyText: (text: string, autoClearSecs?: number) =>
+    invokeDesktop<void>('copy_text', { text, autoClearSecs: autoClearSecs ?? null }),
+  dismissConfigRecoveryNotice: () => invokeDesktop<void>('dismiss_config_recovery_notice'),
   syncMailSnapshot: (snapshot: MailSnapshot) =>
     invokeDesktop<RecentOtpEntry[]>('sync_mail_snapshot', { snapshot }),
   sendTestNotification: (kind: 'verification' | 'newMail') =>
@@ -107,5 +109,7 @@ export const desktopApi = {
   standaloneUpdatePort: (port: number) =>
     invokeDesktop<DesktopConfig>('standalone_update_port', { port }),
   standaloneExportMasterKey: () => invokeDesktop<string>('standalone_export_master_key'),
+  standaloneImportMasterKey: (key: string) =>
+    invokeDesktop<void>('standalone_import_master_key', { key }),
   standaloneOpenDataDir: () => invokeDesktop<void>('standalone_open_data_dir'),
 };

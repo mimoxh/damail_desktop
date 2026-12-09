@@ -23,6 +23,7 @@ import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useLocale } from '@web/i18n';
 import { desktopApi } from '../desktop-api';
 import { DESKTOP_ROUTES } from '../desktop-nav';
+import { APP_COMMIT } from '../lib/about-desktop';
 import type { CloseBehavior, DesktopState, DesktopUpdateInfo } from '../types';
 
 const DEFAULT_SHORTCUT = 'Alt+Shift+M';
@@ -261,6 +262,7 @@ export function DesktopSettingsPage({
                   DaMail Desktop
                 </Typography.Text>
                 <Tag style={{ marginInlineEnd: 0 }}>v{desktopState.desktopVersion}</Tag>
+                {APP_COMMIT && <Tag style={{ marginInlineEnd: 0 }}>{APP_COMMIT}</Tag>}
               </Flex>
               <Space wrap>
                 <Button

@@ -78,6 +78,7 @@ export interface DesktopConfig {
   notifications: NotificationSettings;
   shortcuts: ShortcutSettings;
   standalone: StandaloneReservation;
+  gatewayPort?: number | null;
 }
 
 export interface RecentOtpEntry {
@@ -127,6 +128,7 @@ export interface DesktopState {
   activeServerUrl: string | null;
   activeProfileName: string | null;
   standalone: StandaloneInfo;
+  configRecoveryNotice: string | null;
 }
 
 export interface WindowStatePayload {
@@ -137,6 +139,7 @@ export interface WindowStatePayload {
 export interface ServerProbeResult {
   ok: boolean;
   normalizedUrl: string;
+  redirectedUrl?: string | null;
   isDamail: boolean;
   latencyMs: number;
   needsSetup: boolean | null;
@@ -153,6 +156,7 @@ export interface DesktopUpdateInfo {
   hasUpdate: boolean;
   releaseUrl: string | null;
   releaseNotes: string | null;
+  publishedAt?: string | null;
   error: string | null;
 }
 

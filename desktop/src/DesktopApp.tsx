@@ -1,6 +1,6 @@
 import { DisconnectOutlined, WarningOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Button, Flex, Result, Space, Spin, Typography } from 'antd';
+import { App, Button, Flex, Result, Space, Spin, Typography } from 'antd';
 import { Component, Fragment, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { api, type CurrentUser } from '@web/api';
@@ -26,12 +26,10 @@ import { SecurityModePage } from '@web/pages/ai/security/ModePage';
 import { SecurityRulesPage } from '@web/pages/ai/security/RulesPage';
 import { SecurityTrustedPage } from '@web/pages/ai/security/TrustedPage';
 import { DeliveriesPage } from '@web/pages/notify/DeliveriesPage';
-import { AboutPage } from '@web/pages/settings/AboutPage';
 import { AccountsPage } from '@web/pages/settings/AccountsPage';
 import { ApiKeysPage } from '@web/pages/settings/ApiKeysPage';
 import { AppearancePage } from '@web/pages/settings/AppearancePage';
 import { AuditLogsPage } from '@web/pages/settings/AuditLogsPage';
-import { ChangelogPage } from '@web/pages/settings/ChangelogPage';
 import { LanguagePage } from '@web/pages/settings/LanguagePage';
 import { McpConnectPage } from '@web/pages/settings/McpConnectPage';
 import { McpAuthorizationsPage, McpOAuthSettingsPage } from '@web/pages/settings/McpOAuthPages';
@@ -39,7 +37,9 @@ import { OAuthAppsPage } from '@web/pages/settings/OAuthAppsPage';
 import { ProxiesPage } from '@web/pages/settings/ProxiesPage';
 import { clearNonAuthQueries } from './cache-helpers';
 import { DESKTOP_ROUTES } from './desktop-nav';
+import { DesktopAboutPage } from './components/DesktopAboutPage';
 import { DesktopAuthPage } from './components/DesktopAuthPage';
+import { DesktopChangelogPage } from './components/DesktopChangelogPage';
 import { DesktopNotificationsPage } from './components/DesktopNotificationsPage';
 import { DesktopSettingsNavPortal } from './components/DesktopSettingsNavPortal';
 import { DesktopSettingsPage } from './components/DesktopSettingsPage';
@@ -140,11 +140,13 @@ export function DesktopApp() {
 let lastObservedServerUrl: string | null | undefined = undefined;
 
 function DesktopMainApp() {
+  const { message, notification } = App.useApp();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
   const [switchingServer, setSwitchingServer] = useState(false);
   const [skipAutoStartStandalone, setSkipAutoStartStandalone] = useState(false);
+  const shownRecoveryNoticeRef = useRef<string | null>(null);
 
   const refreshDesktopState = useCallback(async () => {
     if (!hasTauri()) return;
@@ -160,9 +162,30 @@ function DesktopMainApp() {
     void refreshDesktopState();
   }, [refreshDesktopState]);
 
+  // One-time lightweight notice when a corrupt config.json was backed up and defaults restored
+  useEffect(() => {
+    const backupFile = desktopState?.configRecoveryNotice;
+    if (!backupFile || shownRecoveryNoticeRef.current === backupFile) return;
+    shownRecoveryNoticeRef.current = backupFile;
+    const isZh = getLocale() === 'zh-CN';
+    notification.warning({
+      key: 'desktop-config-recovery',
+      duration: 10,
+      title: isZh ? '配置文件已恢复默认设置' : 'Configuration restored to defaults',
+      description: isZh
+        ? `原配置文件读取异常，已自动备份为 ${backupFile}，请重新检查服务连接与偏好设置。`
+        : `The previous configuration file could not be read and was backed up as ${backupFile}. Please verify your server settings.`,
+    });
+    if (hasTauri()) {
+      void desktopApi.dismissConfigRecoveryNotice().catch(() => {});
+    }
+  }, [desktopState?.configRecoveryNotice, notification]);
+
   useEffect(() => {
     if (!hasTauri()) return;
+    let disposed = false;
     let unlisten: (() => void) | null = null;
+    let unlistenConfigErr: (() => void) | null = null;
     void listenDesktop<StandaloneStatus>('desktop:standalone-status', (nextStatus) => {
       setDesktopState((prev) =>
         prev
@@ -181,12 +204,23 @@ function DesktopMainApp() {
         void refreshDesktopState();
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    void listenDesktop<string>('desktop:config-save-error', (errMsg) => {
+      if (errMsg) {
+        message.error(errMsg);
+      }
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlistenConfigErr = fn;
     });
     return () => {
+      disposed = true;
       unlisten?.();
+      unlistenConfigErr?.();
     };
-  }, [refreshDesktopState]);
+  }, [message, refreshDesktopState]);
 
   const activeServerUrl = desktopState?.activeServerUrl ?? null;
 
@@ -390,8 +424,8 @@ function DesktopMainApp() {
                 <Route path="/settings/api" element={<ApiKeysPage />} />
                 <Route path="/settings/mcp-oauth" element={<McpOAuthSettingsPage />} />
                 <Route path="/settings/mcp-authorizations" element={<McpAuthorizationsPage />} />
-                <Route path="/settings/about" element={<AboutPage />} />
-                <Route path="/settings/changelog" element={<ChangelogPage />} />
+                <Route path="/settings/about" element={<DesktopAboutPage desktopState={desktopState} />} />
+                <Route path="/settings/changelog" element={<DesktopChangelogPage desktopState={desktopState} />} />
                 <Route path="/audit" element={<AuditLogsPage />} />
                 <Route path="/ai/models" element={<AiSettingsPage />} />
                 <Route path="/ai/analysis" element={<AnalysisPage />} />

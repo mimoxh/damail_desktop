@@ -7,6 +7,7 @@ import {
   DownOutlined,
   ExclamationCircleFilled,
   FileTextOutlined,
+  ImportOutlined,
   LockOutlined,
   PlayCircleOutlined,
   ReloadOutlined,
@@ -16,20 +17,25 @@ import {
   WarningFilled,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { Button, Drawer, Dropdown, Flex, Form, Input, InputNumber, Segmented, Space, Tag, Typography } from 'antd';
+import { Alert, App, Button, Drawer, Dropdown, Flex, Form, Input, InputNumber, Modal, Segmented, Space, Tag, Typography } from 'antd';
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { api, ApiError } from '@web/api';
 import { getLocale, t } from '@web/i18n';
 import { LangSwitch, LogoMark } from '@web/pages/auth/AuthForm';
 import { fmtLeft, type ErrorKind, type Phase } from '@web/pages/auth/useAuthSubmit';
 import '@web/pages/auth/auth.css';
-import { validateServerUrlInput } from '../bridge-helpers';
+import {
+  isInsecureRemoteHttpUrl,
+  SERVER_URL_PLACEHOLDER,
+  validateServerUrlInput,
+} from '../bridge-helpers';
 import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi } from '../desktop-api';
 import {
   formatStandaloneStatusLabel,
   isStandaloneBusy,
   shouldAutoStartStandalone,
+  validateMasterKeyInput,
   validateStandalonePortInput,
 } from '../standalone-helpers';
 import type { ConnectionMode, DesktopState, ServerProbeResult, ServerProfile } from '../types';
@@ -132,10 +138,12 @@ export function DesktopAuthPage({
   onRefreshDesktopState,
   onEntered,
 }: DesktopAuthPageProps) {
+  const { message, modal } = App.useApp();
   const qc = useQueryClient();
   const word = useTypewriter(t.auth.typeWords);
   const [form] = Form.useForm<FormValues>();
   const shakeRef = useRef<HTMLDivElement>(null);
+  const confirmedHttpUrlsRef = useRef<Set<string>>(new Set());
 
   const profiles = desktopState.config.profiles;
   const initialProfile =
@@ -156,6 +164,9 @@ export function DesktopAuthPage({
   const [startingStandalone, setStartingStandalone] = useState(false);
   const [logsDrawerOpen, setLogsDrawerOpen] = useState(false);
   const [engineLogs, setEngineLogs] = useState<string[]>([]);
+  const [importKeyModalOpen, setImportKeyModalOpen] = useState(false);
+  const [importKeyInput, setImportKeyInput] = useState('');
+  const [importingKey, setImportingKey] = useState(false);
 
   const [forceCredentials, setForceCredentials] = useState(false);
   const [phase, setPhase] = useState<Phase>('idle');
@@ -412,8 +423,63 @@ export function DesktopAuthPage({
     onEntered?.();
   };
 
+  const confirmInsecureHttpIfNeeded = useCallback(
+    async (targetUrl: string): Promise<boolean> => {
+      if (!isInsecureRemoteHttpUrl(targetUrl)) return true;
+      const key = targetUrl.toLowerCase();
+      if (confirmedHttpUrlsRef.current.has(key)) return true;
+      const confirmed = await new Promise<boolean>((resolve) => {
+        modal.confirm({
+          title: zh ? '确认使用未加密连接？' : 'Confirm unencrypted connection?',
+          content: zh
+            ? '当前地址使用明文 HTTP，登录密码与邮件内容可能在同一网络下被看到。建议优先使用 HTTPS，如仅在可信内网使用可继续连接。'
+            : 'This server uses unencrypted HTTP. Your password and mail may be visible on the same network. Continue only on a trusted network.',
+          okText: zh ? '继续连接' : 'Connect Anyway',
+          cancelText: zh ? '取消' : 'Cancel',
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        });
+      });
+      if (confirmed) {
+        confirmedHttpUrlsRef.current.add(key);
+      }
+      return confirmed;
+    },
+    [modal, zh],
+  );
+
+  const handleImportMasterKey = async () => {
+    const checked = validateMasterKeyInput(importKeyInput, zh);
+    if (!checked.ok) {
+      message.error(checked.error);
+      return;
+    }
+    setImportingKey(true);
+    try {
+      await desktopApi.standaloneImportMasterKey(checked.key);
+      await onRefreshDesktopState();
+      setImportKeyModalOpen(false);
+      setImportKeyInput('');
+      setError(null);
+      setPhase('idle');
+      message.success(zh ? '主密钥已导入，正在重新启动本机服务' : 'Master key imported; starting local service');
+      await handleStartStandalone(standalonePortInput);
+    } catch (e) {
+      message.error((e as Error).message || String(e));
+    } finally {
+      setImportingKey(false);
+    }
+  };
+
   const handleQuickEnter = async () => {
     if (phase === 'loading' || phase === 'success') return;
+    if (connMode === 'remote') {
+      const targetUrl = remoteProbe?.ok ? remoteProbe.normalizedUrl : serverUrl.trim();
+      const checked = validateServerUrlInput(targetUrl);
+      if (checked.ok && !(await confirmInsecureHttpIfNeeded(checked.url))) {
+        return;
+      }
+    }
     setPhase('loading');
     setError(null);
     const started = Date.now();
@@ -500,6 +566,9 @@ export function DesktopAuthPage({
     const checked = validateServerUrlInput(rawUrl);
     if (!checked.ok) {
       fail('other', checked.error);
+      return;
+    }
+    if (!(await confirmInsecureHttpIfNeeded(checked.url))) {
       return;
     }
 
@@ -771,25 +840,39 @@ export function DesktopAuthPage({
                           }}
                         />
                       </Space>
-                      <Button
-                        type="primary"
-                        size="small"
-                        icon={standaloneStatus.state === 'error' ? <ReloadOutlined /> : <PlayCircleOutlined />}
-                        loading={standaloneBusy}
-                        onClick={() => void handleStartStandalone(standalonePortInput)}
-                      >
-                        {standaloneErrorStage === 'port_conflict'
-                          ? zh
-                            ? '使用新端口启动'
-                            : 'Start on New Port'
-                          : standaloneStatus.state === 'error'
+                      <Space size={6}>
+                        {standaloneErrorStage === 'master_key_decrypt_failed' && (
+                          <Button
+                            size="small"
+                            icon={<ImportOutlined />}
+                            onClick={() => {
+                              setImportKeyInput('');
+                              setImportKeyModalOpen(true);
+                            }}
+                          >
+                            {zh ? '导入主密钥' : 'Import Key'}
+                          </Button>
+                        )}
+                        <Button
+                          type="primary"
+                          size="small"
+                          icon={standaloneStatus.state === 'error' ? <ReloadOutlined /> : <PlayCircleOutlined />}
+                          loading={standaloneBusy}
+                          onClick={() => void handleStartStandalone(standalonePortInput)}
+                        >
+                          {standaloneErrorStage === 'port_conflict'
                             ? zh
-                              ? '重试启动'
-                              : 'Retry Start'
-                            : zh
-                              ? '启动本机服务'
-                              : 'Start Local Service'}
-                      </Button>
+                              ? '使用新端口启动'
+                              : 'Start on New Port'
+                            : standaloneStatus.state === 'error'
+                              ? zh
+                                ? '重试启动'
+                                : 'Retry Start'
+                              : zh
+                                ? '启动本机服务'
+                                : 'Start Local Service'}
+                        </Button>
+                      </Space>
                     </Flex>
                   )}
 
@@ -948,7 +1031,7 @@ export function DesktopAuthPage({
                 <Input
                   variant="underlined"
                   prefix={<CloudServerOutlined />}
-                  placeholder="http://192.168.1.10:8787 / https://mail.example.com"
+                  placeholder={SERVER_URL_PLACEHOLDER}
                   value={serverUrl}
                   onChange={(e) => {
                     const next = e.target.value;
@@ -1002,15 +1085,36 @@ export function DesktopAuthPage({
                           {remoteProbe.error}
                         </span>
                       </span>
-                      <Button
-                        type="link"
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        style={{ padding: 0, height: 'auto', fontSize: 12 }}
-                        onClick={() => void runRemoteProbe(serverUrl, selectedProfileId)}
-                      >
-                        {zh ? '重试' : 'Retry'}
-                      </Button>
+                      <Space size={6}>
+                        {remoteProbe.redirectedUrl && (
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                            onClick={() => {
+                              const nextUrl = remoteProbe.redirectedUrl!;
+                              setServerUrl(nextUrl);
+                              form.setFieldValue('serverUrl', nextUrl);
+                              const matched = profiles.find(
+                                (p) => p.url.toLowerCase() === nextUrl.toLowerCase(),
+                              );
+                              setSelectedProfileId(matched?.id ?? null);
+                              setForceCredentials(false);
+                            }}
+                          >
+                            {zh ? '改用新地址' : 'Use Redirected'}
+                          </Button>
+                        )}
+                        <Button
+                          type="link"
+                          size="small"
+                          icon={<ReloadOutlined />}
+                          style={{ padding: 0, height: 'auto', fontSize: 12 }}
+                          onClick={() => void runRemoteProbe(serverUrl, selectedProfileId)}
+                        >
+                          {zh ? '重试' : 'Retry'}
+                        </Button>
+                      </Space>
                     </Flex>
                   ) : null}
                 </div>
@@ -1144,6 +1248,56 @@ export function DesktopAuthPage({
           {engineLogs.length > 0 ? engineLogs.join('\n') : zh ? '暂无日志' : 'No logs yet'}
         </pre>
       </Drawer>
+
+      <Modal
+        open={importKeyModalOpen}
+        title={zh ? '导入主密钥' : 'Import Master Key'}
+        onCancel={() => {
+          setImportKeyModalOpen(false);
+          setImportKeyInput('');
+        }}
+        destroyOnHidden
+        footer={
+          <Space size={8}>
+            <Button
+              onClick={() => {
+                setImportKeyModalOpen(false);
+                setImportKeyInput('');
+              }}
+            >
+              {zh ? '取消' : 'Cancel'}
+            </Button>
+            <Button
+              type="primary"
+              loading={importingKey}
+              disabled={!importKeyInput.trim()}
+              onClick={() => void handleImportMasterKey()}
+            >
+              {zh ? '确认导入并启动' : 'Import & Start'}
+            </Button>
+          </Space>
+        }
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 14 }}
+          title={
+            zh
+              ? '导入备份主密钥后将使用当前系统账户重新加密保存，用于恢复迁移后的本地邮箱凭证。'
+              : 'Importing re-encrypts your backup master key under this Windows account to restore migrated mailbox credentials.'
+          }
+        />
+        <Input.TextArea
+          value={importKeyInput}
+          onChange={(e) => setImportKeyInput(e.target.value)}
+          autoSize={{ minRows: 2, maxRows: 3 }}
+          placeholder={
+            zh ? '粘贴 64 位十六进制主密钥' : 'Paste 64-character hexadecimal master key'
+          }
+          style={{ fontFamily: 'var(--ant-font-family-code)', fontSize: 12.5 }}
+        />
+      </Modal>
     </div>
   );
 }

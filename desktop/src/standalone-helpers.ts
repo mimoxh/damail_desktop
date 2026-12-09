@@ -28,6 +28,22 @@ export function validateStandalonePortInput(
   return { ok: true, port: num };
 }
 
+export function validateMasterKeyInput(
+  raw: string,
+  zh = true,
+): { ok: true; key: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return {
+      ok: false,
+      error: zh
+        ? '请输入 64 位十六进制主密钥'
+        : 'Please enter a 64-character hexadecimal master key',
+    };
+  }
+  return { ok: true, key: trimmed.toLowerCase() };
+}
+
 export function shouldAutoStartStandalone(opts: {
   connMode: ConnectionMode;
   statusState: StandaloneStatus['state'];

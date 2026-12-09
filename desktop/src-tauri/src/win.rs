@@ -2,7 +2,7 @@
 //! clipboard write, Win11 DWM rounded corners, portable HKCU AppUserModelID registration,
 //! WebView2 cookie seeding for OAuth popups, WinRT interactive Toast notifications, and taskbar overlay badge.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::url_guard::validate_external_http_url;
 
@@ -111,6 +111,29 @@ pub fn atomic_replace_file(src: &Path, dst: &Path) -> Result<(), String> {
     }
 }
 
+/// Write `data` to a temporary sibling file, flush OS buffers with `sync_all()`,
+/// and atomically replace `dst` using `atomic_replace_file`.
+pub fn write_file_atomic(dst: &Path, tmp: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建目录 {}: {e}", parent.display()))?;
+    }
+    let mut file =
+        std::fs::File::create(tmp).map_err(|e| format!("创建临时文件失败: {e}"))?;
+    if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(tmp);
+        return Err(format!("写入并落盘临时文件失败: {e}"));
+    }
+    drop(file);
+    if let Err(err) = atomic_replace_file(tmp, dst) {
+        let _ = std::fs::remove_file(tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Write plain text to the system clipboard.
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     let mut clipboard =
@@ -118,6 +141,294 @@ pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     clipboard
         .set_text(text.to_string())
         .map_err(|e| format!("写入系统剪贴板失败: {e}"))
+}
+
+/// Core match-before-clear clipboard logic (injectable for deterministic unit testing).
+pub fn clear_clipboard_if_matches_with<R, C>(expected: &str, read_current: R, clear_now: C) -> bool
+where
+    R: FnOnce() -> Option<String>,
+    C: FnOnce(),
+{
+    if expected.is_empty() {
+        return false;
+    }
+    if read_current().as_deref() == Some(expected) {
+        clear_now();
+        return true;
+    }
+    false
+}
+
+/// Clear the system clipboard ONLY if its current plain-text content still equals `expected`.
+/// Prevents overwriting newer text the user copied after copying a sensitive secret.
+pub fn clear_clipboard_if_matches(expected: &str) -> bool {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return false;
+    };
+    let current = clipboard.get_text().ok();
+    clear_clipboard_if_matches_with(
+        expected,
+        || current,
+        || {
+            let _ = clipboard.clear();
+        },
+    )
+}
+
+/// Resolve the per-user roaming config directory matching Tauri v2's `app_config_dir()`
+/// (`%APPDATA%\<identifier>` on Windows) for headless CLI subcommands such as `--shutdown-engine`.
+pub fn resolve_roaming_app_config_dir(identifier: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_RoamingAppData, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+        };
+
+        unsafe {
+            if let Ok(raw) = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None) {
+                let s = raw.to_string().ok();
+                CoTaskMemFree(Some(raw.0 as *const core::ffi::c_void));
+                if let Some(base) = s.filter(|v| !v.is_empty()) {
+                    return Some(PathBuf::from(base).join(identifier));
+                }
+            }
+        }
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join(identifier))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(|base| PathBuf::from(base).join(identifier))
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".config").join(identifier))
+            })
+    }
+}
+
+/// Strictly verify whether `candidate` resides inside `root` (respecting path separator boundaries).
+pub fn is_path_under_dir(candidate: &Path, root: &Path) -> bool {
+    let norm = |p: &Path| -> String {
+        let s = p.to_string_lossy();
+        let stripped = s
+            .strip_prefix(r"\\?\UNC\")
+            .map(|r| format!(r"\\{r}"))
+            .or_else(|| s.strip_prefix(r"\\?\").map(String::from))
+            .unwrap_or_else(|| s.into_owned());
+        stripped
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let root_n = norm(root);
+    let cand_n = norm(candidate);
+    if root_n.is_empty() || cand_n.is_empty() {
+        return false;
+    }
+    cand_n.starts_with(&format!("{root_n}\\"))
+}
+
+/// Enumerate descendant process IDs of `root_pid` using Win32 ToolHelp snapshots.
+#[cfg(target_os = "windows")]
+pub fn list_descendant_pids(root_pid: u32) -> Vec<u32> {
+    use std::collections::{HashMap, VecDeque};
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    if root_pid == 0 {
+        return Vec::new();
+    }
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return Vec::new();
+        };
+        let mut by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                by_parent
+                    .entry(entry.th32ParentProcessID)
+                    .or_default()
+                    .push(entry.th32ProcessID);
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+
+        let mut descendants = Vec::new();
+        let mut queue = VecDeque::new();
+        queue.push_back(root_pid);
+        while let Some(pid) = queue.pop_front() {
+            if let Some(children) = by_parent.get(&pid) {
+                for &child in children {
+                    if child != 0 && child != root_pid && !descendants.contains(&child) {
+                        descendants.push(child);
+                        queue.push_back(child);
+                    }
+                }
+            }
+        }
+        descendants
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_descendant_pids(_root_pid: u32) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Query full executable image path for a running Windows PID.
+#[cfg(target_os = "windows")]
+pub fn query_process_image_path(pid: u32) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = vec![0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(handle);
+        if ok && len > 0 {
+            let os = std::ffi::OsString::from_wide(&buf[..len as usize]);
+            Some(PathBuf::from(os))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn query_process_image_path(_pid: u32) -> Option<PathBuf> {
+    None
+}
+
+/// Terminate `pid` ONLY if its executable filename matches `expected_filename` (case-insensitive)
+/// and (when `allowed_root` is provided) its image path resides strictly inside `allowed_root`.
+#[cfg(target_os = "windows")]
+pub fn terminate_pid_if_matches(
+    pid: u32,
+    allowed_root: Option<&Path>,
+    expected_filename: &str,
+) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
+    };
+
+    let Some(image_path) = query_process_image_path(pid) else {
+        return false;
+    };
+    let name_matches = image_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case(expected_filename))
+        .unwrap_or(false);
+    if !name_matches {
+        return false;
+    }
+    if let Some(root) = allowed_root {
+        if !is_path_under_dir(&image_path, root) {
+            return false;
+        }
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else {
+            return false;
+        };
+        let terminated = TerminateProcess(handle, 0).is_ok();
+        if terminated {
+            let _ = WaitForSingleObject(handle, 3000);
+        }
+        let _ = CloseHandle(handle);
+        terminated
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn terminate_pid_if_matches(
+    _pid: u32,
+    _allowed_root: Option<&Path>,
+    _expected_filename: &str,
+) -> bool {
+    false
+}
+
+/// Enumerate PIDs whose executable filename matches `expected_filename` and whose image path
+/// resides strictly inside `allowed_root`.
+#[cfg(target_os = "windows")]
+pub fn find_pids_under_dir(allowed_root: &Path, expected_filename: &str) -> Vec<u32> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut matched = Vec::new();
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return matched;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let end = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe_name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                if exe_name.eq_ignore_ascii_case(expected_filename) {
+                    if let Some(img) = query_process_image_path(entry.th32ProcessID) {
+                        if is_path_under_dir(&img, allowed_root) {
+                            matched.push(entry.th32ProcessID);
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    matched
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn find_pids_under_dir(_allowed_root: &Path, _expected_filename: &str) -> Vec<u32> {
+    Vec::new()
 }
 
 /// Apply Windows 11 DWM rounded corners (`DWMWCP_ROUND` when windowed, `DWMWCP_DONOTROUND` when maximized).
@@ -1142,5 +1453,54 @@ mod tests {
         assert_eq!(evicted[0].id, 0);
         assert_eq!(q.entries.len(), MAX_LIVE_TOASTS);
         assert_eq!(q.entries.front().unwrap().id, 3);
+    }
+
+    #[test]
+    fn clear_clipboard_if_matches_only_clears_when_unchanged() {
+        let mut cleared = false;
+        assert!(clear_clipboard_if_matches_with(
+            "secret-master-key",
+            || Some("secret-master-key".to_string()),
+            || cleared = true,
+        ));
+        assert!(cleared);
+
+        let mut cleared2 = false;
+        assert!(!clear_clipboard_if_matches_with(
+            "secret-master-key",
+            || Some("user-copied-something-else".to_string()),
+            || cleared2 = true,
+        ));
+        assert!(!cleared2);
+    }
+
+    #[test]
+    fn write_file_atomic_flushes_and_replaces_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("cfg.json");
+        let tmp = dir.path().join("cfg.json.tmp");
+        write_file_atomic(&dst, &tmp, b"v1").unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"v1");
+        assert!(!tmp.exists());
+
+        write_file_atomic(&dst, &tmp, b"v2-updated").unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"v2-updated");
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn is_path_under_dir_enforces_directory_boundary() {
+        assert!(is_path_under_dir(
+            Path::new(r"C:\Users\Alice\AppData\Local\DaMail Desktop\standalone\pgsql\bin\postgres.exe"),
+            Path::new(r"C:\Users\Alice\AppData\Local\DaMail Desktop")
+        ));
+        assert!(!is_path_under_dir(
+            Path::new(r"C:\Users\Alice\AppData\Local\DaMail Desktop 2\standalone\node\node.exe"),
+            Path::new(r"C:\Users\Alice\AppData\Local\DaMail Desktop")
+        ));
+        assert!(!is_path_under_dir(
+            Path::new(r"C:\Program Files\PostgreSQL\17\bin\postgres.exe"),
+            Path::new(r"C:\Users\Alice\AppData\Local\DaMail Desktop")
+        ));
     }
 }

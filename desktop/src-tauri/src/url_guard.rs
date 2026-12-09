@@ -91,6 +91,30 @@ pub fn canonical_origin(url: &Url) -> Option<String> {
     }
 }
 
+/// Extract canonical ASCII origin from a raw or normalized URL string.
+pub fn url_origin(raw_url: &str) -> Option<String> {
+    let parsed = Url::parse(raw_url.trim())
+        .or_else(|_| normalize_server_url(raw_url).and_then(|n| Url::parse(&n).map_err(|_| String::new())))
+        .ok()?;
+    canonical_origin(&parsed)
+}
+
+/// Return true if `raw_url` uses the `https` scheme.
+pub fn is_https_url(raw_url: &str) -> bool {
+    Url::parse(raw_url.trim())
+        .map(|u| u.scheme().eq_ignore_ascii_case("https"))
+        .unwrap_or(false)
+}
+
+/// Check whether a host refers to the local loopback interface (`127.0.0.1`, `localhost`, `::1`).
+pub fn is_loopback_host(host: &str) -> bool {
+    let lower = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    lower == "127.0.0.1"
+        || lower == "localhost"
+        || lower == "::1"
+        || lower.ends_with(".localhost")
+}
+
 /// Strictly check whether `url` belongs to the built-in local loopback gateway origin.
 pub fn is_gateway_origin(url: &Url, gateway_origin: &str) -> bool {
     let Some(caller_origin) = canonical_origin(url) else {

@@ -1,7 +1,8 @@
 //! Configuration model for DaMail Desktop (Mode C: Remote + Phase 2 Standalone slot).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -292,6 +293,10 @@ pub struct DesktopConfig {
     pub window_bounds: Option<WindowBounds>,
     #[serde(default)]
     pub standalone: StandaloneReservation,
+    /// Preferred loopback gateway port persisted across launches so WebView2 keeps a stable origin
+    /// and preserves upstream localStorage preferences (theme, accent, sidebar, search history).
+    #[serde(default)]
+    pub gateway_port: Option<u16>,
 }
 
 fn default_true() -> bool {
@@ -324,33 +329,90 @@ impl Default for DesktopConfig {
             shortcuts: ShortcutSettings::default(),
             window_bounds: None,
             standalone: StandaloneReservation::default(),
+            gateway_port: None,
         }
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigLoadResult {
+    pub config: DesktopConfig,
+    /// Path to the preserved `config.corrupt-<timestamp>.json` backup when loading failed.
+    pub recovered_from_corrupt: Option<PathBuf>,
+}
+
+fn backup_corrupt_config_file(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut candidate = parent.join(format!("config.corrupt-{ts}.json"));
+    let mut seq = 1u32;
+    while candidate.exists() {
+        candidate = parent.join(format!("config.corrupt-{ts}-{seq}.json"));
+        seq += 1;
+    }
+    if fs::rename(path, &candidate).is_ok() {
+        return Some(candidate);
+    }
+    if fs::copy(path, &candidate).is_ok() {
+        let _ = fs::remove_file(path);
+        return Some(candidate);
+    }
+    None
+}
+
 impl DesktopConfig {
-    pub fn load(path: &Path) -> Self {
+    /// Load configuration without modifying disk (used by headless `--shutdown-engine`).
+    pub fn load_readonly(path: &Path) -> Self {
         let Ok(raw) = fs::read_to_string(path) else {
             return Self::default();
         };
         serde_json::from_str::<Self>(&raw).unwrap_or_default()
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建配置目录 {}: {e}", parent.display()))?;
+    /// Load configuration, backing up unreadable/corrupt JSON files to `config.corrupt-<ts>.json`
+    /// instead of silently discarding user data.
+    pub fn load_with_recovery(path: &Path) -> ConfigLoadResult {
+        if !path.exists() {
+            return ConfigLoadResult {
+                config: Self::default(),
+                recovered_from_corrupt: None,
+            };
         }
+        match fs::read_to_string(path).and_then(|raw| {
+            serde_json::from_str::<Self>(&raw)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        }) {
+            Ok(mut cfg) => {
+                if cfg.schema_version == 0 {
+                    cfg.schema_version = default_schema_version();
+                }
+                ConfigLoadResult {
+                    config: cfg,
+                    recovered_from_corrupt: None,
+                }
+            }
+            Err(_) => {
+                let backup = backup_corrupt_config_file(path);
+                ConfigLoadResult {
+                    config: Self::default(),
+                    recovered_from_corrupt: backup,
+                }
+            }
+        }
+    }
+
+    pub fn load(path: &Path) -> Self {
+        Self::load_with_recovery(path).config
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("配置序列化失败: {e}"))?;
         let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, json)
-            .map_err(|e| format!("写入临时配置文件失败: {e}"))?;
-        if let Err(err) = crate::win::atomic_replace_file(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err);
-        }
-        Ok(())
+        crate::win::write_file_atomic(path, &tmp, json.as_bytes())
     }
 
     pub fn active_profile(&self) -> Option<&ServerProfile> {
@@ -415,10 +477,12 @@ mod tests {
             height: 820,
             maximized: false,
         });
+        cfg.gateway_port = Some(43871);
 
         cfg.save(&path).unwrap();
         let loaded = DesktopConfig::load(&path);
         assert_eq!(loaded, cfg);
+        assert_eq!(loaded.gateway_port, Some(43871));
         assert_eq!(loaded.active_profile().unwrap().url, "https://mail.home.lan");
 
         let mut loaded = loaded;
@@ -428,12 +492,25 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_config_falls_back_to_default() {
+    fn corrupt_config_backs_up_original_and_reports_recovery() {
         let dir = tempdir().unwrap();
-        let path = dir.path().join("broken.json");
-        fs::write(&path, "{not valid json").unwrap();
-        let loaded = DesktopConfig::load(&path);
-        assert_eq!(loaded, DesktopConfig::default());
+        let path = dir.path().join("desktop-config.json");
+        let broken_raw = "{not valid json -- user profile data";
+        fs::write(&path, broken_raw).unwrap();
+
+        let res = DesktopConfig::load_with_recovery(&path);
+        assert_eq!(res.config, DesktopConfig::default());
+        let backup = res
+            .recovered_from_corrupt
+            .expect("corrupt config must produce a backup file");
+        assert!(backup.exists(), "backup file must exist on disk");
+        let fname = backup.file_name().unwrap().to_string_lossy();
+        assert!(
+            fname.starts_with("config.corrupt-") && fname.ends_with(".json"),
+            "unexpected backup filename: {fname}"
+        );
+        assert_eq!(fs::read_to_string(&backup).unwrap(), broken_raw);
+        assert!(!path.exists(), "corrupt original should have been moved to backup");
     }
 
     #[test]

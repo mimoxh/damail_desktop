@@ -8,6 +8,7 @@ import {
   EditOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
+  ImportOutlined,
   KeyOutlined,
   PlayCircleOutlined,
   PlusOutlined,
@@ -38,13 +39,18 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useLocale } from '@web/i18n';
-import { validateServerUrlInput } from '../bridge-helpers';
+import {
+  isInsecureRemoteHttpUrl,
+  SERVER_URL_PLACEHOLDER,
+  validateServerUrlInput,
+} from '../bridge-helpers';
 import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi } from '../desktop-api';
 import {
   formatBytes,
   formatStandaloneStatusLabel,
   isStandaloneBusy,
+  validateMasterKeyInput,
   validateStandalonePortInput,
 } from '../standalone-helpers';
 import type { DesktopState, ServerProbeResult, ServerProfile } from '../types';
@@ -76,7 +82,7 @@ export function ServerConnectionPage({
   onBeforeStandaloneStop,
   onSwitchToAuth,
 }: ServerConnectionPageProps) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const qc = useQueryClient();
   const zh = useLocale() === 'zh-CN';
 
@@ -97,6 +103,9 @@ export function ServerConnectionPage({
   const [keyModalOpen, setKeyModalOpen] = useState(false);
   const [exportedKey, setExportedKey] = useState<string | null>(null);
   const [exportingKey, setExportingKey] = useState(false);
+  const [importKeyModalOpen, setImportKeyModalOpen] = useState(false);
+  const [importKeyInput, setImportKeyInput] = useState('');
+  const [importingKey, setImportingKey] = useState(false);
 
   useEffect(() => {
     setPortDraft(desktopState.config.standalone.port);
@@ -157,8 +166,8 @@ export function ServerConnectionPage({
     }
   };
 
-  const handleProbeModal = async () => {
-    const raw = String(profileForm.getFieldValue('url') ?? '');
+  const handleProbeModal = async (overrideUrl?: string) => {
+    const raw = overrideUrl ?? String(profileForm.getFieldValue('url') ?? '');
     const checked = validateServerUrlInput(raw);
     if (!checked.ok) {
       message.error(checked.error);
@@ -177,17 +186,12 @@ export function ServerConnectionPage({
     }
   };
 
-  const handleSaveProfile = async (values: ProfileFormValues) => {
-    const checked = validateServerUrlInput(values.url);
-    if (!checked.ok) {
-      message.error(checked.error);
-      return;
-    }
+  const commitSaveProfile = async (values: ProfileFormValues, normalizedUrl: string) => {
     try {
       await desktopApi.saveProfile({
         id: editingProfile?.id ?? null,
         name: values.name.trim(),
-        url: checked.url,
+        url: normalizedUrl,
         note: values.note?.trim() ?? '',
       });
       await onRefreshDesktopState();
@@ -196,6 +200,30 @@ export function ServerConnectionPage({
     } catch (e) {
       message.error(String(e));
     }
+  };
+
+  const handleSaveProfile = async (values: ProfileFormValues) => {
+    const checked = validateServerUrlInput(values.url);
+    if (!checked.ok) {
+      message.error(checked.error);
+      return;
+    }
+    if (isInsecureRemoteHttpUrl(checked.url)) {
+      const confirmed = await new Promise<boolean>((resolve) => {
+        modal.confirm({
+          title: zh ? '确认使用未加密连接？' : 'Confirm unencrypted connection?',
+          content: zh
+            ? '当前地址使用明文 HTTP，登录密码与邮件内容可能在同一网络下被看到。建议优先使用 HTTPS，如仅在可信内网使用可继续保存。'
+            : 'This address uses unencrypted HTTP. Your password and mail may be visible on the same network. Use HTTPS when possible, or continue on a trusted network.',
+          okText: zh ? '继续保存' : 'Save Anyway',
+          cancelText: zh ? '取消' : 'Cancel',
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        });
+      });
+      if (!confirmed) return;
+    }
+    await commitSaveProfile(values, checked.url);
   };
 
   const handleSwitchProfile = async (p: ServerProfile) => {
@@ -409,6 +437,31 @@ export function ServerConnectionPage({
     }
   };
 
+  const openImportKeyModal = () => {
+    setImportKeyInput('');
+    setImportKeyModalOpen(true);
+  };
+
+  const handleImportMasterKey = async () => {
+    const checked = validateMasterKeyInput(importKeyInput, zh);
+    if (!checked.ok) {
+      message.error(checked.error);
+      return;
+    }
+    setImportingKey(true);
+    try {
+      await desktopApi.standaloneImportMasterKey(checked.key);
+      await onRefreshDesktopState();
+      setImportKeyModalOpen(false);
+      setImportKeyInput('');
+      message.success(zh ? '主密钥已导入并保存' : 'Master key imported and saved');
+    } catch (e) {
+      message.error((e as Error).message || String(e));
+    } finally {
+      setImportingKey(false);
+    }
+  };
+
   const liveOnline = currentProbe ? currentProbe.ok : !serverOffline;
   const portDirty = portDraft !== desktopState.config.standalone.port;
 
@@ -440,11 +493,32 @@ export function ServerConnectionPage({
           <Alert
             type="error"
             showIcon
-            title={zh ? '本机服务异常' : 'Local service error'}
+            title={
+              standaloneStatus.stage === 'master_key_decrypt_failed'
+                ? zh
+                  ? '主密钥无法由当前账户解密'
+                  : 'Master key cannot be decrypted by this account'
+                : zh
+                  ? '本机服务异常'
+                  : 'Local service error'
+            }
             description={standaloneStatus.message}
             action={
-              <Button size="small" onClick={() => void handleOpenLogs()}>
-                {zh ? '运行日志' : 'Service Logs'}
+              <Button
+                size="small"
+                onClick={
+                  standaloneStatus.stage === 'master_key_decrypt_failed'
+                    ? openImportKeyModal
+                    : () => void handleOpenLogs()
+                }
+              >
+                {standaloneStatus.stage === 'master_key_decrypt_failed'
+                  ? zh
+                    ? '导入主密钥'
+                    : 'Import Master Key'
+                  : zh
+                    ? '运行日志'
+                    : 'Service Logs'}
               </Button>
             }
           />
@@ -670,6 +744,23 @@ export function ServerConnectionPage({
                   <Button icon={<FolderOpenOutlined />} onClick={() => void handleOpenDataDir()}>
                     {zh ? '打开目录' : 'Open Folder'}
                   </Button>
+                  <Tooltip
+                    title={
+                      standaloneRunning
+                        ? zh
+                          ? '请先停止本机服务后再导入主密钥'
+                          : 'Stop the local service before importing a master key'
+                        : undefined
+                    }
+                  >
+                    <Button
+                      icon={<ImportOutlined />}
+                      disabled={standaloneRunning || standaloneBusy}
+                      onClick={openImportKeyModal}
+                    >
+                      {zh ? '导入主密钥' : 'Import Master Key'}
+                    </Button>
+                  </Tooltip>
                   <Button
                     icon={<KeyOutlined />}
                     onClick={() => {
@@ -820,14 +911,14 @@ export function ServerConnectionPage({
             label={zh ? '服务器地址' : 'Server URL'}
             rules={[{ required: true, message: zh ? '请填写服务器地址' : 'URL required' }]}
           >
-            <Input placeholder="https://mail.example.com" />
+            <Input placeholder={SERVER_URL_PLACEHOLDER} />
           </Form.Item>
           <Form.Item name="note" label={zh ? '备注（可选）' : 'Note (optional)'} style={{ marginBottom: modalProbe ? 16 : 0 }}>
             <Input placeholder={zh ? '选填' : 'Optional'} />
           </Form.Item>
           {modalProbe && (
             <Alert
-              type={modalProbe.ok ? 'success' : 'error'}
+              type={modalProbe.ok ? 'success' : modalProbe.redirectedUrl ? 'warning' : 'error'}
               showIcon
               title={
                 modalProbe.ok
@@ -835,6 +926,24 @@ export function ServerConnectionPage({
                     ? `连接正常（${modalProbe.latencyMs} ms）`
                     : `Connected (${modalProbe.latencyMs} ms)`
                   : modalProbe.error || (zh ? '无法连接到服务器' : 'Connection failed')
+              }
+              description={
+                modalProbe.redirectedUrl ? (
+                  <Flex align="center" justify="space-between" gap={8} wrap style={{ marginTop: 6 }}>
+                    <Typography.Text code style={{ fontSize: 12 }}>
+                      {modalProbe.redirectedUrl}
+                    </Typography.Text>
+                    <Button
+                      onClick={() => {
+                        const target = modalProbe.redirectedUrl!;
+                        profileForm.setFieldValue('url', target);
+                        void handleProbeModal(target);
+                      }}
+                    >
+                      {zh ? '改用此地址' : 'Use This URL'}
+                    </Button>
+                  </Flex>
+                ) : undefined
               }
             />
           )}
@@ -853,9 +962,12 @@ export function ServerConnectionPage({
               icon={<CopyOutlined />}
               disabled={engineLogs.length === 0}
               onClick={() => {
-                void desktopApi.copyText(engineLogs.join('\n')).then(() => {
-                  message.success(zh ? '日志已复制' : 'Logs copied');
-                });
+                void desktopApi
+                  .copyText(engineLogs.join('\n'))
+                  .then(() => {
+                    message.success(zh ? '日志已复制' : 'Logs copied');
+                  })
+                  .catch((e) => message.error(String(e)));
               }}
             >
               {zh ? '复制' : 'Copy'}
@@ -886,9 +998,16 @@ export function ServerConnectionPage({
                 type="primary"
                 icon={<CopyOutlined />}
                 onClick={() => {
-                  void desktopApi.copyText(exportedKey).then(() => {
-                    message.success(zh ? '主密钥已复制' : 'Master key copied');
-                  });
+                  void desktopApi
+                    .copyText(exportedKey, 60)
+                    .then(() => {
+                      message.success(
+                        zh
+                          ? '主密钥已复制（60 秒后自动清空剪贴板）'
+                          : 'Master key copied (clipboard clears in 60s)',
+                      );
+                    })
+                    .catch((e) => message.error(String(e)));
                 }}
               >
                 {zh ? '复制主密钥' : 'Copy Master Key'}
@@ -930,6 +1049,57 @@ export function ServerConnectionPage({
             style={{ fontFamily: 'var(--ant-font-family-code)', fontSize: 12.5 }}
           />
         )}
+      </Modal>
+
+      {/* Master Key Import & Recovery Modal */}
+      <Modal
+        open={importKeyModalOpen}
+        title={zh ? '导入主密钥' : 'Import Master Key'}
+        onCancel={() => {
+          setImportKeyModalOpen(false);
+          setImportKeyInput('');
+        }}
+        destroyOnHidden
+        footer={
+          <Space size={8}>
+            <Button
+              onClick={() => {
+                setImportKeyModalOpen(false);
+                setImportKeyInput('');
+              }}
+            >
+              {zh ? '取消' : 'Cancel'}
+            </Button>
+            <Button
+              type="primary"
+              loading={importingKey}
+              disabled={!importKeyInput.trim()}
+              onClick={() => void handleImportMasterKey()}
+            >
+              {zh ? '确认导入' : 'Import'}
+            </Button>
+          </Space>
+        }
+      >
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 14 }}
+          title={
+            zh
+              ? '导入主密钥将用当前系统账户重新加密保存，用于恢复重装系统或迁移数据目录后的已有邮箱凭证。'
+              : 'Importing re-encrypts the master key under your current Windows account to restore migrated mailbox credentials.'
+          }
+        />
+        <Input.TextArea
+          value={importKeyInput}
+          onChange={(e) => setImportKeyInput(e.target.value)}
+          autoSize={{ minRows: 2, maxRows: 3 }}
+          placeholder={
+            zh ? '粘贴 64 位十六进制主密钥' : 'Paste 64-character hexadecimal master key'
+          }
+          style={{ fontFamily: 'var(--ant-font-family-code)', fontSize: 12.5 }}
+        />
       </Modal>
     </SettingsPage>
   );

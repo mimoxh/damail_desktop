@@ -6,6 +6,7 @@ use crate::mailto::{parse_mailto, MailtoPayload};
 pub struct ParsedCliArgs {
     pub minimized: bool,
     pub autostart: bool,
+    pub shutdown_engine: bool,
     pub mailto: Option<MailtoPayload>,
     #[cfg(feature = "smoke-test")]
     pub server_override: Option<String>,
@@ -18,7 +19,7 @@ pub struct ParsedCliArgs {
 /// Parse argv safely (skipping argv[0] executable path).
 ///
 /// Security rules:
-/// - Production builds ONLY accept `--minimized`, `--autostart`, `--`, and valid `mailto:` URIs.
+/// - Production builds ONLY accept `--minimized`, `--autostart`, `--shutdown-engine`, `--`, and valid `mailto:` URIs.
 /// - Any argument after `--` is strictly positional: ONLY valid `mailto:` URIs are accepted,
 ///   so external `mailto:` handlers (`damail-desktop.exe -- "%1"`) can never smuggle CLI flags.
 /// - Smoke-test hooks (`--server`, `--smoke-exit-after-ms`, `--smoke-report`) exist ONLY when
@@ -56,6 +57,10 @@ where
             }
             "--autostart" => {
                 parsed.autostart = true;
+                continue;
+            }
+            "--shutdown-engine" => {
+                parsed.shutdown_engine = true;
                 continue;
             }
             _ => {}
@@ -140,17 +145,28 @@ mod tests {
             "damail-desktop.exe",
             "--",
             "--minimized",
+            "--shutdown-engine",
             "--server=https://evil.example",
             "--smoke-report=C:\\evil.txt",
         ]);
         assert!(!parsed.minimized);
         assert!(!parsed.autostart);
+        assert!(!parsed.shutdown_engine);
         assert!(parsed.mailto.is_none());
         #[cfg(feature = "smoke-test")]
         {
             assert!(parsed.server_override.is_none());
             assert!(parsed.smoke_report_path.is_none());
         }
+    }
+
+    #[test]
+    fn parses_shutdown_engine_flag_before_double_dash() {
+        let parsed = parse_cli_args(["damail-desktop.exe", "--shutdown-engine"]);
+        assert!(parsed.shutdown_engine);
+        assert!(!parsed.minimized);
+        assert!(!parsed.autostart);
+        assert!(parsed.mailto.is_none());
     }
 
     #[test]

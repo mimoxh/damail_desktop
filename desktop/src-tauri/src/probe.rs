@@ -5,13 +5,17 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::url_guard::normalize_server_url;
+use crate::url_guard::{canonical_origin, normalize_server_url};
+
+const MAX_PROBE_REDIRECTS: usize = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProbeResult {
     pub ok: bool,
     pub normalized_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirected_url: Option<String>,
     pub is_damail: bool,
     pub latency_ms: u64,
     pub needs_setup: Option<bool>,
@@ -61,6 +65,108 @@ pub fn resolve_base_url_after_redirect(final_url: &Url, probe_suffix: &str, fall
     normalize_server_url(base.as_str()).unwrap_or_else(|_| fallback.to_string())
 }
 
+/// Classify whether a redirect from `origin_url` to `next_url` is safe to follow automatically
+/// (same origin, OR pure same-host default-port `http://host` -> `https://host` upgrade).
+/// Any host change, port change, or protocol downgrade (`https -> http`) returns `false`
+/// so the user must explicitly confirm before persisting or connecting to the new target.
+pub fn is_auto_followable_redirect(origin_url: &Url, next_url: &Url) -> bool {
+    if !matches!(next_url.scheme(), "http" | "https") {
+        return false;
+    }
+    if let (Some(o1), Some(o2)) = (canonical_origin(origin_url), canonical_origin(next_url)) {
+        if o1.eq_ignore_ascii_case(&o2) {
+            return true;
+        }
+    }
+    // Allow pure same-host HTTP(80) -> HTTPS(443) upgrade without requiring extra confirmation.
+    let same_host = match (origin_url.host_str(), next_url.host_str()) {
+        (Some(h1), Some(h2)) => h1.eq_ignore_ascii_case(h2),
+        _ => false,
+    };
+    same_host
+        && origin_url.scheme() == "http"
+        && next_url.scheme() == "https"
+        && origin_url.port_or_known_default() == Some(80)
+        && next_url.port_or_known_default() == Some(443)
+}
+
+enum ProbeFetchOutcome {
+    Response(reqwest::Response),
+    CrossOriginRedirect {
+        status: u16,
+        redirected_base: String,
+    },
+    Error(String),
+}
+
+async fn fetch_probe_with_safe_redirects(
+    client: &reqwest::Client,
+    initial_url: &Url,
+    probe_suffix: &str,
+    original_normalized: &str,
+    cookie_header: Option<&str>,
+) -> ProbeFetchOutcome {
+    let initial_origin = canonical_origin(initial_url);
+    let mut current_url = initial_url.clone();
+
+    for _ in 0..=MAX_PROBE_REDIRECTS {
+        let mut req = client.get(current_url.clone());
+        // Only attach session Cookie when still on the exact original origin
+        if let (Some(c), Some(orig), Some(cur_orig)) =
+            (cookie_header, &initial_origin, canonical_origin(&current_url))
+        {
+            if cur_orig.eq_ignore_ascii_case(orig) {
+                req = req.header(reqwest::header::COOKIE, c);
+            }
+        }
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(err) => {
+                let reason = if err.is_timeout() {
+                    "连接超时：服务器未在 6 秒内响应，请检查地址、端口或防火墙".to_string()
+                } else if err.is_connect() {
+                    "无法连接到服务器：目标主机拒绝连接或不可达".to_string()
+                } else {
+                    format!("网络请求失败: {err}")
+                };
+                return ProbeFetchOutcome::Error(reason);
+            }
+        };
+
+        let status = resp.status();
+        if status.is_redirection() {
+            let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            else {
+                return ProbeFetchOutcome::Response(resp);
+            };
+            let Ok(next_url) = current_url.join(loc.trim()) else {
+                return ProbeFetchOutcome::Error("服务器返回了无效的重定向地址".into());
+            };
+            if !is_auto_followable_redirect(initial_url, &next_url) {
+                let redirected_base = resolve_base_url_after_redirect(
+                    &next_url,
+                    probe_suffix,
+                    next_url.as_str(),
+                );
+                return ProbeFetchOutcome::CrossOriginRedirect {
+                    status: status.as_u16(),
+                    redirected_base,
+                };
+            }
+            current_url = next_url;
+            continue;
+        }
+
+        return ProbeFetchOutcome::Response(resp);
+    }
+
+    let _ = original_normalized;
+    ProbeFetchOutcome::Error("重定向次数过多，请直接填写最终服务器地址".into())
+}
+
 /// Probe a DaMail server URL by verifying `/api/auth/status` (and falling back to `/healthz`),
 /// optionally sending an existing profile's DPAPI-persisted `Cookie` header to detect an active session.
 pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
@@ -77,6 +183,7 @@ pub async fn probe_damail_server_with_cookie(
             return ServerProbeResult {
                 ok: false,
                 normalized_url: raw_url.trim().to_string(),
+                redirected_url: None,
                 is_damail: false,
                 latency_ms: 0,
                 needs_setup: None,
@@ -88,10 +195,12 @@ pub async fn probe_damail_server_with_cookie(
         }
     };
 
+    // Disable automatic redirects so cross-origin redirects (host/port/downgrade) are intercepted
+    // before any request is sent to the target host and never silently replace persisted server URLs.
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .connect_timeout(Duration::from_secs(4))
-        .redirect(reqwest::redirect::Policy::limited(5))
+        .redirect(reqwest::redirect::Policy::none())
         .user_agent(concat!("DaMailDesktop/", env!("CARGO_PKG_VERSION")))
         .build()
     {
@@ -100,6 +209,7 @@ pub async fn probe_damail_server_with_cookie(
             return ServerProbeResult {
                 ok: false,
                 normalized_url: normalized,
+                redirected_url: None,
                 is_damail: false,
                 latency_ms: 0,
                 needs_setup: None,
@@ -112,24 +222,55 @@ pub async fn probe_damail_server_with_cookie(
     };
 
     let started = Instant::now();
-    let auth_url = format!("{normalized}/api/auth/status");
-    let mut auth_req = client.get(&auth_url);
-    if let Some(c) = cookie_header {
-        auth_req = auth_req.header(reqwest::header::COOKIE, c);
-    }
-    let resp = match auth_req.send().await {
-        Ok(r) => r,
-        Err(err) => {
-            let reason = if err.is_timeout() {
-                "连接超时：服务器未在 6 秒内响应，请检查地址、端口或防火墙".to_string()
-            } else if err.is_connect() {
-                "无法连接到服务器：目标主机拒绝连接或不可达".to_string()
-            } else {
-                format!("网络请求失败: {err}")
-            };
+    let Ok(auth_url) = Url::parse(&format!("{normalized}/api/auth/status")) else {
+        return ServerProbeResult {
+            ok: false,
+            normalized_url: normalized,
+            redirected_url: None,
+            is_damail: false,
+            latency_ms: 0,
+            needs_setup: None,
+            logged_in: false,
+            username: None,
+            http_status: None,
+            error: Some("服务器地址格式无效".into()),
+        };
+    };
+
+    let resp = match fetch_probe_with_safe_redirects(
+        &client,
+        &auth_url,
+        "/api/auth/status",
+        &normalized,
+        cookie_header,
+    )
+    .await
+    {
+        ProbeFetchOutcome::Response(r) => r,
+        ProbeFetchOutcome::CrossOriginRedirect {
+            status,
+            redirected_base,
+        } => {
             return ServerProbeResult {
                 ok: false,
                 normalized_url: normalized,
+                redirected_url: Some(redirected_base.clone()),
+                is_damail: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                needs_setup: None,
+                logged_in: false,
+                username: None,
+                http_status: Some(status),
+                error: Some(format!(
+                    "服务器重定向到了新地址：{redirected_base}，请确认后再使用新地址连接"
+                )),
+            };
+        }
+        ProbeFetchOutcome::Error(reason) => {
+            return ServerProbeResult {
+                ok: false,
+                normalized_url: normalized,
+                redirected_url: None,
                 is_damail: false,
                 latency_ms: started.elapsed().as_millis() as u64,
                 needs_setup: None,
@@ -154,6 +295,7 @@ pub async fn probe_damail_server_with_cookie(
             return ServerProbeResult {
                 ok: true,
                 normalized_url: resolved_base,
+                redirected_url: None,
                 is_damail: true,
                 latency_ms,
                 needs_setup: Some(parsed.needs_setup),
@@ -166,33 +308,61 @@ pub async fn probe_damail_server_with_cookie(
     }
 
     // Fallback check against /healthz in case reverse proxy restricts /api/auth/status
-    let health_url = format!("{normalized}/healthz");
-    if let Ok(h_resp) = client.get(&health_url).send().await {
-        let final_health_url = h_resp.url().clone();
-        if h_resp.status().is_success() {
-            if let Ok(h) = h_resp.json::<HealthzPayload>().await {
-                if h.ok {
-                    let resolved_base =
-                        resolve_base_url_after_redirect(&final_health_url, "/healthz", &normalized);
-                    return ServerProbeResult {
-                        ok: true,
-                        normalized_url: resolved_base,
-                        is_damail: true,
-                        latency_ms: started.elapsed().as_millis() as u64,
-                        needs_setup: None,
-                        logged_in: false,
-                        username: None,
-                        http_status: Some(200),
-                        error: None,
-                    };
+    if let Ok(health_url) = Url::parse(&format!("{normalized}/healthz")) {
+        match fetch_probe_with_safe_redirects(&client, &health_url, "/healthz", &normalized, None)
+            .await
+        {
+            ProbeFetchOutcome::Response(h_resp) if h_resp.status().is_success() => {
+                let final_health_url = h_resp.url().clone();
+                if let Ok(h) = h_resp.json::<HealthzPayload>().await {
+                    if h.ok {
+                        let resolved_base = resolve_base_url_after_redirect(
+                            &final_health_url,
+                            "/healthz",
+                            &normalized,
+                        );
+                        return ServerProbeResult {
+                            ok: true,
+                            normalized_url: resolved_base,
+                            redirected_url: None,
+                            is_damail: true,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                            needs_setup: None,
+                            logged_in: false,
+                            username: None,
+                            http_status: Some(200),
+                            error: None,
+                        };
+                    }
                 }
             }
+            ProbeFetchOutcome::CrossOriginRedirect {
+                status: redir_status,
+                redirected_base,
+            } => {
+                return ServerProbeResult {
+                    ok: false,
+                    normalized_url: normalized,
+                    redirected_url: Some(redirected_base.clone()),
+                    is_damail: false,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    needs_setup: None,
+                    logged_in: false,
+                    username: None,
+                    http_status: Some(redir_status),
+                    error: Some(format!(
+                        "服务器重定向到了新地址：{redirected_base}，请确认后再使用新地址连接"
+                    )),
+                };
+            }
+            _ => {}
         }
     }
 
     ServerProbeResult {
         ok: false,
         normalized_url: normalized,
+        redirected_url: None,
         is_damail: false,
         latency_ms,
         needs_setup: None,
@@ -242,7 +412,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn probe_follows_redirect_and_returns_final_base_url() {
+    async fn probe_intercepts_cross_port_redirect_without_silently_replacing_url() {
         let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target_port = target_listener.local_addr().unwrap().port();
 
@@ -250,38 +420,103 @@ mod tests {
         let redirect_port = redirect_listener.local_addr().unwrap().port();
 
         let redirect_srv = tokio::spawn(async move {
-            if let Ok((mut socket, _)) = redirect_listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
-                let resp = format!(
-                    "HTTP/1.1 301 Moved Permanently\r\nLocation: http://127.0.0.1:{target_port}/api/auth/status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
-                let _ = socket.write_all(resp.as_bytes()).await;
-            }
-        });
-
-        let target_srv = tokio::spawn(async move {
-            if let Ok((mut socket, _)) = target_listener.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = socket.read(&mut buf).await;
-                let body = r#"{"needsSetup":false,"user":{"username":"alice"}}"#;
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                let _ = socket.write_all(resp.as_bytes()).await;
+            for _ in 0..2 {
+                if let Ok((mut socket, _)) = redirect_listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = socket.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 301 Moved Permanently\r\nLocation: http://127.0.0.1:{target_port}/api/auth/status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    break;
+                }
             }
         });
 
         let res = probe_damail_server(&format!("http://127.0.0.1:{redirect_port}")).await;
         redirect_srv.await.unwrap();
-        target_srv.await.unwrap();
+
+        assert!(!res.ok, "cross-port redirect must not be silently accepted");
+        assert!(!res.is_damail);
+        assert_eq!(
+            res.normalized_url,
+            format!("http://127.0.0.1:{redirect_port}"),
+            "normalized_url must remain the original user-entered URL"
+        );
+        assert_eq!(
+            res.redirected_url.as_deref(),
+            Some(format!("http://127.0.0.1:{target_port}").as_str())
+        );
+        assert!(res.error.is_some());
+        drop(target_listener);
+    }
+
+    #[tokio::test]
+    async fn probe_follows_same_origin_subpath_redirect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut socket, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /api/auth/status ") {
+                        let resp = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/mail/api/auth/status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    } else if req.starts_with("GET /mail/api/auth/status ") {
+                        let body = r#"{"needsSetup":false,"user":{"username":"alice"}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    }
+                }
+            }
+        });
+
+        let res = probe_damail_server(&format!("http://127.0.0.1:{port}")).await;
+        srv.await.unwrap();
 
         assert!(res.ok);
         assert!(res.is_damail);
-        assert_eq!(res.normalized_url, format!("http://127.0.0.1:{target_port}"));
+        assert_eq!(res.normalized_url, format!("http://127.0.0.1:{port}/mail"));
+        assert!(res.redirected_url.is_none());
         assert_eq!(res.username.as_deref(), Some("alice"));
+    }
+
+    #[test]
+    fn redirect_policy_blocks_cross_host_port_and_https_downgrade() {
+        let u = |s: &str| Url::parse(s).unwrap();
+        assert!(is_auto_followable_redirect(
+            &u("https://mail.example.com/api/auth/status"),
+            &u("https://mail.example.com/sub/api/auth/status")
+        ));
+        assert!(is_auto_followable_redirect(
+            &u("http://mail.example.com/api/auth/status"),
+            &u("https://mail.example.com/api/auth/status")
+        ));
+        assert!(!is_auto_followable_redirect(
+            &u("https://mail.example.com/api/auth/status"),
+            &u("http://mail.example.com/api/auth/status")
+        ));
+        assert!(!is_auto_followable_redirect(
+            &u("https://mail.example.com/api/auth/status"),
+            &u("https://evil.example.com/api/auth/status")
+        ));
+        assert!(!is_auto_followable_redirect(
+            &u("http://127.0.0.1:8787/api/auth/status"),
+            &u("http://127.0.0.1:9999/api/auth/status")
+        ));
+        assert!(!is_auto_followable_redirect(
+            &u("http://mail.example.com:8787/api/auth/status"),
+            &u("https://mail.example.com:9443/api/auth/status")
+        ));
     }
 
     #[test]

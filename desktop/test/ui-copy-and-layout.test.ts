@@ -4,8 +4,11 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+import { desktopReleaseInfo } from '../scripts/desktop-release-info.mjs';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SRC_DIR = path.resolve(__dirname, '../src');
+const TAURI_DIR = path.resolve(__dirname, '../src-tauri');
 
 const UI_FILES = [
   'standalone-helpers.ts',
@@ -13,6 +16,8 @@ const UI_FILES = [
   'components/DesktopSettingsPage.tsx',
   'components/DesktopNotificationsPage.tsx',
   'components/DesktopAuthPage.tsx',
+  'components/DesktopAboutPage.tsx',
+  'components/DesktopChangelogPage.tsx',
 ] as const;
 
 const SETTINGS_PAGES = [
@@ -171,5 +176,54 @@ describe('desktop UI copy & upstream layout alignment', () => {
     assert.ok(auth.includes('连接到你的 DaMail 服务器。'));
     assert.ok(auth.includes('Connect to your DaMail server.'));
     assert.equal(auth.includes('支持局域网 NAS、Docker 或 HTTPS 域名'), false);
+  });
+
+  it('detaches About/Changelog from upstream gopkg-dev/damail links and uses desktop version', () => {
+    const about = stripComments(readSrc('components/DesktopAboutPage.tsx'));
+    const changelog = stripComments(readSrc('components/DesktopChangelogPage.tsx'));
+    const aboutLib = stripComments(readSrc('lib/about-desktop.ts'));
+    const app = stripComments(readSrc('DesktopApp.tsx'));
+
+    for (const [name, src] of [
+      ['DesktopAboutPage.tsx', about],
+      ['DesktopChangelogPage.tsx', changelog],
+      ['about-desktop.ts', aboutLib],
+    ] as const) {
+      assert.equal(
+        src.includes('https://github.com/gopkg-dev/damail'),
+        false,
+        `${name} must not contain clickable links to upstream gopkg-dev/damail`,
+      );
+    }
+    assert.ok(about.includes('mimoxh/damail_desktop'));
+    assert.ok(changelog.includes('mimoxh/damail_desktop'));
+    assert.equal(changelog.includes('docker compose pull'), false);
+    assert.match(app, /path="\/settings\/about"[\s\S]*?<DesktopAboutPage\b/);
+    assert.match(app, /path="\/settings\/changelog"[\s\S]*?<DesktopChangelogPage\b/);
+    assert.equal(app.includes("from '@web/pages/settings/AboutPage'"), false);
+    assert.equal(app.includes("from '@web/pages/settings/ChangelogPage'"), false);
+
+    // Desktop release metadata uses desktop/package.json version, never inherited upstream v0.5.0+N
+    const info = desktopReleaseInfo();
+    const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')) as { version: string };
+    assert.ok(
+      info.version.startsWith(`v${pkg.version}`),
+      `Expected desktop version starting with v${pkg.version}, got ${info.version}`,
+    );
+    assert.equal(/v0\.5\./.test(info.version), false, `Must not expose upstream tag: ${info.version}`);
+  });
+
+  it('unifies URL placeholders across Login and Server Connection pages and guards NSIS hooks', () => {
+    const conn = stripComments(readSrc('components/ServerConnectionPage.tsx'));
+    const auth = stripComments(readSrc('components/DesktopAuthPage.tsx'));
+    assert.ok(conn.includes('placeholder={SERVER_URL_PLACEHOLDER}'));
+    assert.ok(auth.includes('placeholder={SERVER_URL_PLACEHOLDER}'));
+
+    const hooks = fs.readFileSync(path.join(TAURI_DIR, 'nsis/hooks.nsh'), 'utf8');
+    assert.match(hooks, /!macro NSIS_HOOK_PREINSTALL/);
+    assert.match(hooks, /!macro NSIS_HOOK_PREUNINSTALL/);
+    assert.ok(hooks.includes('--shutdown-engine'));
+    assert.ok(hooks.includes('StartsWith'));
+    assert.equal(/taskkill\s+\/IM/i.test(hooks), false, 'NSIS hook must never globally kill by process name');
   });
 });
