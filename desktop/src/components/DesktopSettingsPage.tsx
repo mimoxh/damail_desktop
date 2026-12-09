@@ -24,6 +24,7 @@ import { useLocale } from '@web/i18n';
 import { desktopApi } from '../desktop-api';
 import { DESKTOP_ROUTES } from '../desktop-nav';
 import { APP_COMMIT } from '../lib/about-desktop';
+import { localizeDesktopError } from '../lib/desktop-errors';
 import type { CloseBehavior, DesktopState, DesktopUpdateInfo } from '../types';
 
 const DEFAULT_SHORTCUT = 'Alt+Shift+M';
@@ -70,7 +71,7 @@ export function DesktopSettingsPage({
       await desktopApi.updateSettings(patch);
       await onRefreshDesktopState();
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
@@ -88,7 +89,7 @@ export function DesktopSettingsPage({
             : 'Launch at startup disabled',
       );
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
@@ -108,7 +109,7 @@ export function DesktopSettingsPage({
       );
     } catch (e) {
       await onRefreshDesktopState();
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setSavingShortcut(false);
     }
@@ -125,7 +126,7 @@ export function DesktopSettingsPage({
       const info = await desktopApi.checkUpdates();
       setUpdateInfo(info);
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setCheckingUpdate(false);
     }
@@ -217,7 +218,11 @@ export function DesktopSettingsPage({
                   </Button>
                 </Space>
                 {desktopState.shortcutError && (
-                  <Alert type="warning" showIcon title={desktopState.shortcutError} />
+                  <Alert
+                    type="warning"
+                    showIcon
+                    title={localizeDesktopError(desktopState.shortcutError, zh)}
+                  />
                 )}
               </Flex>
             </SettingRow>
@@ -289,7 +294,7 @@ export function DesktopSettingsPage({
                   )}
                   <span>
                     {updateInfo.error
-                      ? updateInfo.error
+                      ? localizeDesktopError(updateInfo.error, zh)
                       : updateInfo.hasUpdate
                         ? zh
                           ? `发现新版本 ${updateInfo.latestVersion}（当前 v${updateInfo.currentVersion}）`
@@ -301,7 +306,6 @@ export function DesktopSettingsPage({
                 </Flex>
                 {updateInfo.hasUpdate && updateInfo.releaseUrl && (
                   <Button
-                    size="small"
                     type="primary"
                     onClick={() => void desktopApi.openExternalUrl(updateInfo.releaseUrl!)}
                   >

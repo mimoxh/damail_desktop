@@ -119,7 +119,9 @@ pub async fn check_for_desktop_update(current_version: &str) -> DesktopUpdateInf
                 release_url: Some(DESKTOP_RELEASES_URL.to_string()),
                 release_notes: None,
                 published_at: None,
-                error: Some(format!("初始化更新检查客户端失败: {e}")),
+                error: Some(format!(
+                    "[dm:update_client_failed|{e}] Failed to initialize update check client"
+                )),
             };
         }
     };
@@ -166,7 +168,9 @@ pub async fn check_for_desktop_update(current_version: &str) -> DesktopUpdateInf
                 release_url: Some(DESKTOP_RELEASES_URL.to_string()),
                 release_notes: None,
                 published_at: None,
-                error: Some(format!("解析版本信息失败: {e}")),
+                error: Some(format!(
+                    "[dm:update_parse_failed|{e}] Failed to parse release metadata"
+                )),
             },
         },
         Ok(resp) if resp.status().as_u16() == 404 => DesktopUpdateInfo {
@@ -188,7 +192,8 @@ pub async fn check_for_desktop_update(current_version: &str) -> DesktopUpdateInf
             release_notes: None,
             published_at: None,
             error: Some(format!(
-                "检查更新失败（GitHub API HTTP {}）",
+                "[dm:update_http_failed|{}] Update check failed (HTTP {})",
+                resp.status().as_u16(),
                 resp.status().as_u16()
             )),
         },
@@ -200,7 +205,9 @@ pub async fn check_for_desktop_update(current_version: &str) -> DesktopUpdateInf
             release_url: Some(DESKTOP_RELEASES_URL.to_string()),
             release_notes: None,
             published_at: None,
-            error: Some(format!("无法访问 GitHub Releases: {e}")),
+            error: Some(format!(
+                "[dm:update_network_failed|{e}] Unable to reach GitHub Releases"
+            )),
         },
     }
 }

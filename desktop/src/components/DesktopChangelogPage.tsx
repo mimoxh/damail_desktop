@@ -14,6 +14,7 @@ import {
   filterDesktopReleases,
   type DesktopGithubRelease,
 } from '../lib/about-desktop';
+import { localizeDesktopError } from '../lib/desktop-errors';
 import { useCheckUpdates, useNewRelease, useUpdateStatus } from '../lib/updates-desktop';
 import type { DesktopState } from '../types';
 
@@ -58,7 +59,8 @@ export function DesktopChangelogPage({ desktopState }: DesktopChangelogPageProps
     try {
       const res = await check();
       if (res.error) {
-        message.error(zh ? `检查失败：${res.error}` : `Check failed: ${res.error}`);
+        const errText = localizeDesktopError(res.error, zh);
+        message.error(zh ? `检查失败：${errText}` : `Check failed: ${errText}`);
       } else if (res.hasUpdate && res.latest) {
         message.success(
           zh ? `发现新版本 ${res.latest.tag}` : `New version ${res.latest.tag} available`,
@@ -69,7 +71,7 @@ export function DesktopChangelogPage({ desktopState }: DesktopChangelogPageProps
         );
       }
     } catch (err) {
-      message.error((err as Error).message || String(err));
+      message.error(localizeDesktopError(err, zh));
     } finally {
       setChecking(false);
     }
@@ -221,8 +223,8 @@ export function DesktopChangelogPage({ desktopState }: DesktopChangelogPageProps
           <span>
             {status.data?.error
               ? zh
-                ? `检查失败：${status.data.error}`
-                : `Check failed: ${status.data.error}`
+                ? `检查失败：${localizeDesktopError(status.data.error, zh)}`
+                : `Check failed: ${localizeDesktopError(status.data.error, zh)}`
               : zh
                 ? `当前已是最新版本 v${currentVersion}`
                 : `Up to date (v${currentVersion})`}

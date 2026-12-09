@@ -29,7 +29,7 @@ pub fn open_external_browser(raw_url: &str) -> Result<(), String> {
         };
         if (result.0 as isize) <= 32 {
             return Err(format!(
-                "无法唤起系统默认浏览器（ShellExecuteW 返回 {:?}）",
+                "[dm:browser_open_failed|{:?}] Unable to open system browser",
                 result.0
             ));
         }
@@ -38,7 +38,7 @@ pub fn open_external_browser(raw_url: &str) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = url;
-        Err("当前构建仅支持 Windows 外部浏览器唤起".into())
+        Err("[dm:browser_open_failed|unsupported] External browser launch is only supported on Windows".into())
     }
 }
 
@@ -46,10 +46,10 @@ pub fn open_external_browser(raw_url: &str) -> Result<(), String> {
 pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
     if !path.exists() {
         std::fs::create_dir_all(path)
-            .map_err(|e| format!("无法创建目录 {}: {e}", path.display()))?;
+            .map_err(|e| format!("[dm:dir_create_failed|{e}] Unable to create folder"))?;
     }
     if !path.is_dir() {
-        return Err(format!("目标路径不是文件夹: {}", path.display()));
+        return Err("[dm:path_not_dir] Target path is not a folder".into());
     }
     #[cfg(target_os = "windows")]
     {
@@ -71,7 +71,7 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
         };
         if (result.0 as isize) <= 32 {
             return Err(format!(
-                "无法打开文件资源管理器（ShellExecuteW 返回 {:?}）",
+                "[dm:explorer_open_failed|{:?}] Unable to open File Explorer",
                 result.0
             ));
         }
@@ -80,7 +80,7 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = path;
-        Err("当前构建仅支持 Windows 文件资源管理器打开".into())
+        Err("[dm:explorer_open_failed|unsupported] Opening folder is only supported on Windows".into())
     }
 }
 
@@ -137,10 +137,10 @@ pub fn write_file_atomic(dst: &Path, tmp: &Path, data: &[u8]) -> Result<(), Stri
 /// Write plain text to the system clipboard.
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     let mut clipboard =
-        arboard::Clipboard::new().map_err(|e| format!("无法访问系统剪贴板: {e}"))?;
+        arboard::Clipboard::new().map_err(|e| format!("[dm:clipboard_unavailable|{e}] Clipboard unavailable"))?;
     clipboard
         .set_text(text.to_string())
-        .map_err(|e| format!("写入系统剪贴板失败: {e}"))
+        .map_err(|e| format!("[dm:clipboard_write_failed|{e}] Failed to copy to clipboard"))
 }
 
 /// Core match-before-clear clipboard logic (injectable for deterministic unit testing).
@@ -431,6 +431,34 @@ pub fn find_pids_under_dir(_allowed_root: &Path, _expected_filename: &str) -> Ve
     Vec::new()
 }
 
+/// Lightweight OS-level liveness check for a PID (zero child process spawning).
+/// Returns `true` strictly while the process exists and has exit code `STILL_ACTIVE` (259).
+#[cfg(target_os = "windows")]
+pub fn is_pid_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code).is_ok();
+        let _ = CloseHandle(handle);
+        ok && code == STILL_ACTIVE.0 as u32
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn is_pid_alive(_pid: u32) -> bool {
+    false
+}
+
 /// Apply Windows 11 DWM rounded corners (`DWMWCP_ROUND` when windowed, `DWMWCP_DONOTROUND` when maximized).
 #[cfg(target_os = "windows")]
 pub fn apply_win11_dwm_corners(hwnd_raw: isize, maximized: bool) {
@@ -585,6 +613,82 @@ pub fn clear_webview_cookies_for_domain(
     _domain: String,
     _cookies: Vec<(String, String)>,
 ) {
+}
+
+/// Remove a batch of `(domain, cookie_name, path)` entries from WebView2's CookieManager
+/// (used on app startup to sweep any leftover OAuth cookies from a previous crash).
+/// Strictly skips `127.0.0.1` / `localhost` so the loopback gateway auth cookie is never touched.
+#[cfg(target_os = "windows")]
+pub fn clear_webview_cookies_batch(
+    window: &tauri::WebviewWindow,
+    entries: Vec<(String, String, String)>,
+) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+    use windows::core::{Interface, HSTRING};
+
+    let filtered: Vec<(String, String, String)> = entries
+        .into_iter()
+        .filter(|(domain, name, _)| {
+            let d = domain.trim();
+            !d.is_empty()
+                && !name.trim().is_empty()
+                && !d.eq_ignore_ascii_case("127.0.0.1")
+                && !d.eq_ignore_ascii_case("localhost")
+        })
+        .collect();
+    if filtered.is_empty() {
+        return;
+    }
+
+    let _ = window.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
+            return;
+        };
+        let Ok(manager) = core2.CookieManager() else {
+            return;
+        };
+        for (domain, name, path) in filtered {
+            let domain_h = HSTRING::from(&domain);
+            let name_h = HSTRING::from(&name);
+            let path_h = HSTRING::from(if path.is_empty() { "/" } else { &path });
+            let _ = manager.DeleteCookiesWithDomainAndPath(&name_h, &domain_h, &path_h);
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn clear_webview_cookies_batch(
+    _window: &tauri::WebviewWindow,
+    _entries: Vec<(String, String, String)>,
+) {
+}
+
+/// Current local timestamp formatted as `YYYY-MM-DD HH:MM:SS` using OS local timezone.
+pub fn local_timestamp_ymd_hms() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let st = unsafe { GetLocalTime() };
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let h = (secs % 86400) / 3600;
+        let m = (secs % 3600) / 60;
+        let s = secs % 60;
+        format!("1970-01-01 {h:02}:{m:02}:{s:02}")
+    }
 }
 
 /// Current local time as minutes since midnight (`0..1440`) for quiet hours evaluation.
@@ -1502,5 +1606,36 @@ mod tests {
             Path::new(r"C:\Program Files\PostgreSQL\17\bin\postgres.exe"),
             Path::new(r"C:\Users\Alice\AppData\Local\DaMail Desktop")
         ));
+    }
+
+    #[test]
+    fn local_timestamp_has_iso_local_date_and_time_format() {
+        let ts = local_timestamp_ymd_hms();
+        assert_eq!(ts.len(), 19, "expected YYYY-MM-DD HH:MM:SS, got {ts}");
+        let bytes = ts.as_bytes();
+        assert_eq!(bytes[4], b'-');
+        assert_eq!(bytes[7], b'-');
+        assert_eq!(bytes[10], b' ');
+        assert_eq!(bytes[13], b':');
+        assert_eq!(bytes[16], b':');
+        let year: u16 = ts[0..4].parse().unwrap();
+        let month: u8 = ts[5..7].parse().unwrap();
+        let day: u8 = ts[8..10].parse().unwrap();
+        let hour: u8 = ts[11..13].parse().unwrap();
+        let minute: u8 = ts[14..16].parse().unwrap();
+        let second: u8 = ts[17..19].parse().unwrap();
+        assert!(year >= 2020);
+        assert!((1..=12).contains(&month));
+        assert!((1..=31).contains(&day));
+        assert!(hour < 24);
+        assert!(minute < 60);
+        assert!(second < 60);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn is_pid_alive_detects_current_process_and_rejects_zero() {
+        assert!(!is_pid_alive(0));
+        assert!(is_pid_alive(std::process::id()));
     }
 }

@@ -21,30 +21,16 @@ import {
 } from '@web/lib/theme';
 import '@web/styles.css';
 import './desktop.css';
-import { clearNonAuthQueries, isUnauthorizedError } from './cache-helpers';
+import { handleDesktopUnauthorizedSession, isUnauthorizedError } from './cache-helpers';
 import { desktopApi, hasTauri } from './desktop-api';
 import { DesktopApp } from './DesktopApp';
 
-let handlingUnauthorized = false;
-
 function handleSessionUnauthorized(error: unknown, skip = false) {
-  if (skip || !isUnauthorizedError(error) || handlingUnauthorized) return;
-  const authData = queryClient.getQueryData<{ user?: unknown | null }>(['auth']);
-  // Only fall back when currently inside an authenticated session (never interfere with login form 401)
-  if (!authData?.user) return;
-  handlingUnauthorized = true;
-  void (async () => {
-    try {
-      if (hasTauri()) {
-        await desktopApi.clearActiveSession().catch(() => {});
-      }
-      await clearNonAuthQueries(queryClient);
-      queryClient.setQueryData(['auth'], { needsSetup: false, user: null });
-      await queryClient.invalidateQueries({ queryKey: ['auth'] });
-    } finally {
-      handlingUnauthorized = false;
-    }
-  })();
+  if (skip || !isUnauthorizedError(error)) return;
+  void handleDesktopUnauthorizedSession(queryClient, {
+    requireAuthenticated: true,
+    clearNativeSession: hasTauri() ? () => desktopApi.clearActiveSession() : undefined,
+  });
 }
 
 const queryClient = new QueryClient({

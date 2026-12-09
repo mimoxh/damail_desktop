@@ -2,15 +2,17 @@ import { useQueryClient } from '@tanstack/react-query';
 import { App } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
+import { getLocale } from '@web/i18n';
 import {
   buildMailSnapshot,
+  evaluateSnapshotFetchResponses,
   selectSendingAccountId,
   type UpstreamAccountSummary,
   type UpstreamDraftSummary,
   type UpstreamStats,
   type UpstreamThreadSummary,
 } from '../bridge-helpers';
-import { clearNonAuthQueries } from '../cache-helpers';
+import { handleDesktopUnauthorizedSession, subscribeDesktopUnauthorized } from '../cache-helpers';
 import { resolveDesktopSettingsActionRoute } from '../desktop-nav';
 import { desktopApi, hasTauri, listenDesktop } from '../desktop-api';
 import type { MailtoPayload, PendingDesktopAction } from '../types';
@@ -71,7 +73,7 @@ async function waitForSelector<T extends Element>(selector: string, timeoutMs = 
 }
 
 /**
- * Native React hook replacing the old injected bridge.js:
+ * Native React hook:
  * - Streams real-time SSE events via `/api/v1/events` through our loopback gateway
  * - Reports unread counts, pending Agent approvals, and phishing-guarded OTPs to Rust tray/notifications
  * - Handles tray menu actions, WinRT toast activation callbacks, and `mailto:` protocol drafts
@@ -92,39 +94,51 @@ export function useDesktopSync(opts: {
   const aiCodesCache = useRef(new Map<number, string[]>());
   const syncInFlight = useRef(false);
   const consecutiveErrors = useRef(0);
-  const sessionExpiringRef = useRef(false);
   const deferredMailto = useRef<MailtoPayload | null>(null);
   const deferredCompose = useRef(false);
+
+  // Stabilize frequently recreated parent/router callbacks & reactive flags via refs so Tauri
+  // listeners and SSE EventSource are never torn down and recreated on state updates (M-6).
+  const loggedInRef = useRef(loggedIn);
+  loggedInRef.current = loggedIn;
+  const serverKeyRef = useRef(serverKey);
+  serverKeyRef.current = serverKey;
+  const onRefreshDesktopStateRef = useRef(onRefreshDesktopState);
+  onRefreshDesktopStateRef.current = onRefreshDesktopState;
+  const onSwitchServerRef = useRef(onSwitchServer);
+  onSwitchServerRef.current = onSwitchServer;
+  const navigateRef = useRef(navigate);
+  navigateRef.current = navigate;
+  const messageRef = useRef(message);
+  messageRef.current = message;
 
   // Immediately wipe per-message OTP cache and offline counter on every server switch
   useEffect(() => {
     aiCodesCache.current.clear();
     consecutiveErrors.current = 0;
-    sessionExpiringRef.current = false;
     setServerOffline(false);
   }, [serverKey]);
 
+  // Reset sync caches whenever any layer (React Query or sync loop) detects a 401 session expiry
+  useEffect(() => {
+    return subscribeDesktopUnauthorized(() => {
+      consecutiveErrors.current = 0;
+      setServerOffline(false);
+      aiCodesCache.current.clear();
+    });
+  }, []);
+
   const handleUnauthorizedSession = useCallback(async () => {
-    if (sessionExpiringRef.current) return;
-    sessionExpiringRef.current = true;
-    consecutiveErrors.current = 0;
-    setServerOffline(false);
-    aiCodesCache.current.clear();
-    try {
-      if (hasTauri()) {
-        await desktopApi.clearActiveSession().catch(() => {});
-      }
-      await clearNonAuthQueries(qc);
-      qc.setQueryData(['auth'], { needsSetup: false, user: null });
-      await qc.invalidateQueries({ queryKey: ['auth'] });
-      await onRefreshDesktopState();
-    } finally {
-      sessionExpiringRef.current = false;
-    }
-  }, [onRefreshDesktopState, qc]);
+    await handleDesktopUnauthorizedSession(qc, {
+      clearNativeSession: hasTauri() ? () => desktopApi.clearActiveSession() : undefined,
+    });
+    await onRefreshDesktopStateRef.current();
+  }, [qc]);
 
   const syncNow = useCallback(async () => {
-    if (!hasTauri() || !loggedIn || !serverKey || syncInFlight.current) return;
+    const activeLoggedIn = loggedInRef.current;
+    const activeServerKey = serverKeyRef.current;
+    if (!hasTauri() || !activeLoggedIn || !activeServerKey || syncInFlight.current) return;
     syncInFlight.current = true;
     try {
       const [accountsRes, statsRes, threadsRes, pendingDraftsRes, failedDraftsRes] = await Promise.all([
@@ -135,54 +149,60 @@ export function useDesktopSync(opts: {
         apiGet<UpstreamDraftSummary[]>('/api/v1/drafts?status=failed'),
       ]);
 
+      // Discard stale in-flight fetches if the user switched server or signed out mid-request.
+      if (!loggedInRef.current || serverKeyRef.current !== activeServerKey) {
+        return;
+      }
+
+      const verdict = evaluateSnapshotFetchResponses([
+        accountsRes,
+        statsRes,
+        threadsRes,
+        pendingDraftsRes,
+        failedDraftsRes,
+      ]);
+
       // HTTP 401 means session expired/revoked — never misreport as offline; fall back cleanly to login
-      if (
-        accountsRes.status === 401 ||
-        statsRes.status === 401 ||
-        threadsRes.status === 401 ||
-        pendingDraftsRes.status === 401 ||
-        failedDraftsRes.status === 401
-      ) {
+      if (verdict === 'unauthorized') {
         await handleUnauthorizedSession();
         return;
       }
 
-      const accounts = accountsRes.data;
-      const stats = statsRes.data;
-      const threadsResp = threadsRes.data;
-      const pendingDrafts = pendingDraftsRes.data;
-      const failedDrafts = failedDraftsRes.data;
-
-      if (!accounts && !stats && !threadsResp) {
-        const isTransportOrServerFailure =
-          accountsRes.networkError ||
-          statsRes.networkError ||
-          threadsRes.networkError ||
-          accountsRes.status >= 500 ||
-          statsRes.status >= 500 ||
-          threadsRes.status >= 500;
-        if (isTransportOrServerFailure) {
-          consecutiveErrors.current += 1;
-          if (consecutiveErrors.current >= 2) setServerOffline(true);
-        }
+      // On ANY core endpoint failure, skip submitting a snapshot rather than constructing fake `[]`
+      // zeros that would flash the taskbar badge or wipe account-error deduplication state (m-12).
+      if (verdict === 'network_error') {
+        consecutiveErrors.current += 1;
+        if (consecutiveErrors.current >= 2) setServerOffline(true);
         return;
       }
+      if (verdict === 'skip') {
+        return;
+      }
+
+      const accounts = accountsRes.data!;
+      const stats = statsRes.data!;
+      const threadsResp = threadsRes.data!;
+      const pendingDrafts = pendingDraftsRes.data!;
+      const failedDrafts = failedDraftsRes.data!;
 
       consecutiveErrors.current = 0;
       setServerOffline(false);
 
       // Fetch waiting threads only when followUpsDue > 0 (or stats didn't specify followUpsDue)
       let waitingThreads: UpstreamThreadSummary[] = [];
-      if (stats?.followUpsDue === undefined || stats.followUpsDue > 0) {
+      if (stats.followUpsDue === undefined || stats.followUpsDue > 0) {
         const waitingRes = await apiGet<{ items: UpstreamThreadSummary[] }>('/api/v1/threads?view=waiting&limit=50');
         if (waitingRes.status === 401) {
           await handleUnauthorizedSession();
           return;
         }
-        waitingThreads = waitingRes.data?.items ?? [];
+        if (!waitingRes.ok || !waitingRes.data) {
+          return;
+        }
+        waitingThreads = waitingRes.data.items ?? [];
       }
 
-      const unreadThreads = threadsResp?.items ?? [];
+      const unreadThreads = threadsResp.items ?? [];
       const needCodeIds = unreadThreads
         .filter((t) => t.risk !== 'dangerous' && t.insight?.hasCode && !aiCodesCache.current.has(t.latestMessageId))
         .slice(0, 5)
@@ -200,6 +220,7 @@ export function useDesktopSync(opts: {
               saw401 = true;
               return;
             }
+            if (!detailRes.ok) return;
             const detail = detailRes.data;
             const isDangerous = detail?.security?.verdict === 'dangerous';
             const codes = isDangerous ? [] : (detail?.insight?.extracted?.codes ?? []);
@@ -216,13 +237,18 @@ export function useDesktopSync(opts: {
         }
       }
 
+      if (!loggedInRef.current || serverKeyRef.current !== activeServerKey) {
+        return;
+      }
+
       const snapshot = buildMailSnapshot({
-        serverKey,
-        accounts: accounts ?? [],
+        serverKey: activeServerKey,
+        locale: getLocale(),
+        accounts,
         stats,
         unreadThreads,
-        pendingDrafts: pendingDrafts ?? [],
-        failedDrafts: failedDrafts ?? [],
+        pendingDrafts,
+        failedDrafts,
         waitingThreads,
         aiCodesByMessageId: aiCodesCache.current,
       });
@@ -236,27 +262,39 @@ export function useDesktopSync(opts: {
     } finally {
       syncInFlight.current = false;
     }
-  }, [handleUnauthorizedSession, loggedIn, serverKey]);
+  }, [handleUnauthorizedSession]);
 
   const triggerPlainCompose = useCallback(async () => {
-    if (!loggedIn) {
+    const zh = getLocale() === 'zh-CN';
+    if (!loggedInRef.current) {
       deferredCompose.current = true;
-      message.info('请先登录 DaMail，登录后将自动打开写信界面');
+      messageRef.current.info(
+        zh ? '请先登录 DaMail，登录后将自动打开写信界面' : 'Sign in to DaMail first; compose will open automatically.',
+      );
       return;
     }
-    navigate('/mail');
+    navigateRef.current('/mail');
     const btn =
       (await waitForSelector<HTMLButtonElement>('.compose-button:not([disabled])', 2800)) ||
       (await waitForSelector<HTMLButtonElement>('nav.app-rail button.ant-btn-primary:not([disabled])', 1200));
     if (btn) btn.click();
-    else message.warning('请先添加至少一个发件邮箱后再写信');
-  }, [loggedIn, navigate, message]);
+    else {
+      messageRef.current.warning(
+        zh ? '请先添加至少一个发件邮箱后再写信' : 'Add at least one email account before composing.',
+      );
+    }
+  }, []);
 
   const triggerMailtoCompose = useCallback(
     async (payload: MailtoPayload) => {
-      if (!loggedIn) {
+      const zh = getLocale() === 'zh-CN';
+      if (!loggedInRef.current) {
         deferredMailto.current = payload;
-        message.info('请先登录 DaMail，登录后将自动打开预填邮件草稿');
+        messageRef.current.info(
+          zh
+            ? '请先登录 DaMail，登录后将自动打开预填邮件草稿'
+            : 'Sign in to DaMail first; the prefilled draft will open automatically.',
+        );
         return;
       }
 
@@ -267,8 +305,12 @@ export function useDesktopSync(opts: {
       }
       const accountId = selectSendingAccountId(accountsRes.data ?? [], new URLSearchParams(window.location.search));
       if (!accountId) {
-        message.warning('尚未配置发件邮箱，请先在「设置 → 邮箱账户」中添加邮箱');
-        navigate('/settings/accounts?add=1');
+        messageRef.current.warning(
+          zh
+            ? '尚未配置发件邮箱，请先在「设置 → 邮箱账户」中添加邮箱'
+            : 'No email account configured yet. Add one under Settings -> Email Accounts.',
+        );
+        navigateRef.current('/settings/accounts?add=1');
         return;
       }
 
@@ -286,18 +328,26 @@ export function useDesktopSync(opts: {
         return;
       }
       if (!created.ok || !created.data?.id) {
-        message.error(`无法创建预填草稿：${created.error ?? '未知错误'}`);
+        messageRef.current.error(
+          zh
+            ? `无法创建预填草稿：${created.error ?? '未知错误'}`
+            : `Failed to create prefilled draft: ${created.error ?? 'Unknown error'}`,
+        );
         return;
       }
 
       const draftId = created.data.id;
       await qc.invalidateQueries({ queryKey: ['drafts'] });
-      navigate('/outbox?tab=drafts');
+      navigateRef.current('/outbox?tab=drafts');
       const subjectEl = await waitForSelector<HTMLElement>(`tr[data-row-key="${draftId}"] .outbox-subject`, 6000);
       if (subjectEl) subjectEl.click();
-      else message.info('已创建预填草稿，请在「草稿」列表中打开');
+      else {
+        messageRef.current.info(
+          zh ? '已创建预填草稿，请在「草稿」列表中打开' : 'Prefilled draft created; open it from Drafts.',
+        );
+      }
     },
-    [handleUnauthorizedSession, loggedIn, navigate, qc, message],
+    [handleUnauthorizedSession, qc],
   );
 
   const drainActions = useCallback(async () => {
@@ -312,31 +362,31 @@ export function useDesktopSync(opts: {
             await syncNow();
             break;
           case 'openPendingApprovals':
-            navigate('/outbox?tab=pending');
+            navigateRef.current('/outbox?tab=pending');
             break;
           case 'openThread':
-            navigate(`/mail?view=all&thread=${encodeURIComponent(action.threadId)}`);
+            navigateRef.current(`/mail?view=all&thread=${encodeURIComponent(action.threadId)}`);
             break;
           case 'openUnread':
-            navigate('/mail?view=unread');
+            navigateRef.current('/mail?view=unread');
             break;
           case 'openDesktopSettings':
-            if (loggedIn) {
-              navigate(resolveDesktopSettingsActionRoute(action.tab));
+            if (loggedInRef.current) {
+              navigateRef.current(resolveDesktopSettingsActionRoute(action.tab));
             }
             break;
           case 'openPath':
             if (
-              loggedIn &&
+              loggedInRef.current &&
               typeof action.path === 'string' &&
               action.path.startsWith('/') &&
               !action.path.startsWith('//')
             ) {
-              navigate(action.path);
+              navigateRef.current(action.path);
             }
             break;
           case 'switchServer':
-            onSwitchServer();
+            onSwitchServerRef.current();
             break;
           case 'compose':
             await triggerPlainCompose();
@@ -349,7 +399,7 @@ export function useDesktopSync(opts: {
     } catch {
       // Ignore transient races
     }
-  }, [loggedIn, navigate, onSwitchServer, qc, syncNow, triggerMailtoCompose, triggerPlainCompose]);
+  }, [qc, syncNow, triggerMailtoCompose, triggerPlainCompose]);
 
   // Execute deferred mailto/compose as soon as user logs in
   useEffect(() => {
@@ -364,24 +414,31 @@ export function useDesktopSync(opts: {
     }
   }, [loggedIn, triggerMailtoCompose, triggerPlainCompose]);
 
-  // Listen to Rust pending actions, tray/config state changes, and background Toast mutations
+  // Listen to Rust pending actions, tray/config state changes, and background Toast mutations.
+  // Registered once per QueryClient lifetime with strict `disposed` cleanup guards (M-6, M-17).
   useEffect(() => {
     if (!hasTauri()) return;
+    let disposed = false;
     void drainActions();
     let unlistenAction: (() => void) | null = null;
     let unlistenState: (() => void) | null = null;
     let unlistenMutated: (() => void) | null = null;
+
     void listenDesktop('desktop:pending-action', () => {
       void drainActions();
-      void onRefreshDesktopState();
+      void onRefreshDesktopStateRef.current();
     }).then((fn) => {
-      unlistenAction = fn;
+      if (disposed) fn();
+      else unlistenAction = fn;
     });
+
     void listenDesktop('desktop:state-changed', () => {
-      void onRefreshDesktopState();
+      void onRefreshDesktopStateRef.current();
     }).then((fn) => {
-      unlistenState = fn;
+      if (disposed) fn();
+      else unlistenState = fn;
     });
+
     void listenDesktop('desktop:mail-mutated', () => {
       void qc.invalidateQueries({ queryKey: ['threads'] });
       void qc.invalidateQueries({ queryKey: ['thread'] });
@@ -390,70 +447,151 @@ export function useDesktopSync(opts: {
       void qc.invalidateQueries({ queryKey: ['folders'] });
       void syncNow();
     }).then((fn) => {
-      unlistenMutated = fn;
+      if (disposed) fn();
+      else unlistenMutated = fn;
     });
+
     return () => {
+      disposed = true;
       unlistenAction?.();
       unlistenState?.();
       unlistenMutated?.();
     };
-  }, [drainActions, onRefreshDesktopState, qc, syncNow]);
+  }, [drainActions, qc, syncNow]);
 
-  // Subscribe to same-origin SSE + gentle fallback poll when logged in
+  // Subscribe to same-origin SSE with exponential backoff reconnect + silent-disconnect watchdog,
+  // rebuilt ONLY when `[loggedIn, serverKey]` actually changes (M-6, m-13).
+  const syncNowRef = useRef(syncNow);
+  syncNowRef.current = syncNow;
+  const drainActionsRef = useRef(drainActions);
+  drainActionsRef.current = drainActions;
+
   useEffect(() => {
     if (!hasTauri() || !loggedIn || !serverKey) {
       setServerOffline(false);
       return;
     }
 
+    let disposed = false;
     let timer: number | null = null;
+    let retryTimer: number | null = null;
+    let es: EventSource | null = null;
+    let retries = 0;
+    let hasConnectedOnce = false;
+    let lastSeen = Date.now();
+
+    const markSeen = () => {
+      lastSeen = Date.now();
+    };
+
     const schedule = () => {
+      if (disposed) return;
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
-        void syncNow();
+        void syncNowRef.current();
       }, 650);
     };
 
-    void syncNow();
+    const scheduleReconnect = () => {
+      if (disposed) return;
+      if (retryTimer) window.clearTimeout(retryTimer);
+      const delayMs = Math.min(30_000, 1000 * 2 ** retries);
+      retries = Math.min(retries + 1, 6);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        connect();
+      }, delayMs);
+    };
 
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource('/api/v1/events');
-      es.addEventListener('messages.new', schedule);
-      es.addEventListener('messages.updated', schedule);
-      es.addEventListener('drafts.updated', schedule);
-      es.addEventListener('followups.updated', schedule);
-      es.addEventListener('account.status', schedule);
-    } catch {
+    const connect = () => {
+      if (disposed) return;
+      es?.close();
       es = null;
-    }
+      markSeen();
+      try {
+        const nextEs = new EventSource('/api/v1/events');
+        es = nextEs;
+        const onDomainEvent = () => {
+          markSeen();
+          schedule();
+        };
+        nextEs.addEventListener('open', markSeen);
+        nextEs.addEventListener('ping', markSeen);
+        nextEs.addEventListener('message', markSeen);
+        nextEs.addEventListener('ready', () => {
+          markSeen();
+          if (hasConnectedOnce || retries > 0) {
+            schedule();
+          }
+          hasConnectedOnce = true;
+          retries = 0;
+        });
+        nextEs.addEventListener('messages.new', onDomainEvent);
+        nextEs.addEventListener('messages.updated', onDomainEvent);
+        nextEs.addEventListener('drafts.updated', onDomainEvent);
+        nextEs.addEventListener('followups.updated', onDomainEvent);
+        nextEs.addEventListener('account.status', onDomainEvent);
+        nextEs.addEventListener('error', () => {
+          if (disposed || es !== nextEs) return;
+          nextEs.close();
+          es = null;
+          scheduleReconnect();
+        });
+      } catch {
+        es = null;
+        scheduleReconnect();
+      }
+    };
+
+    void syncNowRef.current();
+    connect();
+
+    // Upstream sends `ping` every 25s; rebuild silently stalled half-open sockets after 75s.
+    const sseWatchdog = window.setInterval(() => {
+      if (disposed) return;
+      if (es && es.readyState !== EventSource.CLOSED && Date.now() - lastSeen > 75_000) {
+        es.close();
+        es = null;
+        scheduleReconnect();
+      }
+    }, 15_000);
 
     const poll = window.setInterval(() => {
-      void syncNow();
-      void drainActions();
+      void syncNowRef.current();
+      void drainActionsRef.current();
     }, 45_000);
 
     const onFocus = () => {
       schedule();
-      void drainActions();
+      void drainActionsRef.current();
     };
     const onOffline = () => setServerOffline(true);
-    const onOnline = () => schedule();
+    const onOnline = () => {
+      schedule();
+      if (!es && !retryTimer) {
+        retries = 0;
+        connect();
+      }
+    };
 
     window.addEventListener('focus', onFocus);
     window.addEventListener('offline', onOffline);
     window.addEventListener('online', onOnline);
 
     return () => {
+      disposed = true;
       if (timer) window.clearTimeout(timer);
+      if (retryTimer) window.clearTimeout(retryTimer);
+      window.clearInterval(sseWatchdog);
       window.clearInterval(poll);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
       es?.close();
+      es = null;
     };
-  }, [loggedIn, serverKey, syncNow, drainActions]);
+  }, [loggedIn, serverKey]);
 
   return { serverOffline, retrySync: syncNow };
 }

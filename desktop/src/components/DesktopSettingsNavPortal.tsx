@@ -1,5 +1,5 @@
 import { CloudServerOutlined, DesktopOutlined } from '@ant-design/icons';
-import { Tooltip } from 'antd';
+import { Button, Space, Tooltip } from 'antd';
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router';
@@ -19,8 +19,8 @@ const NOTIFY_HOST_MARKER_ATTR = 'data-desktop-notify-host';
  *    at the top of `#app-nav`:
  *    - "本机桌面通知" / "Desktop Notifications" (`/notify/desktop`)
  *    alongside upstream "通知渠道" (`/notify/channels`) and "推送记录" (`/notify/deliveries`),
- *    with strict mutually exclusive `ant-menu-item-selected` highlight and zero DOM residue
- *    when switching to any other section.
+ *    with strict mutually exclusive `ant-menu-item-selected` highlight, zero DOM residue
+ *    when switching to any other section, and a graceful fallback bar if `#app-nav` is absent.
  */
 export function DesktopSettingsNavPortal() {
   const location = useLocation();
@@ -28,6 +28,7 @@ export function DesktopSettingsNavPortal() {
   const locale = useLocale();
   const [settingsHost, setSettingsHost] = useState<HTMLLIElement | null>(null);
   const [notifyHost, setNotifyHost] = useState<HTMLLIElement | null>(null);
+  const [fallbackVisible, setFallbackVisible] = useState(false);
 
   const inSettings = location.pathname.startsWith('/settings');
   const inNotify = location.pathname === '/notify' || location.pathname.startsWith('/notify/');
@@ -77,8 +78,9 @@ export function DesktopSettingsNavPortal() {
     };
 
     ensureHost();
+    const observeRoot = document.querySelector('.app-shell') ?? document.body;
     const observer = new MutationObserver(ensureHost);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(observeRoot, { childList: true, subtree: true });
 
     return () => {
       observer.disconnect();
@@ -133,8 +135,9 @@ export function DesktopSettingsNavPortal() {
     };
 
     ensureHost();
+    const observeRoot = document.querySelector('.app-shell') ?? document.body;
     const observer = new MutationObserver(ensureHost);
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(observeRoot, { childList: true, subtree: true });
 
     return () => {
       observer.disconnect();
@@ -144,6 +147,20 @@ export function DesktopSettingsNavPortal() {
       setNotifyHost(null);
     };
   }, [inNotify]);
+
+  // Graceful fallback: if `#app-nav` fails to mount (e.g. upstream layout refactor), reveal
+  // compact quick links after a short delay so desktop settings remain accessible (M-20).
+  const needsFallback = (inSettings && !settingsHost) || (inNotify && !notifyHost);
+  useEffect(() => {
+    if (!needsFallback) {
+      setFallbackVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setFallbackVisible(true);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [needsFallback]);
 
   const settingsPortal =
     inSettings && settingsHost
@@ -224,10 +241,44 @@ export function DesktopSettingsNavPortal() {
         })()
       : null;
 
+  const fallbackNav =
+    fallbackVisible && needsFallback ? (
+      <nav className="desktop-nav-fallback" aria-label="Desktop navigation">
+        <Space size={6}>
+          {inSettings &&
+            getDesktopSettingsNavGroup(locale).items.map((item) => (
+              <Button
+                key={item.key}
+                size="small"
+                type={location.pathname === item.route ? 'primary' : 'default'}
+                icon={item.icon === 'connection' ? <CloudServerOutlined /> : <DesktopOutlined />}
+                onClick={() => navigate(item.route)}
+              >
+                {item.label}
+              </Button>
+            ))}
+          {inNotify && (() => {
+            const item = getDesktopNotifyNavItem(locale);
+            return (
+              <Button
+                size="small"
+                type={location.pathname === item.route ? 'primary' : 'default'}
+                icon={<DesktopOutlined />}
+                onClick={() => navigate(item.route)}
+              >
+                {item.label}
+              </Button>
+            );
+          })()}
+        </Space>
+      </nav>
+    ) : null;
+
   return (
     <>
       {settingsPortal}
       {notifyPortal}
+      {fallbackNav}
     </>
   );
 }

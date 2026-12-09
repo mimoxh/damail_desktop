@@ -194,6 +194,7 @@ export interface MailNotificationItem {
   needsReply: boolean;
   risk: 'suspicious' | 'dangerous' | null;
   aiCodes: string[];
+  receivedAtMs?: number | null;
 }
 
 export interface PendingDraftItem {
@@ -237,6 +238,7 @@ export interface AccountStatusItem {
 
 export interface MailSnapshot {
   serverKey: string;
+  locale?: string | null;
   unreadTotal: number;
   pendingApprovalTotal: number;
   unreadItems: MailNotificationItem[];

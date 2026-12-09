@@ -31,6 +31,7 @@ import {
 } from '../bridge-helpers';
 import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi } from '../desktop-api';
+import { localizeDesktopError } from '../lib/desktop-errors';
 import {
   formatStandaloneStatusLabel,
   isStandaloneBusy,
@@ -114,6 +115,85 @@ interface FormValues {
   serverUrl?: string;
   username?: string;
   password?: string;
+}
+
+interface LoginCredentialsFieldsProps {
+  setupMode: boolean;
+  wrong: boolean;
+  caps: boolean;
+  onCapsChange: (caps: boolean) => void;
+  lockLeft: number;
+  phase: Phase;
+  submitLabel: string;
+}
+
+/** Shared username / password / submit fields used by both Local Service and Remote Server auth views (m-14). */
+function LoginCredentialsFields({
+  setupMode,
+  wrong,
+  caps,
+  onCapsChange,
+  lockLeft,
+  phase,
+  submitLabel,
+}: LoginCredentialsFieldsProps) {
+  return (
+    <>
+      <Form.Item
+        name="username"
+        label={t.auth.username}
+        rules={[{ required: true, message: t.auth.usernameRequired }]}
+        validateStatus={wrong ? 'error' : undefined}
+      >
+        <Input
+          variant="underlined"
+          prefix={<UserOutlined />}
+          placeholder={t.auth.usernamePlaceholder}
+          autoComplete="username"
+        />
+      </Form.Item>
+      <Form.Item
+        name="password"
+        label={t.auth.password}
+        rules={[
+          { required: true, message: t.auth.passwordRequired },
+          ...(setupMode ? [{ min: 8, message: t.auth.passwordMin }] : []),
+        ]}
+        validateStatus={wrong ? 'error' : undefined}
+        extra={
+          caps ? (
+            <span className="auth-caps">
+              <WarningFilled /> {t.auth.capsLock}
+            </span>
+          ) : undefined
+        }
+      >
+        <Input.Password
+          variant="underlined"
+          prefix={<LockOutlined />}
+          placeholder={setupMode ? t.auth.setupPasswordPlaceholder : t.auth.passwordPlaceholder}
+          autoComplete={setupMode ? 'new-password' : 'current-password'}
+          onKeyDown={(e) => onCapsChange(e.getModifierState('CapsLock'))}
+          onKeyUp={(e) => onCapsChange(e.getModifierState('CapsLock'))}
+          onBlur={() => onCapsChange(false)}
+        />
+      </Form.Item>
+      <Button
+        type="primary"
+        htmlType="submit"
+        block
+        disabled={locked(lockLeft)}
+        loading={phase === 'loading'}
+        color={phase === 'success' ? 'green' : 'primary'}
+        variant="solid"
+        icon={phase === 'success' ? <CheckOutlined className="auth-check" /> : undefined}
+        className={`auth-submit ${phase === 'success' ? 'is-success' : ''}`}
+      >
+        {submitLabel}
+        {phase !== 'loading' && phase !== 'success' && <ArrowRightOutlined className="auth-arrow" />}
+      </Button>
+    </>
+  );
 }
 
 interface DesktopAuthPageProps {
@@ -231,53 +311,56 @@ export function DesktopAuthPage({
 
   const lockLeft = lockUntil ? Math.max(0, lockUntil - now) : 0;
 
-  const runRemoteProbe = useCallback(async (raw: string, pid: string | null) => {
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      setRemoteProbe(null);
-      setProbingRemote(false);
-      return;
-    }
-    const checked = validateServerUrlInput(trimmed);
-    if (!checked.ok) {
-      setProbingRemote(false);
-      setRemoteProbe({
-        ok: false,
-        normalizedUrl: trimmed,
-        isDamail: false,
-        latencyMs: 0,
-        needsSetup: null,
-        loggedIn: false,
-        username: null,
-        httpStatus: null,
-        error: checked.error,
-      });
-      return;
-    }
+  const runRemoteProbe = useCallback(
+    async (raw: string, pid: string | null) => {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        setRemoteProbe(null);
+        setProbingRemote(false);
+        return;
+      }
+      const checked = validateServerUrlInput(trimmed, zh);
+      if (!checked.ok) {
+        setProbingRemote(false);
+        setRemoteProbe({
+          ok: false,
+          normalizedUrl: trimmed,
+          isDamail: false,
+          latencyMs: 0,
+          needsSetup: null,
+          loggedIn: false,
+          username: null,
+          httpStatus: null,
+          error: checked.error,
+        });
+        return;
+      }
 
-    const seq = ++probeSeq.current;
-    setProbingRemote(true);
-    try {
-      const res = await desktopApi.probeServer(checked.url, pid);
-      if (seq !== probeSeq.current) return;
-      setRemoteProbe(res);
-    } catch (e) {
-      if (seq !== probeSeq.current) return;
-      setRemoteProbe({
-        ok: false,
-        normalizedUrl: checked.url,
-        isDamail: false,
-        latencyMs: 0,
-        needsSetup: null,
-        loggedIn: false,
-        username: null,
-        httpStatus: null,
-        error: String(e),
-      });
-    } finally {
-      if (seq === probeSeq.current) setProbingRemote(false);
-    }
-  }, []);
+      const seq = ++probeSeq.current;
+      setProbingRemote(true);
+      try {
+        const res = await desktopApi.probeServer(checked.url, pid);
+        if (seq !== probeSeq.current) return;
+        setRemoteProbe(res);
+      } catch (e) {
+        if (seq !== probeSeq.current) return;
+        setRemoteProbe({
+          ok: false,
+          normalizedUrl: checked.url,
+          isDamail: false,
+          latencyMs: 0,
+          needsSetup: null,
+          loggedIn: false,
+          username: null,
+          httpStatus: null,
+          error: localizeDesktopError(e, zh),
+        });
+      } finally {
+        if (seq === probeSeq.current) setProbingRemote(false);
+      }
+    },
+    [zh],
+  );
 
   const runStandaloneProbe = useCallback(async () => {
     setProbingStandalone(true);
@@ -294,12 +377,12 @@ export function DesktopAuthPage({
         loggedIn: false,
         username: null,
         httpStatus: null,
-        error: String(e),
+        error: localizeDesktopError(e, zh),
       });
     } finally {
       setProbingStandalone(false);
     }
-  }, [desktopState.config.standalone.port]);
+  }, [desktopState.config.standalone.port, zh]);
 
   const handleStartStandalone = useCallback(
     async (overridePort?: number) => {
@@ -320,7 +403,7 @@ export function DesktopAuthPage({
         await runStandaloneProbe();
         setShowPortEdit(false);
       } catch (e) {
-        const msg = (e as Error).message || String(e);
+        const msg = localizeDesktopError(e, zh);
         setError({ kind: 'network', message: msg, at: Date.now() });
         setPhase('error');
         await onRefreshDesktopState();
@@ -381,15 +464,29 @@ export function DesktopAuthPage({
     runStandaloneProbe,
   ]);
 
-  const openLogsDrawer = async () => {
-    setLogsDrawerOpen(true);
+  const refreshEngineLogs = useCallback(async () => {
     try {
       const lines = await desktopApi.standaloneGetLogs();
       setEngineLogs(lines);
     } catch {
       setEngineLogs([]);
     }
+  }, []);
+
+  const openLogsDrawer = () => {
+    setLogsDrawerOpen(true);
+    void refreshEngineLogs();
   };
+
+  // Auto-refresh service logs every 2s while drawer is open (m-15)
+  useEffect(() => {
+    if (!logsDrawerOpen) return;
+    void refreshEngineLogs();
+    const timer = window.setInterval(() => {
+      void refreshEngineLogs();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [logsDrawerOpen, refreshEngineLogs]);
 
   const selectSavedProfile = (p: ServerProfile) => {
     setSelectedProfileId(p.id);
@@ -465,7 +562,7 @@ export function DesktopAuthPage({
       message.success(zh ? '主密钥已导入，正在重新启动本机服务' : 'Master key imported; starting local service');
       await handleStartStandalone(standalonePortInput);
     } catch (e) {
-      message.error((e as Error).message || String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setImportingKey(false);
     }
@@ -475,7 +572,7 @@ export function DesktopAuthPage({
     if (phase === 'loading' || phase === 'success') return;
     if (connMode === 'remote') {
       const targetUrl = remoteProbe?.ok ? remoteProbe.normalizedUrl : serverUrl.trim();
-      const checked = validateServerUrlInput(targetUrl);
+      const checked = validateServerUrlInput(targetUrl, zh);
       if (checked.ok && !(await confirmInsecureHttpIfNeeded(checked.url))) {
         return;
       }
@@ -491,7 +588,14 @@ export function DesktopAuthPage({
         });
         if (!res.ok) {
           await wait(450 - (Date.now() - started));
-          fail('network', res.error || (zh ? '无法连接到本机服务' : 'Unable to reach local service'));
+          fail(
+            'network',
+            res.error
+              ? localizeDesktopError(res.error, zh)
+              : zh
+                ? '无法连接到本机服务'
+                : 'Unable to reach local service',
+          );
           return;
         }
         await completeEntry(started);
@@ -506,13 +610,20 @@ export function DesktopAuthPage({
       });
       if (!res.ok) {
         await wait(450 - (Date.now() - started));
-        fail('network', res.error || (zh ? '无法连接到该 DaMail 服务器' : 'Unable to reach DaMail server'));
+        fail(
+          'network',
+          res.error
+            ? localizeDesktopError(res.error, zh)
+            : zh
+              ? '无法连接到该 DaMail 服务器'
+              : 'Unable to reach DaMail server',
+        );
         return;
       }
       await completeEntry(started);
     } catch (e) {
       await wait(450 - (Date.now() - started));
-      fail('network', (e as Error).message || String(e));
+      fail('network', localizeDesktopError(e, zh));
     }
   };
 
@@ -536,7 +647,14 @@ export function DesktopAuthPage({
         if (!act.ok) {
           setStandaloneProbe(act);
           await wait(450 - (Date.now() - started));
-          fail('network', act.error || (zh ? '无法连接到本机服务' : 'Cannot reach local service'));
+          fail(
+            'network',
+            act.error
+              ? localizeDesktopError(act.error, zh)
+              : zh
+                ? '无法连接到本机服务'
+                : 'Cannot reach local service',
+          );
           return;
         }
         const isSetup = Boolean(act.needsSetup);
@@ -552,18 +670,18 @@ export function DesktopAuthPage({
         if (e instanceof ApiError) {
           if (e.status === 401) fail('wrong', e.message);
           else if (e.status === 429) fail('locked', e.message);
-          else if (e.status >= 502 && e.status <= 504) fail('network', e.message);
-          else fail('other', e.message);
+          else if (e.status >= 502 && e.status <= 504) fail('network', localizeDesktopError(e.message, zh));
+          else fail('other', localizeDesktopError(e.message, zh));
           if (e.status === 409) void runStandaloneProbe();
         } else {
-          fail('network', (e as Error).message || String(e));
+          fail('network', localizeDesktopError(e, zh));
         }
       }
       return;
     }
 
     const rawUrl = (values.serverUrl || serverUrl).trim();
-    const checked = validateServerUrlInput(rawUrl);
+    const checked = validateServerUrlInput(rawUrl, zh);
     if (!checked.ok) {
       fail('other', checked.error);
       return;
@@ -585,7 +703,14 @@ export function DesktopAuthPage({
       if (!act.ok) {
         setRemoteProbe(act);
         await wait(450 - (Date.now() - started));
-        fail('network', act.error || (zh ? '无法连接到 DaMail 服务器' : 'Cannot reach DaMail server'));
+        fail(
+          'network',
+          act.error
+            ? localizeDesktopError(act.error, zh)
+            : zh
+              ? '无法连接到 DaMail 服务器'
+              : 'Cannot reach DaMail server',
+        );
         return;
       }
 
@@ -603,11 +728,11 @@ export function DesktopAuthPage({
       if (e instanceof ApiError) {
         if (e.status === 401) fail('wrong', e.message);
         else if (e.status === 429) fail('locked', e.message);
-        else if (e.status >= 502 && e.status <= 504) fail('network', e.message);
-        else fail('other', e.message);
+        else if (e.status >= 502 && e.status <= 504) fail('network', localizeDesktopError(e.message, zh));
+        else fail('other', localizeDesktopError(e.message, zh));
         if (e.status === 409) void runRemoteProbe(checked.url, selectedProfileId);
       } else {
-        fail('network', (e as Error).message || String(e));
+        fail('network', localizeDesktopError(e, zh));
       }
     }
   };
@@ -785,8 +910,11 @@ export function DesktopAuthPage({
                     <span className="desktop-probe-dot" />
                     <span>
                       {!standaloneInfo.runtimeAvailable
-                        ? standaloneInfo.runtimeError ||
-                          (zh ? '本机服务组件缺失' : 'Local service runtime missing')
+                        ? standaloneInfo.runtimeError
+                          ? localizeDesktopError(standaloneInfo.runtimeError, zh)
+                          : zh
+                            ? '本机服务组件缺失'
+                            : 'Local service runtime missing'
                         : formatStandaloneStatusLabel(standaloneStatus, zh)}
                       {standaloneRunning && standaloneProbe?.ok && standaloneProbe.needsSetup
                         ? zh
@@ -949,59 +1077,15 @@ export function DesktopAuthPage({
                   size="large"
                   disabled={busy}
                 >
-                  <Form.Item
-                    name="username"
-                    label={t.auth.username}
-                    rules={[{ required: true, message: t.auth.usernameRequired }]}
-                    validateStatus={wrong ? 'error' : undefined}
-                  >
-                    <Input
-                      variant="underlined"
-                      prefix={<UserOutlined />}
-                      placeholder={t.auth.usernamePlaceholder}
-                      autoComplete="username"
-                    />
-                  </Form.Item>
-                  <Form.Item
-                    name="password"
-                    label={t.auth.password}
-                    rules={[
-                      { required: true, message: t.auth.passwordRequired },
-                      ...(setupMode ? [{ min: 8, message: t.auth.passwordMin }] : []),
-                    ]}
-                    validateStatus={wrong ? 'error' : undefined}
-                    extra={
-                      caps ? (
-                        <span className="auth-caps">
-                          <WarningFilled /> {t.auth.capsLock}
-                        </span>
-                      ) : undefined
-                    }
-                  >
-                    <Input.Password
-                      variant="underlined"
-                      prefix={<LockOutlined />}
-                      placeholder={setupMode ? t.auth.setupPasswordPlaceholder : t.auth.passwordPlaceholder}
-                      autoComplete={setupMode ? 'new-password' : 'current-password'}
-                      onKeyDown={(e) => setCaps(e.getModifierState('CapsLock'))}
-                      onKeyUp={(e) => setCaps(e.getModifierState('CapsLock'))}
-                      onBlur={() => setCaps(false)}
-                    />
-                  </Form.Item>
-                  <Button
-                    type="primary"
-                    htmlType="submit"
-                    block
-                    disabled={locked(lockLeft)}
-                    loading={phase === 'loading'}
-                    color={phase === 'success' ? 'green' : 'primary'}
-                    variant="solid"
-                    icon={phase === 'success' ? <CheckOutlined className="auth-check" /> : undefined}
-                    className={`auth-submit ${phase === 'success' ? 'is-success' : ''}`}
-                  >
-                    {submitLabel}
-                    {phase !== 'loading' && phase !== 'success' && <ArrowRightOutlined className="auth-arrow" />}
-                  </Button>
+                  <LoginCredentialsFields
+                    setupMode={setupMode}
+                    wrong={wrong}
+                    caps={caps}
+                    onCapsChange={setCaps}
+                    lockLeft={lockLeft}
+                    phase={phase}
+                    submitLabel={submitLabel}
+                  />
                   <div className={`auth-progress ${phase === 'loading' ? 'on' : ''}`} aria-hidden="true" />
                   {phase === 'success' && <p className="auth-entering">{t.auth.entering}</p>}
                 </Form>
@@ -1049,7 +1133,7 @@ export function DesktopAuthPage({
                           style={{ paddingInline: 6, fontSize: 12 }}
                           onClick={(e) => e.preventDefault()}
                         >
-                          {zh ? '已存节点' : 'Saved'} <DownOutlined style={{ fontSize: 10 }} />
+                          {zh ? '已存服务器' : 'Saved'} <DownOutlined style={{ fontSize: 10 }} />
                         </Button>
                       </Dropdown>
                     ) : undefined
@@ -1080,9 +1164,9 @@ export function DesktopAuthPage({
                         <span className="desktop-probe-dot" />
                         <span
                           style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
-                          title={remoteProbe.error ?? ''}
+                          title={remoteProbe.error ? localizeDesktopError(remoteProbe.error, zh) : ''}
                         >
-                          {remoteProbe.error}
+                          {remoteProbe.error ? localizeDesktopError(remoteProbe.error, zh) : ''}
                         </span>
                       </span>
                       <Space size={6}>
@@ -1161,61 +1245,15 @@ export function DesktopAuthPage({
                   </Flex>
                 </div>
               ) : (
-                <>
-                  <Form.Item
-                    name="username"
-                    label={t.auth.username}
-                    rules={[{ required: true, message: t.auth.usernameRequired }]}
-                    validateStatus={wrong ? 'error' : undefined}
-                  >
-                    <Input
-                      variant="underlined"
-                      prefix={<UserOutlined />}
-                      placeholder={t.auth.usernamePlaceholder}
-                      autoComplete="username"
-                    />
-                  </Form.Item>
-                  <Form.Item
-                    name="password"
-                    label={t.auth.password}
-                    rules={[
-                      { required: true, message: t.auth.passwordRequired },
-                      ...(setupMode ? [{ min: 8, message: t.auth.passwordMin }] : []),
-                    ]}
-                    validateStatus={wrong ? 'error' : undefined}
-                    extra={
-                      caps ? (
-                        <span className="auth-caps">
-                          <WarningFilled /> {t.auth.capsLock}
-                        </span>
-                      ) : undefined
-                    }
-                  >
-                    <Input.Password
-                      variant="underlined"
-                      prefix={<LockOutlined />}
-                      placeholder={setupMode ? t.auth.setupPasswordPlaceholder : t.auth.passwordPlaceholder}
-                      autoComplete={setupMode ? 'new-password' : 'current-password'}
-                      onKeyDown={(e) => setCaps(e.getModifierState('CapsLock'))}
-                      onKeyUp={(e) => setCaps(e.getModifierState('CapsLock'))}
-                      onBlur={() => setCaps(false)}
-                    />
-                  </Form.Item>
-                  <Button
-                    type="primary"
-                    htmlType="submit"
-                    block
-                    disabled={locked(lockLeft)}
-                    loading={phase === 'loading'}
-                    color={phase === 'success' ? 'green' : 'primary'}
-                    variant="solid"
-                    icon={phase === 'success' ? <CheckOutlined className="auth-check" /> : undefined}
-                    className={`auth-submit ${phase === 'success' ? 'is-success' : ''}`}
-                  >
-                    {submitLabel}
-                    {phase !== 'loading' && phase !== 'success' && <ArrowRightOutlined className="auth-arrow" />}
-                  </Button>
-                </>
+                <LoginCredentialsFields
+                  setupMode={setupMode}
+                  wrong={wrong}
+                  caps={caps}
+                  onCapsChange={setCaps}
+                  lockLeft={lockLeft}
+                  phase={phase}
+                  submitLabel={submitLabel}
+                />
               )}
 
               <div className={`auth-progress ${phase === 'loading' ? 'on' : ''}`} aria-hidden="true" />
@@ -1238,7 +1276,7 @@ export function DesktopAuthPage({
           <Button
             size="small"
             icon={<ReloadOutlined />}
-            onClick={() => void openLogsDrawer()}
+            onClick={() => void refreshEngineLogs()}
           >
             {zh ? '刷新' : 'Refresh'}
           </Button>
@@ -1260,6 +1298,7 @@ export function DesktopAuthPage({
         footer={
           <Space size={8}>
             <Button
+              key="cancel"
               onClick={() => {
                 setImportKeyModalOpen(false);
                 setImportKeyInput('');
@@ -1268,6 +1307,7 @@ export function DesktopAuthPage({
               {zh ? '取消' : 'Cancel'}
             </Button>
             <Button
+              key="import"
               type="primary"
               loading={importingKey}
               disabled={!importKeyInput.trim()}

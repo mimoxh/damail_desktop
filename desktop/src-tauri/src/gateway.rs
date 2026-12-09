@@ -27,7 +27,7 @@ use hyper_util::server::conn::auto::Builder as ServerBuilder;
 use rand::Rng;
 use tauri::AppHandle;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 
 use crate::cookie_jar::ProfileCookieStore;
 
@@ -36,7 +36,15 @@ pub const MAX_PROXY_BODY_BYTES: usize = 128 * 1024 * 1024; // 128 MiB
 /// Default preferred loopback port (outside Windows ephemeral 49152-65535 range) so WebView2
 /// keeps a stable origin across launches and retains all upstream localStorage preferences.
 pub const DEFAULT_GATEWAY_PORT: u16 = 43871;
+const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
 const PROXY_REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Hardened Content-Security-Policy applied to embedded frontend HTML served over the loopback gateway.
+/// Supports React 19 + Ant Design 6 CSS-in-JS, Tauri v2 IPC (`ipc: http://ipc.localhost`), same-origin
+/// API/SSE, sandboxed `srcDoc` email previews, GitHub release/star metadata, and IP geo lookup, while
+/// blocking inline script execution (`script-src 'self'`) and framing (`frame-ancestors 'none'`).
+pub const GATEWAY_FRONTEND_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://api.github.com https://ipwho.is; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 type GatewayBody = BoxBody<Bytes, std::io::Error>;
 
@@ -175,6 +183,7 @@ fn json_response(status: StatusCode, body: &str) -> Response<GatewayBody> {
         .status(status)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(full_body(body.to_string()))
         .unwrap()
 }
@@ -184,6 +193,7 @@ fn text_response(status: StatusCode, body: &str) -> Response<GatewayBody> {
         .status(status)
         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(full_body(body.to_string()))
         .unwrap()
 }
@@ -363,7 +373,7 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
         }
         return json_response(
             StatusCode::SERVICE_UNAVAILABLE,
-            r#"{"error":"未配置远程 DaMail 服务器"}"#,
+            r#"{"error":"[dm:gateway_no_server] No active DaMail server configured"}"#,
         );
     };
 
@@ -390,7 +400,7 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
         if cl > MAX_PROXY_BODY_BYTES {
             return json_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                r#"{"error":"请求体超过 128 MiB 安全上限"}"#,
+                r#"{"error":"[dm:gateway_body_too_large] Request body exceeds 128 MiB limit"}"#,
             );
         }
     }
@@ -408,12 +418,12 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
                 if e.downcast_ref::<LengthLimitError>().is_some() {
                     return json_response(
                         StatusCode::PAYLOAD_TOO_LARGE,
-                        r#"{"error":"请求体超过 128 MiB 安全上限"}"#,
+                        r#"{"error":"[dm:gateway_body_too_large] Request body exceeds 128 MiB limit"}"#,
                     );
                 }
                 return json_response(
                     StatusCode::BAD_REQUEST,
-                    &serde_json::json!({ "error": format!("读取请求体失败: {e}") }).to_string(),
+                    &serde_json::json!({ "error": format!("[dm:gateway_proxy_failed|{e}] Failed to read request body") }).to_string(),
                 );
             }
         }
@@ -454,11 +464,11 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
                 Ok(r) => r,
                 Err(err) => {
                     let msg = if err.is_timeout() {
-                        "连接远程 DaMail 服务器超时".to_string()
+                        "[dm:gateway_timeout] Timed out connecting to DaMail server".to_string()
                     } else if err.is_connect() {
-                        "无法连接到远程 DaMail 服务器".to_string()
+                        "[dm:gateway_unreachable] Unable to connect to DaMail server".to_string()
                     } else {
-                        format!("代理请求失败: {err}")
+                        format!("[dm:gateway_proxy_failed|{err}] Proxy request failed")
                     };
                     return json_response(
                         StatusCode::BAD_GATEWAY,
@@ -475,11 +485,11 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
             Ok(r) => r,
             Err(err) => {
                 let msg = if err.is_timeout() {
-                    "连接远程 DaMail 服务器超时".to_string()
+                    "[dm:gateway_timeout] Timed out connecting to DaMail server".to_string()
                 } else if err.is_connect() {
-                    "无法连接到远程 DaMail 服务器".to_string()
+                    "[dm:gateway_unreachable] Unable to connect to DaMail server".to_string()
                 } else {
-                    format!("代理请求失败: {err}")
+                    format!("[dm:gateway_proxy_failed|{err}] Proxy request failed")
                 };
                 return json_response(
                     StatusCode::BAD_GATEWAY,
@@ -606,7 +616,9 @@ async fn serve_frontend_asset(
         let url = format!("{dev_origin}{pq}");
         if let Ok(resp) = state.http_client.get(&url).send().await {
             let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
-            let mut b = Response::builder().status(status);
+            let mut b = Response::builder()
+                .status(status)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
             if let Some(ct) = resp.headers().get(header::CONTENT_TYPE) {
                 if let Ok(hv) = HeaderValue::from_bytes(ct.as_bytes()) {
                     b = b.header(header::CONTENT_TYPE, hv);
@@ -628,19 +640,27 @@ async fn serve_frontend_asset(
     });
 
     match found {
-        Some((bytes, mime)) => Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, mime)
-            .header(
-                header::CACHE_CONTROL,
-                if clean.starts_with("assets/") {
-                    "public, max-age=31536000, immutable"
-                } else {
-                    "no-cache"
-                },
-            )
-            .body(full_body(bytes))
-            .unwrap(),
+        Some((bytes, mime)) => {
+            let is_html = mime.to_ascii_lowercase().starts_with("text/html");
+            let mut builder = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime)
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                .header(
+                    header::CACHE_CONTROL,
+                    if clean.starts_with("assets/") {
+                        "public, max-age=31536000, immutable"
+                    } else {
+                        "no-cache"
+                    },
+                );
+            if is_html {
+                builder = builder
+                    .header(header::CONTENT_SECURITY_POLICY, GATEWAY_FRONTEND_CSP)
+                    .header(header::X_FRAME_OPTIONS, "DENY");
+            }
+            builder.body(full_body(bytes)).unwrap()
+        }
         None => text_response(StatusCode::NOT_FOUND, "Not Found"),
     }
 }
@@ -695,14 +715,24 @@ pub async fn start_gateway(
     });
 
     let accept_state = Arc::clone(&state);
+    let conn_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _peer)) = listener.accept().await else {
-                continue;
+            let Ok(permit) = Arc::clone(&conn_semaphore).acquire_owned().await else {
+                break;
+            };
+            let stream = match listener.accept().await {
+                Ok((stream, _peer)) => stream,
+                Err(_) => {
+                    drop(permit);
+                    tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
+                    continue;
+                }
             };
             let io = TokioIo::new(stream);
             let svc_state = Arc::clone(&accept_state);
             tokio::spawn(async move {
+                let _permit = permit;
                 let svc = service_fn(move |req| {
                     let s = Arc::clone(&svc_state);
                     async move { handle_request(req, s).await }
@@ -1290,5 +1320,61 @@ mod tests {
         .unwrap();
         assert_ne!(gw2.port, preferred_port);
         assert!(gw2.port >= 1024);
+    }
+
+    #[tokio::test]
+    async fn gateway_static_html_includes_csp_nosniff_and_frame_deny_headers() {
+        let dir = tempdir().unwrap();
+        let cookies = Arc::new(ProfileCookieStore::load(dir.path().join("cookies.dpapi")));
+        let gw = start_gateway(cookies, Arc::new(MemoryAssets), None, Some(0))
+            .await
+            .unwrap();
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let boot = client.get(gw.bootstrap_url("/")).send().await.unwrap();
+        let cookie_pair = boot
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_string();
+
+        let html_resp = client
+            .get(format!("{}/", gw.origin()))
+            .header(header::COOKIE, &cookie_pair)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(html_resp.status(), StatusCode::OK);
+        assert_eq!(
+            html_resp
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
+        );
+        assert_eq!(
+            html_resp
+                .headers()
+                .get(header::X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        let csp = html_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .expect("CSP header must be present on HTML");
+        assert!(csp.contains("script-src 'self'"));
+        assert!(!csp.contains("script-src 'self' 'unsafe-inline'"));
+        assert!(csp.contains("http://ipc.localhost"));
+        assert!(csp.contains("frame-ancestors 'none'"));
     }
 }

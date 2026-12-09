@@ -44,7 +44,8 @@ export function DesktopTitleBar({
     void listenDesktop<WindowStatePayload>('desktop:window-state', (payload) => {
       if (active) setWinState(payload);
     }).then((fn) => {
-      unlisten = fn;
+      if (!active) fn();
+      else unlisten = fn;
     });
 
     const onBlur = () => setWinState((s) => ({ ...s, focused: false }));
@@ -107,10 +108,10 @@ export function DesktopTitleBar({
             title={
               serverOffline
                 ? zh
-                  ? `${serverLabel}（连接中断，点击管理节点）`
+                  ? `${serverLabel}（连接中断，点击管理服务器）`
                   : `${serverLabel} (Disconnected, click to manage)`
                 : zh
-                  ? `当前节点：${serverLabel}（点击管理或切换）`
+                  ? `当前服务器：${serverLabel}（点击管理或切换）`
                   : `Active server: ${serverLabel} (click to manage or switch)`
             }
             onClick={onClickServerNode}

@@ -123,11 +123,11 @@ async fn fetch_probe_with_safe_redirects(
             Ok(r) => r,
             Err(err) => {
                 let reason = if err.is_timeout() {
-                    "连接超时：服务器未在 6 秒内响应，请检查地址、端口或防火墙".to_string()
+                    "[dm:probe_timeout] Connection timed out; check server URL, port, or firewall".to_string()
                 } else if err.is_connect() {
-                    "无法连接到服务器：目标主机拒绝连接或不可达".to_string()
+                    "[dm:probe_unreachable] Unable to connect to server".to_string()
                 } else {
-                    format!("网络请求失败: {err}")
+                    format!("[dm:probe_network_failed|{err}] Network request failed")
                 };
                 return ProbeFetchOutcome::Error(reason);
             }
@@ -143,7 +143,9 @@ async fn fetch_probe_with_safe_redirects(
                 return ProbeFetchOutcome::Response(resp);
             };
             let Ok(next_url) = current_url.join(loc.trim()) else {
-                return ProbeFetchOutcome::Error("服务器返回了无效的重定向地址".into());
+                return ProbeFetchOutcome::Error(
+                    "[dm:probe_invalid_redirect] Server returned an invalid redirect URL".into(),
+                );
             };
             if !is_auto_followable_redirect(initial_url, &next_url) {
                 let redirected_base = resolve_base_url_after_redirect(
@@ -164,11 +166,14 @@ async fn fetch_probe_with_safe_redirects(
     }
 
     let _ = original_normalized;
-    ProbeFetchOutcome::Error("重定向次数过多，请直接填写最终服务器地址".into())
+    ProbeFetchOutcome::Error(
+        "[dm:probe_too_many_redirects] Too many redirects; enter the final server URL directly".into(),
+    )
 }
 
 /// Probe a DaMail server URL by verifying `/api/auth/status` (and falling back to `/healthz`),
 /// optionally sending an existing profile's DPAPI-persisted `Cookie` header to detect an active session.
+#[cfg(test)]
 pub async fn probe_damail_server(raw_url: &str) -> ServerProbeResult {
     probe_damail_server_with_cookie(raw_url, None).await
 }
@@ -216,7 +221,9 @@ pub async fn probe_damail_server_with_cookie(
                 logged_in: false,
                 username: None,
                 http_status: None,
-                error: Some(format!("HTTP 客户端初始化失败: {e}")),
+                error: Some(format!(
+                    "[dm:probe_client_init_failed|{e}] Failed to initialize HTTP client"
+                )),
             };
         }
     };
@@ -233,7 +240,7 @@ pub async fn probe_damail_server_with_cookie(
             logged_in: false,
             username: None,
             http_status: None,
-            error: Some("服务器地址格式无效".into()),
+            error: Some("[dm:url_invalid_format] Invalid server URL format".into()),
         };
     };
 
@@ -262,7 +269,7 @@ pub async fn probe_damail_server_with_cookie(
                 username: None,
                 http_status: Some(status),
                 error: Some(format!(
-                    "服务器重定向到了新地址：{redirected_base}，请确认后再使用新地址连接"
+                    "[dm:probe_cross_origin_redirect|{redirected_base}] Server redirected to {redirected_base}; please confirm before connecting"
                 )),
             };
         }
@@ -370,7 +377,8 @@ pub async fn probe_damail_server_with_cookie(
         username: None,
         http_status: Some(status.as_u16()),
         error: Some(format!(
-            "地址可访问（HTTP {}），但未识别为 DaMail 服务（/api/auth/status 响应异常）",
+            "[dm:probe_not_damail|{}] Reachable (HTTP {}), but not recognized as a DaMail server",
+            status.as_u16(),
             status.as_u16()
         )),
     }

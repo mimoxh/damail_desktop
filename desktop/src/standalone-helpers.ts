@@ -1,4 +1,5 @@
-import type { ConnectionMode, StandaloneStatus } from './types';
+import type { ConnectionMode, StandaloneStatus } from './types.ts';
+import { localizeDesktopError } from './lib/desktop-errors.ts';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -79,7 +80,11 @@ export function formatStandaloneStatusLabel(status: StandaloneStatus, zh: boolea
     case 'stopping':
       return zh ? '正在停止本机服务...' : 'Stopping local service...';
     case 'error':
-      return status.message || (zh ? '本机服务启动失败' : 'Local service error');
+      return status.message
+        ? localizeDesktopError(status.message, zh)
+        : zh
+          ? '本机服务启动失败'
+          : 'Local service error';
   }
 }
 

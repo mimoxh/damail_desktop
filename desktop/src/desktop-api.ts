@@ -1,3 +1,5 @@
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type {
   CloseBehavior,
   DesktopConfig,
@@ -16,27 +18,25 @@ import type {
 } from './types';
 
 export function hasTauri(): boolean {
-  return Boolean(typeof window !== 'undefined' && window.__TAURI__?.core?.invoke);
+  return typeof window !== 'undefined' && isTauri();
 }
 
 export async function invokeDesktop<T = unknown>(
   cmd: string,
   args?: Record<string, unknown>,
 ): Promise<T> {
-  const fn = window.__TAURI__?.core?.invoke;
-  if (!fn) {
+  if (!hasTauri()) {
     throw new Error('Desktop runtime IPC unavailable');
   }
-  return fn<T>(cmd, args);
+  return invoke<T>(cmd, args);
 }
 
 export function listenDesktop<T = unknown>(
   event: string,
   handler: (payload: T) => void,
 ): Promise<() => void> {
-  const fn = window.__TAURI__?.event?.listen;
-  if (!fn) return Promise.resolve(() => {});
-  return fn<T>(event, (ev) => handler(ev.payload));
+  if (!hasTauri()) return Promise.resolve(() => {});
+  return listen<T>(event, (ev) => handler(ev.payload));
 }
 
 export const desktopApi = {
@@ -85,9 +85,11 @@ export const desktopApi = {
   dismissConfigRecoveryNotice: () => invokeDesktop<void>('dismiss_config_recovery_notice'),
   syncMailSnapshot: (snapshot: MailSnapshot) =>
     invokeDesktop<RecentOtpEntry[]>('sync_mail_snapshot', { snapshot }),
-  sendTestNotification: (kind: 'verification' | 'newMail') =>
-    invokeDesktop<RecentNotificationEntry>('send_test_notification', { kind }),
-  clearRecentNotifications: () => invokeDesktop<void>('clear_recent_notifications'),
+  sendTestNotification: (kind: 'verification' | 'newMail', locale?: string) =>
+    invokeDesktop<RecentNotificationEntry>('send_test_notification', {
+      kind,
+      locale: locale ?? null,
+    }),
   consumePendingAction: () => invokeDesktop<PendingDesktopAction | null>('consume_pending_action'),
   windowMinimize: () => invokeDesktop<void>('window_minimize'),
   windowToggleMaximize: () => invokeDesktop<boolean>('window_toggle_maximize'),

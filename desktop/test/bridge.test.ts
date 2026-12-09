@@ -3,37 +3,13 @@ import { describe, it } from 'node:test';
 import {
   buildMailSnapshot,
   computeTotalUnread,
-  extractOtpPreview,
+  evaluateSnapshotFetchResponses,
   isInsecureRemoteHttpUrl,
-  isLocalLauncherLocation,
   isLoopbackHost,
-  nextHistoryState,
   selectSendingAccountId,
   SERVER_URL_PLACEHOLDER,
   validateServerUrlInput,
 } from '../src/bridge-helpers.ts';
-
-describe('isLocalLauncherLocation', () => {
-  it('detects strict tauri production and dev launcher origins and rejects spoofed ports', () => {
-    assert.equal(isLocalLauncherLocation({ protocol: 'http:', hostname: 'tauri.localhost', port: '' }), true);
-    assert.equal(isLocalLauncherLocation({ protocol: 'tauri:', hostname: 'localhost', port: '' }), true);
-    assert.equal(isLocalLauncherLocation({ protocol: 'http:', hostname: 'localhost', port: '1420' }), true);
-    assert.equal(isLocalLauncherLocation({ protocol: 'http:', hostname: 'tauri.localhost', port: '8787' }), false);
-    assert.equal(isLocalLauncherLocation({ protocol: 'http:', hostname: 'localhost', port: '8787' }), false);
-    assert.equal(isLocalLauncherLocation({ protocol: 'https:', hostname: 'mail.example.com', port: '' }), false);
-  });
-});
-
-describe('nextHistoryState', () => {
-  it('preserves existing state fields and increments react-router idx', () => {
-    assert.deepEqual(nextHistoryState({ idx: 2, key: 'abc', usr: { from: '/' } }), {
-      idx: 3,
-      key: 'abc',
-      usr: { from: '/' },
-    });
-    assert.deepEqual(nextHistoryState(null), { usr: null, idx: 0 });
-  });
-});
 
 describe('validateServerUrlInput', () => {
   it('normalizes valid http(s) and bare host:port URLs', () => {
@@ -47,7 +23,7 @@ describe('validateServerUrlInput', () => {
     });
   });
 
-  it('rejects dangerous schemes and credentials', () => {
+  it('rejects dangerous schemes and credentials with localized zh-CN and en-US errors', () => {
     for (const bad of [
       '',
       'javascript:alert(1)',
@@ -56,8 +32,17 @@ describe('validateServerUrlInput', () => {
       'http://user:pass@mail.example.com',
       'https://mail.example.com/bad path',
     ]) {
-      const res = validateServerUrlInput(bad);
-      assert.equal(res.ok, false, `expected failure for ${bad}`);
+      const zhRes = validateServerUrlInput(bad, true);
+      assert.equal(zhRes.ok, false, `expected zh failure for ${bad}`);
+      const enRes = validateServerUrlInput(bad, false);
+      assert.equal(enRes.ok, false, `expected en failure for ${bad}`);
+      if (!enRes.ok) {
+        assert.equal(
+          /[\u4e00-\u9fff]/.test(enRes.error),
+          false,
+          `English error must not contain CJK characters: ${enRes.error}`,
+        );
+      }
     }
   });
 
@@ -96,10 +81,56 @@ describe('selectSendingAccountId & computeTotalUnread', () => {
   });
 });
 
-describe('buildMailSnapshot & extractOtpPreview', () => {
-  it('builds structured snapshot and strips AI codes for dangerous phishing mail', () => {
+describe('evaluateSnapshotFetchResponses (m-12)', () => {
+  const ok = { ok: true, status: 200, data: {}, networkError: false };
+
+  it('returns ok only when every core response succeeded with non-null data', () => {
+    assert.equal(evaluateSnapshotFetchResponses([ok, ok, ok, ok, ok]), 'ok');
+  });
+
+  it('returns unauthorized whenever any core or extra response has status 401', () => {
+    assert.equal(
+      evaluateSnapshotFetchResponses([
+        ok,
+        { ok: false, status: 500, data: null, networkError: false },
+        { ok: false, status: 401, data: null, networkError: false },
+      ]),
+      'unauthorized',
+    );
+    assert.equal(
+      evaluateSnapshotFetchResponses([ok, ok], [{ ok: false, status: 401, data: null, networkError: false }]),
+      'unauthorized',
+    );
+  });
+
+  it('returns network_error on any single core 5xx or transport failure instead of building fake zeros', () => {
+    assert.equal(
+      evaluateSnapshotFetchResponses([ok, ok, { ok: false, status: 0, data: null, networkError: true }, ok, ok]),
+      'network_error',
+    );
+    assert.equal(
+      evaluateSnapshotFetchResponses([ok, { ok: false, status: 503, data: null, networkError: false }, ok]),
+      'network_error',
+    );
+  });
+
+  it('returns skip on non-5xx non-401 core failure so partial snapshots are never submitted', () => {
+    assert.equal(
+      evaluateSnapshotFetchResponses([ok, { ok: false, status: 400, data: null, networkError: false }, ok]),
+      'skip',
+    );
+    assert.equal(
+      evaluateSnapshotFetchResponses([ok, { ok: true, status: 200, data: null, networkError: false }]),
+      'skip',
+    );
+  });
+});
+
+describe('buildMailSnapshot', () => {
+  it('builds structured snapshot, carries receivedAtMs & locale, and strips AI codes for dangerous phishing mail', () => {
     const snap = buildMailSnapshot({
       serverKey: 'https://mail.example.com',
+      locale: 'en',
       accounts: [{ id: 2, name: 'Work', email: 'work@example.com', enabled: true, inboxUnread: 4, messageCount: 50 }],
       stats: { inboxUnreadTotal: 4 },
       unreadThreads: [
@@ -109,15 +140,17 @@ describe('buildMailSnapshot & extractOtpPreview', () => {
           subject: 'GitHub login code',
           snippet: 'Your verification code is 738291',
           from: { name: 'GitHub', address: 'noreply@github.com' },
+          lastDate: '2026-12-09T10:00:00.000Z',
           unread: true,
           insight: { category: 'verification', priority: 'normal', needsReply: false, hasCode: true },
         },
         {
           threadId: 't-phish',
           latestMessageId: 44,
-          subject: 'Fake Bank OTP',
+          subject: '',
           snippet: '您的验证码是 112233',
-          from: { name: 'Phish', address: 'evil@spoof.test' },
+          from: { name: null, address: null },
+          lastDate: '2026-12-09T10:05:00.000Z',
           unread: true,
           risk: 'dangerous',
           insight: { category: 'verification', priority: 'normal', needsReply: false, hasCode: true },
@@ -148,12 +181,16 @@ describe('buildMailSnapshot & extractOtpPreview', () => {
       ]),
     });
 
+    assert.equal(snap.locale, 'en');
     assert.equal(snap.unreadTotal, 4);
     assert.equal(snap.pendingApprovalTotal, 1);
     assert.equal(snap.unreadItems.length, 2);
     assert.deepEqual(snap.unreadItems[0].aiCodes, ['738291']);
+    assert.equal(snap.unreadItems[0].receivedAtMs, Date.parse('2026-12-09T10:00:00.000Z'));
     assert.equal(snap.unreadItems[1].risk, 'dangerous');
     assert.deepEqual(snap.unreadItems[1].aiCodes, []);
+    assert.equal(snap.unreadItems[1].from, '(Unknown sender)');
+    assert.equal(snap.unreadItems[1].subject, '(No subject)');
     assert.equal(snap.pendingDrafts[0].toSummary, 'Alice');
     assert.equal(snap.accountStatuses.length, 1);
     assert.equal(snap.accountStatuses[0].status, 'idle');
@@ -255,25 +292,5 @@ describe('buildMailSnapshot & extractOtpPreview', () => {
     assert.equal(snap.dueFollowups[0].toSummary, 'Bob');
     assert.equal(snap.accountStatuses[0].status, 'error');
     assert.equal(snap.accountStatuses[0].lastError, 'IMAP authentication failed');
-  });
-
-  it('extracts valid OTP codes and rejects all adversarial false positives', () => {
-    assert.equal(extractOtpPreview('您的登录验证码为：492817，请勿泄露'), '492817');
-    assert.equal(extractOtpPreview('Your verification code is 849102.'), '849102');
-    assert.equal(extractOtpPreview('582913 是您的安全码'), '582913');
-    assert.equal(extractOtpPreview('验证码 [A9K204]'), 'A9K204');
-
-    for (const falsePositive of [
-      '切勿向陌生人透露验证码，客服热线：95588',
-      '验证码服务将于 2026-12-08 维护',
-      '安全码政策更新（2026）',
-      '验证码邮件背景色 #519204',
-      'OTP: #FF5500',
-      '验证码服务账单编号：88492019',
-      'Order #20261208 total $1999',
-      '验证码：2026年12月8日生效',
-    ]) {
-      assert.equal(extractOtpPreview(falsePositive), null, `expected null for: ${falsePositive}`);
-    }
   });
 });

@@ -35,7 +35,7 @@ import { McpConnectPage } from '@web/pages/settings/McpConnectPage';
 import { McpAuthorizationsPage, McpOAuthSettingsPage } from '@web/pages/settings/McpOAuthPages';
 import { OAuthAppsPage } from '@web/pages/settings/OAuthAppsPage';
 import { ProxiesPage } from '@web/pages/settings/ProxiesPage';
-import { clearNonAuthQueries } from './cache-helpers';
+import { clearNonAuthQueries, isUnauthorizedCleanupInProgress, subscribeDesktopUnauthorized } from './cache-helpers';
 import { DESKTOP_ROUTES } from './desktop-nav';
 import { DesktopAboutPage } from './components/DesktopAboutPage';
 import { DesktopAuthPage } from './components/DesktopAuthPage';
@@ -47,6 +47,7 @@ import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { ServerConnectionPage } from './components/ServerConnectionPage';
 import { desktopApi, hasTauri, listenDesktop } from './desktop-api';
 import { useDesktopSync } from './hooks/useDesktopSync';
+import { localizeDesktopError } from './lib/desktop-errors';
 import { formatTitleBarServerLabel } from './standalone-helpers';
 import type { DesktopState, StandaloneStatus } from './types';
 
@@ -135,10 +136,6 @@ export function DesktopApp() {
   return <DesktopMainApp />;
 }
 
-// Persists across `<DesktopApp key={locale} />` remounts so switching language never
-// falsely looks like a server switch or races `PUT /api/auth/locale` with a stale `['auth']` refetch.
-let lastObservedServerUrl: string | null | undefined = undefined;
-
 function DesktopMainApp() {
   const { message, notification } = App.useApp();
   const qc = useQueryClient();
@@ -146,20 +143,40 @@ function DesktopMainApp() {
   const [desktopState, setDesktopState] = useState<DesktopState | null>(null);
   const [switchingServer, setSwitchingServer] = useState(false);
   const [skipAutoStartStandalone, setSkipAutoStartStandalone] = useState(false);
+  const [restartingStandalone, setRestartingStandalone] = useState(false);
   const shownRecoveryNoticeRef = useRef<string | null>(null);
+  const lastObservedServerUrlRef = useRef<string | null | undefined>(undefined);
+  const messageRef = useRef(message);
+  messageRef.current = message;
+
+  const applyDesktopState = useCallback((next: DesktopState) => {
+    setDesktopState((prev) =>
+      prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
+    );
+  }, []);
 
   const refreshDesktopState = useCallback(async () => {
     if (!hasTauri()) return;
     try {
       const next = await desktopApi.getState();
-      setDesktopState(next);
+      applyDesktopState(next);
     } catch {
       // ignore
     }
+  }, [applyDesktopState]);
+
+  const handleSwitchServer = useCallback(() => {
+    setSwitchingServer(true);
   }, []);
 
   useEffect(() => {
     void refreshDesktopState();
+  }, [refreshDesktopState]);
+
+  useEffect(() => {
+    return subscribeDesktopUnauthorized(() => {
+      void refreshDesktopState();
+    });
   }, [refreshDesktopState]);
 
   // One-time lightweight notice when a corrupt config.json was backed up and defaults restored
@@ -187,19 +204,25 @@ function DesktopMainApp() {
     let unlisten: (() => void) | null = null;
     let unlistenConfigErr: (() => void) | null = null;
     void listenDesktop<StandaloneStatus>('desktop:standalone-status', (nextStatus) => {
-      setDesktopState((prev) =>
-        prev
-          ? {
-              ...prev,
-              standalone: {
-                ...prev.standalone,
-                status: nextStatus,
-                mcpUrl:
-                  nextStatus.state === 'running' ? nextStatus.mcpUrl : prev.standalone.mcpUrl,
-              },
-            }
-          : prev,
-      );
+      setDesktopState((prev) => {
+        if (!prev) return prev;
+        const nextMcpUrl =
+          nextStatus.state === 'running' ? nextStatus.mcpUrl : prev.standalone.mcpUrl;
+        if (
+          JSON.stringify(prev.standalone.status) === JSON.stringify(nextStatus) &&
+          prev.standalone.mcpUrl === nextMcpUrl
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          standalone: {
+            ...prev.standalone,
+            status: nextStatus,
+            mcpUrl: nextMcpUrl,
+          },
+        };
+      });
       if (nextStatus.state === 'running' || nextStatus.state === 'stopped' || nextStatus.state === 'error') {
         void refreshDesktopState();
       }
@@ -209,7 +232,7 @@ function DesktopMainApp() {
     });
     void listenDesktop<string>('desktop:config-save-error', (errMsg) => {
       if (errMsg) {
-        message.error(errMsg);
+        messageRef.current.error(localizeDesktopError(errMsg, getLocale() === 'zh-CN'));
       }
     }).then((fn) => {
       if (disposed) fn();
@@ -220,30 +243,31 @@ function DesktopMainApp() {
       unlisten?.();
       unlistenConfigErr?.();
     };
-  }, [message, refreshDesktopState]);
+  }, [refreshDesktopState]);
 
   const activeServerUrl = desktopState?.activeServerUrl ?? null;
+  const hasDesktopState = desktopState !== null;
 
   const status = useQuery({
     queryKey: ['auth'],
     queryFn: () => api<AuthStatus>('/api/auth/status'),
-    enabled: !hasTauri() || desktopState !== null,
+    enabled: !hasTauri() || hasDesktopState,
     retry: 0,
   });
 
   useEffect(() => {
-    if (desktopState === null) return;
-    if (lastObservedServerUrl === undefined) {
-      lastObservedServerUrl = activeServerUrl;
+    if (!hasDesktopState) return;
+    if (lastObservedServerUrlRef.current === undefined) {
+      lastObservedServerUrlRef.current = activeServerUrl;
       return;
     }
-    if (lastObservedServerUrl !== activeServerUrl) {
-      lastObservedServerUrl = activeServerUrl;
+    if (lastObservedServerUrlRef.current !== activeServerUrl) {
+      lastObservedServerUrlRef.current = activeServerUrl;
       // Immediately evict non-auth queries when active server changes so zero Server A data can bleed into Server B
       qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'auth' });
       void clearNonAuthQueries(qc).then(() => qc.invalidateQueries({ queryKey: ['auth'] }));
     }
-  }, [activeServerUrl, desktopState !== null, qc]);
+  }, [activeServerUrl, hasDesktopState, qc]);
 
   const savedLocale = status.data?.user?.locale;
   useEffect(() => {
@@ -265,6 +289,7 @@ function DesktopMainApp() {
       !hasUser &&
       !switchingServer &&
       !status.isPending &&
+      !isUnauthorizedCleanupInProgress() &&
       desktopState?.activeServerUrl &&
       hasTauri()
     ) {
@@ -277,7 +302,7 @@ function DesktopMainApp() {
     loggedIn,
     serverKey: desktopState?.activeServerUrl ?? null,
     onRefreshDesktopState: refreshDesktopState,
-    onSwitchServer: () => setSwitchingServer(true),
+    onSwitchServer: handleSwitchServer,
   });
 
   const showAuthScreen =
@@ -288,6 +313,10 @@ function DesktopMainApp() {
 
   const surface: 'auth' | 'shell' = showAuthScreen ? 'auth' : 'shell';
   const zh = getLocale() === 'zh-CN';
+  const standaloneError =
+    desktopState?.config.mode === 'standalone' && desktopState.standalone.status.state === 'error'
+      ? desktopState.standalone.status
+      : null;
   const standalonePort =
     desktopState?.standalone.status.state === 'running'
       ? desktopState.standalone.status.port
@@ -302,37 +331,70 @@ function DesktopMainApp() {
       })
     : null;
 
+  const handleBannerRestartStandalone = async () => {
+    if (!hasTauri()) return;
+    setRestartingStandalone(true);
+    try {
+      await desktopApi.standaloneRestart();
+      await refreshDesktopState();
+      await retrySync();
+    } catch (e) {
+      messageRef.current.error(localizeDesktopError(e, zh));
+    } finally {
+      setRestartingStandalone(false);
+    }
+  };
+
   return (
-    <div className="desktop-root">
+    <div className={`desktop-root surface-${surface}`}>
       <DesktopTitleBar
         surface={surface}
         serverLabel={loggedIn ? serverLabel : null}
-        serverOffline={serverOffline}
+        serverOffline={serverOffline || Boolean(standaloneError)}
         onClickServerNode={() => navigate(DESKTOP_ROUTES.connection)}
       />
 
-      {loggedIn && serverOffline && (
+      {loggedIn && (standaloneError || serverOffline) && (
         <div className="desktop-offline-banner" role="status">
           <Space size={8}>
             <DisconnectOutlined style={{ color: 'var(--ant-color-warning)' }} />
             <Typography.Text style={{ fontSize: 12.5 }}>
-              {zh
-                ? `与 DaMail 服务器（${serverLabel ?? ''}）暂时断开连接`
-                : `Connection lost to DaMail server (${serverLabel ?? ''})`}
+              {standaloneError
+                ? localizeDesktopError(standaloneError.message, zh)
+                : zh
+                  ? `与 DaMail 服务器（${serverLabel ?? ''}）暂时断开连接`
+                  : `Connection lost to DaMail server (${serverLabel ?? ''})`}
             </Typography.Text>
           </Space>
           <Space size={8}>
-            <Button size="small" onClick={() => void retrySync()}>
-              {zh ? '立即重试' : 'Retry'}
-            </Button>
+            {standaloneError ? (
+              <Button
+                size="small"
+                type="primary"
+                loading={restartingStandalone}
+                onClick={() => void handleBannerRestartStandalone()}
+              >
+                {zh ? '重启本机服务' : 'Restart Local Service'}
+              </Button>
+            ) : (
+              <Button size="small" onClick={() => void retrySync()}>
+                {zh ? '立即重试' : 'Retry'}
+              </Button>
+            )}
             <Button
               size="small"
-              type="primary"
+              type={standaloneError ? 'default' : 'primary'}
               onClick={() => {
                 navigate(DESKTOP_ROUTES.connection);
               }}
             >
-              {zh ? '切换服务器' : 'Switch Server'}
+              {standaloneError
+                ? zh
+                  ? '查看详情'
+                  : 'Details'
+                : zh
+                  ? '切换服务器'
+                  : 'Switch Server'}
             </Button>
           </Space>
         </div>
@@ -401,6 +463,7 @@ function DesktopMainApp() {
                       onRefreshDesktopState={refreshDesktopState}
                       onRetrySync={retrySync}
                       onBeforeStandaloneStop={() => setSkipAutoStartStandalone(true)}
+                      onStandaloneStopFailed={() => setSkipAutoStartStandalone(false)}
                       onSwitchToAuth={(opts) => {
                         setSkipAutoStartStandalone(Boolean(opts?.skipAutoStartStandalone));
                         setSwitchingServer(true);

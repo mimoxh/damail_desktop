@@ -16,9 +16,10 @@ import dayjs from 'dayjs';
 import { useState } from 'react';
 import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useAccounts } from '@web/hooks/data';
-import { useLocale } from '@web/i18n';
+import { getLocale, useLocale } from '@web/i18n';
 import { colorFor } from '@web/lib/format';
 import { desktopApi } from '../desktop-api';
+import { localizeDesktopError } from '../lib/desktop-errors';
 import type { DesktopState, MailFilterMode, NotificationSettings } from '../types';
 
 interface DesktopNotificationsPageProps {
@@ -55,14 +56,14 @@ export function DesktopNotificationsPage({
       await desktopApi.updateSettings({ notifications: next });
       await onRefreshDesktopState();
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
   const handleSendTest = async (kind: 'verification' | 'newMail') => {
     setSendingTest(true);
     try {
-      await desktopApi.sendTestNotification(kind);
+      await desktopApi.sendTestNotification(kind, getLocale());
       await onRefreshDesktopState();
       message.success(
         kind === 'verification'
@@ -74,7 +75,7 @@ export function DesktopNotificationsPage({
             : 'Test new mail notification sent',
       );
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setSendingTest(false);
     }

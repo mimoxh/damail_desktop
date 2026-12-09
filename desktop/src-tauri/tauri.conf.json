@@ -6,15 +6,15 @@
   "identifier": "app.damail.desktop.community",
   "build": {
     "beforeDevCommand": "pnpm exec vite",
-    "devUrl": "http://localhost:1420",
+    "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "pnpm run build:frontend",
     "frontendDist": "../dist"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://api.github.com https://ipwho.is; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'; form-action 'self'"
     }
   },
   "bundle": {

@@ -30,13 +30,11 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
-#[cfg(not(target_os = "windows"))]
-use tauri_plugin_notification::NotificationExt;
 
 use cli::parse_cli_args;
 use config::{
-    CloseBehavior, ConnectionMode, DesktopConfig, NotificationSettings, ServerProfile,
-    ShortcutSettings, WindowBounds,
+    validate_local_data_dir, CloseBehavior, ConnectionMode, DesktopConfig, NotificationSettings,
+    ServerProfile, ShortcutSettings, WindowBounds,
 };
 use cookie_jar::ProfileCookieStore;
 use gateway::{start_gateway, ActiveUpstream, GatewayState, TauriAssetSource};
@@ -61,7 +59,8 @@ use url_guard::{
     is_safe_popup_navigation, normalize_server_url, url_origin, NavigationDecision,
 };
 use window_state::{
-    sanitize_window_bounds, MonitorRect, DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH,
+    sanitize_window_bounds, should_reveal_on_second_instance, MonitorRect, DEFAULT_HEIGHT,
+    DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH,
 };
 
 const APP_TITLE: &str = "DaMail Desktop";
@@ -156,6 +155,7 @@ struct TrayHandles {
 struct AppState {
     config: Mutex<DesktopConfig>,
     config_path: PathBuf,
+    oauth_cleanup_ledger_path: PathBuf,
     webview_data_dir: PathBuf,
     config_recovery_notice: Mutex<Option<String>>,
     gateway: Arc<GatewayState>,
@@ -171,6 +171,7 @@ struct AppState {
     tray_handles: Mutex<Option<TrayHandles>>,
     pending_window_bounds: Mutex<Option<WindowBounds>>,
     bounds_save_gen: AtomicU64,
+    restore_maximized_on_reveal: AtomicBool,
     quitting: AtomicBool,
 }
 
@@ -260,16 +261,146 @@ fn app_version(app: &AppHandle) -> String {
 /// Strictly verify caller is the main window running on our authenticated local loopback gateway origin.
 fn ensure_main_gateway_origin(window: &WebviewWindow, state: &AppState) -> Result<(), String> {
     if window.label() != "main" {
-        return Err("安全策略拒绝：受限子窗口无权调用桌面端命令".into());
+        return Err(
+            "[dm:security_restricted_window] Restricted popup windows cannot invoke desktop commands"
+                .into(),
+        );
     }
     let current = window
         .url()
-        .map_err(|_| "无法验证调用窗口来源".to_string())?;
+        .map_err(|_| "[dm:security_origin_unverified] Unable to verify caller window origin".to_string())?;
     let expected = state.gateway.origin();
     if is_gateway_origin(&current, &expected) {
         Ok(())
     } else {
-        Err("安全策略拒绝：调用方 Origin 与本地桌面网关不匹配".into())
+        Err(
+            "[dm:security_origin_mismatch] Caller origin does not match local desktop gateway"
+                .into(),
+        )
+    }
+}
+
+/// Strictly verify that an incoming `MailSnapshot.server_key` matches the currently active server URL (`m-11`).
+/// Discards delayed cross-server snapshots emitted right around a server switch or disconnect.
+pub fn snapshot_matches_active_server(
+    snapshot_server_key: &str,
+    active_server_url: Option<&str>,
+) -> bool {
+    let Some(active_raw) = active_server_url else {
+        return false;
+    };
+    let snap_trim = snapshot_server_key.trim();
+    let active_trim = active_raw.trim();
+    if snap_trim.is_empty() || active_trim.is_empty() {
+        return false;
+    }
+    let snap_norm = normalize_server_url(snap_trim)
+        .unwrap_or_else(|_| snap_trim.trim_end_matches('/').to_string());
+    let active_norm = normalize_server_url(active_trim)
+        .unwrap_or_else(|_| active_trim.trim_end_matches('/').to_string());
+    snap_norm.eq_ignore_ascii_case(&active_norm)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingOAuthCookieEntry {
+    domain: String,
+    name: String,
+    path: String,
+}
+
+fn load_oauth_cleanup_ledger(path: &PathBuf) -> Vec<PendingOAuthCookieEntry> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_oauth_cleanup_ledger(path: &PathBuf, entries: &[PendingOAuthCookieEntry]) {
+    if entries.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    if let Ok(json) = serde_json::to_vec(entries) {
+        let tmp = path.with_extension("json.tmp");
+        let _ = win::write_file_atomic(path, &tmp, &json);
+    }
+}
+
+fn record_oauth_cleanup_targets(path: &PathBuf, domain: &str, specs: &[(String, String)]) {
+    if domain.trim().is_empty() || specs.is_empty() {
+        return;
+    }
+    let mut entries = load_oauth_cleanup_ledger(path);
+    for (name, cookie_path) in specs {
+        let already = entries.iter().any(|e| {
+            e.domain.eq_ignore_ascii_case(domain) && e.name == *name && e.path == *cookie_path
+        });
+        if !already {
+            entries.push(PendingOAuthCookieEntry {
+                domain: domain.to_string(),
+                name: name.clone(),
+                path: cookie_path.clone(),
+            });
+        }
+    }
+    save_oauth_cleanup_ledger(path, &entries);
+}
+
+fn clear_oauth_cleanup_targets_for_domain(path: &PathBuf, domain: &str) {
+    let mut entries = load_oauth_cleanup_ledger(path);
+    let before = entries.len();
+    entries.retain(|e| !e.domain.eq_ignore_ascii_case(domain));
+    if entries.len() != before {
+        save_oauth_cleanup_ledger(path, &entries);
+    }
+}
+
+/// RAII cleanup guard for temporarily seeded OAuth cookies (`m-4`):
+/// clears cookies via the live `main` WebView2 CookieManager on explicit completion,
+/// popup close/destroy, OR unwind/drop, and removes the crash-recovery ledger entry.
+struct OAuthCookieCleanupGuard {
+    app: AppHandle,
+    ledger_path: PathBuf,
+    domain: String,
+    cookies: Vec<(String, String)>,
+    cleaned: AtomicBool,
+}
+
+impl OAuthCookieCleanupGuard {
+    fn new(
+        app: AppHandle,
+        ledger_path: PathBuf,
+        domain: String,
+        cookies: Vec<(String, String)>,
+    ) -> Self {
+        record_oauth_cleanup_targets(&ledger_path, &domain, &cookies);
+        Self {
+            app,
+            ledger_path,
+            domain,
+            cookies,
+            cleaned: AtomicBool::new(false),
+        }
+    }
+
+    fn cleanup_now(&self) {
+        if self.cleaned.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(main_win) = self.app.get_webview_window("main") {
+            win::clear_webview_cookies_for_domain(
+                &main_win,
+                self.domain.clone(),
+                self.cookies.clone(),
+            );
+        }
+        clear_oauth_cleanup_targets_for_domain(&self.ledger_path, &self.domain);
+    }
+}
+
+impl Drop for OAuthCookieCleanupGuard {
+    fn drop(&mut self) {
+        self.cleanup_now();
     }
 }
 
@@ -291,8 +422,19 @@ fn refresh_taskbar_overlay_badge(app: &AppHandle, force: bool) {
 
 fn reveal_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let should_restore_max = app
+            .state::<AppState>()
+            .restore_maximized_on_reveal
+            .swap(false, Ordering::SeqCst);
         let _ = window.unminimize();
         let _ = window.show();
+        if should_restore_max {
+            let _ = window.maximize();
+            #[cfg(target_os = "windows")]
+            if let Ok(hwnd) = window.hwnd() {
+                win::apply_win11_dwm_corners(hwnd.0 as isize, true);
+            }
+        }
         let _ = window.set_focus();
         // `window.hide()` destroys the Windows taskbar button; re-apply overlay icon after show.
         refresh_taskbar_overlay_badge(app, true);
@@ -365,17 +507,19 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
 
         let id = POPUP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let label = format!("popup-{id}");
+        let cleanup_guard = Arc::new(OAuthCookieCleanupGuard::new(
+            app.clone(),
+            state.oauth_cleanup_ledger_path.clone(),
+            remote_host.clone(),
+            cleanup_specs,
+        ));
         let gw_for_nav = Arc::clone(&state.gateway);
         let gw_origin_for_nav = gw_origin.clone();
         let app_for_nav = app.clone();
         let app_for_new = app.clone();
-        let app_for_close = app.clone();
         let label_for_nav = label.clone();
-        let label_for_close = label.clone();
-        let remote_host_for_nav = remote_host.clone();
-        let remote_host_for_close = remote_host.clone();
-        let cleanup_for_nav = cleanup_specs.clone();
-        let cleanup_for_close = cleanup_specs;
+        let cleanup_for_nav = Arc::clone(&cleanup_guard);
+        let cleanup_for_event = Arc::clone(&cleanup_guard);
 
         // Start on about:blank -> seed remote dm_session cookie & navigate atomically in with_webview
         if let Ok(popup) = WebviewWindowBuilder::new(
@@ -409,15 +553,11 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
                         .unwrap_or_default()
                 );
                 let boot = gw_for_nav.bootstrap_url(&next);
+                cleanup_for_nav.cleanup_now();
                 if let (Some(win), Ok(boot_url)) = (
                     app_for_nav.get_webview_window(&label_for_nav),
                     Url::parse(&boot),
                 ) {
-                    win::clear_webview_cookies_for_domain(
-                        &win,
-                        remote_host_for_nav.clone(),
-                        cleanup_for_nav.clone(),
-                    );
                     let _ = win.navigate(boot_url);
                 }
                 return false;
@@ -441,12 +581,8 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
                     &app_for_nav,
                     PendingDesktopAction::OpenPath { path: target_path },
                 );
+                cleanup_for_nav.cleanup_now();
                 if let Some(win) = app_for_nav.get_webview_window(&label_for_nav) {
-                    win::clear_webview_cookies_for_domain(
-                        &win,
-                        remote_host_for_nav.clone(),
-                        cleanup_for_nav.clone(),
-                    );
                     let _ = win.close();
                 }
                 return false;
@@ -464,14 +600,11 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
         .build()
         {
             popup.on_window_event(move |event| {
-                if matches!(event, WindowEvent::CloseRequested { .. }) {
-                    if let Some(win) = app_for_close.get_webview_window(&label_for_close) {
-                        win::clear_webview_cookies_for_domain(
-                            &win,
-                            remote_host_for_close.clone(),
-                            cleanup_for_close.clone(),
-                        );
-                    }
+                if matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                ) {
+                    cleanup_for_event.cleanup_now();
                 }
             });
             win::seed_webview_cookies_and_navigate(
@@ -480,6 +613,8 @@ fn open_restricted_popup(app: &AppHandle, target_url: &Url) {
                 profile_cookies,
                 remote_start_url.to_string(),
             );
+        } else {
+            cleanup_guard.cleanup_now();
         }
         return;
     }
@@ -752,13 +887,8 @@ fn send_desktop_notification(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = sound_enabled;
-        app.notification()
-            .builder()
-            .title(&notif.title)
-            .body(&notif.body)
-            .show()
-            .map_err(|e| e.to_string())
+        let _ = (app, notif, sound_enabled);
+        Ok(())
     }
 }
 
@@ -845,8 +975,12 @@ fn register_shortcut_raw(app: &AppHandle, settings: &ShortcutSettings) -> Result
         return Ok(());
     }
 
-    let parsed = Shortcut::from_str(settings.toggle_window.trim())
-        .map_err(|e| format!("快捷键格式无效（{}）：{e}", settings.toggle_window))?;
+    let parsed = Shortcut::from_str(settings.toggle_window.trim()).map_err(|e| {
+        format!(
+            "[dm:shortcut_invalid|{}|{e}] Invalid shortcut format ({})",
+            settings.toggle_window, settings.toggle_window
+        )
+    })?;
 
     gs.on_shortcut(parsed, |app_handle, _shortcut, event| {
         if event.state == ShortcutState::Pressed {
@@ -855,8 +989,8 @@ fn register_shortcut_raw(app: &AppHandle, settings: &ShortcutSettings) -> Result
     })
     .map_err(|e| {
         format!(
-            "全局快捷键 {} 注册失败（可能已被其他程序占用）：{e}",
-            settings.toggle_window
+            "[dm:shortcut_occupied|{}|{e}] Failed to register global shortcut {} (may already be in use)",
+            settings.toggle_window, settings.toggle_window
         )
     })?;
 
@@ -899,7 +1033,7 @@ fn emit_window_state(app: &AppHandle, window: &tauri::Window) {
 // ───────────────────────── Native Desktop Commands (Main Gateway Origin Only) ─────────────────────────
 
 #[tauri::command]
-fn get_desktop_state(
+async fn get_desktop_state(
     app: AppHandle,
     window: WebviewWindow,
     state: State<'_, AppState>,
@@ -907,14 +1041,18 @@ fn get_desktop_state(
     ensure_main_gateway_origin(&window, &state)?;
     let cfg = state.config();
     let active_server_url = state.active_server_url();
+    // Non-blocking cached standalone info (`M-7`): recursive dir size runs off-thread with 5-minute TTL
     let standalone_info = state
         .standalone
-        .info(cfg.standalone.port, cfg.standalone.data_dir.as_deref());
+        .info_cached(cfg.standalone.port, cfg.standalone.data_dir.as_deref());
     let active_profile_name = match cfg.mode {
-        ConnectionMode::Standalone => Some(format!("127.0.0.1:{}", match standalone_info.status {
-            StandaloneStatus::Running { port, .. } => port,
-            _ => cfg.standalone.port,
-        })),
+        ConnectionMode::Standalone => Some(format!(
+            "127.0.0.1:{}",
+            match standalone_info.status {
+                StandaloneStatus::Running { port, .. } => port,
+                _ => cfg.standalone.port,
+            }
+        )),
         ConnectionMode::Remote => cfg.active_profile().map(|p| p.name.clone()),
     };
     let shortcut_error = state.shortcut_error.lock().unwrap().clone();
@@ -924,7 +1062,16 @@ fn get_desktop_state(
     };
     let unread_total = *state.unread_total.lock().unwrap();
     let pending_approval_total = *state.pending_approval_total.lock().unwrap();
-    let autostart_actual = app.autolaunch().is_enabled().unwrap_or(cfg.autostart);
+    let cfg_autostart = cfg.autostart;
+    let app_for_autostart = app.clone();
+    let autostart_actual = tokio::task::spawn_blocking(move || {
+        app_for_autostart
+            .autolaunch()
+            .is_enabled()
+            .unwrap_or(cfg_autostart)
+    })
+    .await
+    .unwrap_or(cfg_autostart);
     let config_recovery_notice = state.config_recovery_notice.lock().unwrap().clone();
 
     Ok(DesktopStateResponse {
@@ -1048,7 +1195,7 @@ fn save_profile(
     let normalized = normalize_server_url(&input.url)?;
     let name = input.name.trim();
     if name.is_empty() {
-        return Err("请填写服务器配置名称".into());
+        return Err("[dm:profile_name_required] Please enter a server name".into());
     }
     let id = input
         .id
@@ -1358,11 +1505,11 @@ fn set_autostart_enabled(
     if enabled {
         manager
             .enable()
-            .map_err(|e| format!("启用开机自启失败: {e}"))?;
+            .map_err(|e| format!("[dm:autostart_enable_failed|{e}] Failed to enable launch at startup"))?;
     } else {
         manager
             .disable()
-            .map_err(|e| format!("关闭开机自启失败: {e}"))?;
+            .map_err(|e| format!("[dm:autostart_disable_failed|{e}] Failed to disable launch at startup"))?;
     }
     let actual = manager.is_enabled().unwrap_or(enabled);
     if let Err(err) = state.update_config(|cfg| {
@@ -1374,7 +1521,7 @@ fn set_autostart_enabled(
         } else {
             let _ = manager.enable();
         }
-        return Err(format!("开机自启配置写入失败: {err}"));
+        return Err(format!("[dm:autostart_save_failed|{err}] Failed to save startup setting"));
     }
     Ok(actual)
 }
@@ -1460,6 +1607,11 @@ fn sync_mail_snapshot(
     snapshot: MailSnapshot,
 ) -> Result<Vec<RecentOtpEntry>, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    // Discard stale cross-server snapshots emitted right around a server switch or disconnect (`m-11`)
+    let active_url = state.active_server_url();
+    if !snapshot_matches_active_server(&snapshot.server_key, active_url.as_deref()) {
+        return Ok(state.tracker.lock().unwrap().recent_codes());
+    }
     update_tray_and_badge(&app, snapshot.unread_total, snapshot.pending_approval_total);
 
     let prefs = state.config().notifications;
@@ -1500,10 +1652,11 @@ fn send_test_notification(
     window: WebviewWindow,
     state: State<'_, AppState>,
     kind: String,
+    locale: Option<String>,
 ) -> Result<RecentNotificationEntry, String> {
     ensure_main_gateway_origin(&window, &state)?;
     let prefs = state.config().notifications;
-    let notif = make_test_notification(&kind);
+    let notif = make_test_notification(&kind, locale.as_deref());
     let ts = now_ms();
     // Always bypass DND/quiet hours so user can immediately verify Toast, sound, copy & mark-read
     send_desktop_notification(&app, &notif, prefs.sound_enabled)?;
@@ -1518,18 +1671,6 @@ fn send_test_notification(
     };
     let _ = app.emit("desktop:state-changed", ());
     Ok(recorded)
-}
-
-#[tauri::command]
-fn clear_recent_notifications(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    ensure_main_gateway_origin(&window, &state)?;
-    state.tracker.lock().unwrap().clear_recent_notifications();
-    let _ = app.emit("desktop:state-changed", ());
-    Ok(())
 }
 
 #[tauri::command]
@@ -1566,6 +1707,13 @@ fn window_toggle_maximize(
     #[cfg(target_os = "windows")]
     if let Ok(hwnd) = window.hwnd() {
         win::apply_win11_dwm_corners(hwnd.0 as isize, next);
+    }
+    if let Some(bounds) = capture_window_bounds(&window.as_ref().window()) {
+        *state.pending_window_bounds.lock().unwrap() = Some(WindowBounds {
+            maximized: next,
+            ..bounds
+        });
+        flush_window_bounds_now(&app);
     }
     let _ = app.emit(
         "desktop:window-state",
@@ -1610,7 +1758,7 @@ fn window_state(
 // ───────────────────────── Standalone Local Engine Commands ─────────────────────────
 
 #[tauri::command]
-fn standalone_get_info(
+async fn standalone_get_info(
     window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<StandaloneInfo, String> {
@@ -1618,7 +1766,8 @@ fn standalone_get_info(
     let cfg = state.config();
     Ok(state
         .standalone
-        .info(cfg.standalone.port, cfg.standalone.data_dir.as_deref()))
+        .info_async(cfg.standalone.port, cfg.standalone.data_dir.as_deref())
+        .await)
 }
 
 #[tauri::command]
@@ -1750,7 +1899,7 @@ async fn probe_standalone(
             logged_in: false,
             username: None,
             http_status: None,
-            error: Some("本机服务尚未运行".into()),
+            error: Some("[dm:standalone_not_running] Local service is not running".into()),
         });
     };
     let cookie_hdr = state
@@ -1819,7 +1968,8 @@ async fn activate_standalone(
         let _ = app.emit("desktop:state-changed", ());
         return Ok(failed_standalone_probe(
             target_port,
-            "本机服务未能进入运行状态".into(),
+            "[dm:standalone_failed_to_enter_running] Local service failed to enter running state"
+                .into(),
         ));
     };
 
@@ -1838,7 +1988,7 @@ async fn activate_standalone(
     }) {
         return Ok(failed_standalone_probe(
             target_port,
-            format!("保存本机服务配置失败: {err}"),
+            format!("[dm:standalone_save_config_failed|{err}] Failed to save local service config"),
         ));
     }
 
@@ -2126,10 +2276,24 @@ fn schedule_persist_window_bounds(window: &tauri::Window) {
     });
 }
 
+fn resolve_validated_env_data_dir() -> Option<PathBuf> {
+    let raw = std::env::var_os("DAMAIL_DESKTOP_DATA_DIR")?;
+    if raw.is_empty() {
+        return None;
+    }
+    match validate_local_data_dir(&raw) {
+        Ok(valid) => Some(valid),
+        Err(reason) => {
+            eprintln!(
+                "[damail-desktop] ignoring invalid DAMAIL_DESKTOP_DATA_DIR ({reason}); using default local app data dir"
+            );
+            None
+        }
+    }
+}
+
 fn resolve_headless_config_dir() -> Option<PathBuf> {
-    std::env::var_os("DAMAIL_DESKTOP_DATA_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    resolve_validated_env_data_dir()
         .or_else(|| win::resolve_roaming_app_config_dir(APP_IDENTIFIER))
 }
 
@@ -2160,12 +2324,19 @@ pub fn run() {
             if incoming.shutdown_engine {
                 return;
             }
-            reveal_main_window(app);
+            let start_min_pref = app.state::<AppState>().config().start_minimized;
+            if should_reveal_on_second_instance(
+                incoming.minimized,
+                incoming.autostart,
+                start_min_pref,
+                incoming.mailto.is_some(),
+            ) {
+                reveal_main_window(app);
+            }
             if let Some(mailto) = incoming.mailto {
                 dispatch_action(app, PendingDesktopAction::Mailto { payload: mailto });
             }
         }))
-        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--autostart"]),
@@ -2188,7 +2359,6 @@ pub fn run() {
             dismiss_config_recovery_notice,
             sync_mail_snapshot,
             send_test_notification,
-            clear_recent_notifications,
             consume_pending_action,
             window_minimize,
             window_toggle_maximize,
@@ -2226,12 +2396,11 @@ pub fn run() {
                 icon_cache.as_deref(),
             );
 
-            let config_dir = std::env::var_os("DAMAIL_DESKTOP_DATA_DIR")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .unwrap_or(app.path().app_config_dir()?);
+            let config_dir =
+                resolve_validated_env_data_dir().unwrap_or(app.path().app_config_dir()?);
             let config_path = config_dir.join("desktop-config.json");
             let cookies_path = config_dir.join("cookies.dpapi");
+            let oauth_cleanup_ledger_path = config_dir.join("oauth-pending-cleanup.json");
             let webview_data_dir = config_dir.join("webview2");
             let _ = std::fs::create_dir_all(&webview_data_dir);
 
@@ -2311,7 +2480,6 @@ pub fn run() {
                     .permission("allow-dismiss-config-recovery-notice")
                     .permission("allow-sync-mail-snapshot")
                     .permission("allow-send-test-notification")
-                    .permission("allow-clear-recent-notifications")
                     .permission("allow-consume-pending-action")
                     .permission("allow-window-minimize")
                     .permission("allow-window-toggle-maximize")
@@ -2350,15 +2518,39 @@ pub fn run() {
                 let _ = app_handle_status.emit("desktop:standalone-status", status);
                 let _ = app_handle_status.emit("desktop:state-changed", ());
             }));
+            let app_handle_size = app.handle().clone();
+            standalone.set_size_updated_callback(Arc::new(move || {
+                let _ = app_handle_size.emit("desktop:state-changed", ());
+            }));
 
             let should_autostart_standalone =
                 cfg.mode == ConnectionMode::Standalone && runtime_override.is_none();
             let standalone_autostart_port = cfg.standalone.port;
             let standalone_autostart_dir = cfg.standalone.data_dir.clone();
+            let startup_oauth_sweep_targets: Vec<(String, String, String)> = {
+                let mut entries: Vec<(String, String, String)> =
+                    load_oauth_cleanup_ledger(&oauth_cleanup_ledger_path)
+                        .into_iter()
+                        .map(|e| (e.domain, e.name, e.path))
+                        .collect();
+                for profile in &cfg.profiles {
+                    if let Ok(parsed) = Url::parse(&profile.url) {
+                        if let Some(host) = parsed.host_str() {
+                            entries.push((host.to_string(), "dm_session".into(), "/".into()));
+                        }
+                    }
+                }
+                entries
+            };
+            let restore_max_on_reveal = saved_bounds
+                .as_ref()
+                .map(|b| b.maximized && start_hidden)
+                .unwrap_or(false);
 
             let app_state = AppState {
                 config: Mutex::new(cfg),
                 config_path,
+                oauth_cleanup_ledger_path: oauth_cleanup_ledger_path.clone(),
                 webview_data_dir: webview_data_dir.clone(),
                 config_recovery_notice: Mutex::new(config_recovery_notice),
                 gateway: Arc::clone(&gateway),
@@ -2373,6 +2565,7 @@ pub fn run() {
                 tray_handles: Mutex::new(None),
                 pending_window_bounds: Mutex::new(None),
                 bounds_save_gen: AtomicU64::new(0),
+                restore_maximized_on_reveal: AtomicBool::new(restore_max_on_reveal),
                 quitting: AtomicBool::new(false),
             };
             app_state.sync_gateway_upstream();
@@ -2487,6 +2680,12 @@ pub fn run() {
             if let Ok(hwnd) = window.hwnd() {
                 win::apply_win11_dwm_corners(hwnd.0 as isize, initially_maximized);
             }
+
+            // Unconditionally sweep any leftover OAuth session cookies from prior crashes (`m-4`)
+            if !startup_oauth_sweep_targets.is_empty() {
+                win::clear_webview_cookies_batch(&window, startup_oauth_sweep_targets);
+            }
+            save_oauth_cleanup_ledger(&oauth_cleanup_ledger_path, &[]);
 
             build_tray(app)?;
             let _ = apply_global_shortcut_with_rollback(app.handle(), &shortcut_cfg, None);
@@ -2747,5 +2946,240 @@ mod tests {
         assert!(cookies.cookie_header_for("srv-1").is_none());
         assert!(cfg.profiles[0].last_status.is_none());
         assert!(cfg.profiles[0].last_connected_at.is_none());
+    }
+
+    #[test]
+    fn snapshot_matches_active_server_rejects_stale_cross_server_snapshots() {
+        assert!(snapshot_matches_active_server(
+            "https://mail.a.example/",
+            Some("https://mail.a.example")
+        ));
+        assert!(snapshot_matches_active_server(
+            "http://127.0.0.1:8787",
+            Some("http://127.0.0.1:8787/")
+        ));
+        assert!(!snapshot_matches_active_server(
+            "https://mail.a.example",
+            Some("https://mail.b.example")
+        ));
+        assert!(!snapshot_matches_active_server(
+            "http://127.0.0.1:8787",
+            Some("http://127.0.0.1:8788")
+        ));
+        assert!(!snapshot_matches_active_server("https://mail.a.example", None));
+        assert!(!snapshot_matches_active_server("", Some("https://mail.a.example")));
+    }
+
+    #[test]
+    fn tauri_commands_build_rs_capabilities_and_autogenerated_permissions_stay_in_exact_sync() {
+        use std::collections::BTreeSet;
+
+        let build_rs = include_str!("../build.rs");
+        let lib_rs = include_str!("lib.rs");
+
+        // 1. Parse `const COMMANDS: &[&str] = &[ ... ];` in build.rs
+        let build_block = build_rs
+            .split("const COMMANDS: &[&str] = &[")
+            .nth(1)
+            .and_then(|s| s.split("];").next())
+            .expect("COMMANDS array in build.rs");
+        let build_cmds: BTreeSet<String> = build_block
+            .lines()
+            .filter_map(|line| {
+                let t = line.trim().trim_end_matches(',');
+                t.strip_prefix('"')?.strip_suffix('"').map(String::from)
+            })
+            .collect();
+
+        // 2. Parse `tauri::generate_handler![ ... ]` in lib.rs
+        let handler_block = lib_rs
+            .split("tauri::generate_handler![")
+            .nth(1)
+            .and_then(|s| s.split("])").next())
+            .expect("generate_handler! block in lib.rs");
+        let handler_cmds: BTreeSet<String> = handler_block
+            .lines()
+            .filter_map(|line| {
+                let t = line.trim().trim_end_matches(',');
+                if t.is_empty() || t.starts_with("//") {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            })
+            .collect();
+
+        // 3. Parse `.permission("allow-...")` custom command permissions in desktop-gateway capability
+        let cap_block = lib_rs
+            .split("CapabilityBuilder::new(\"desktop-gateway\")")
+            .nth(1)
+            .and_then(|s| s.split(")?;").next())
+            .expect("desktop-gateway CapabilityBuilder in lib.rs");
+        let cap_cmds: BTreeSet<String> = cap_block
+            .lines()
+            .filter_map(|line| {
+                let start = line.find(".permission(\"allow-")?;
+                let rest = &line[start + ".permission(\"allow-".len()..];
+                let end = rest.find('"')?;
+                Some(rest[..end].replace('-', "_"))
+            })
+            .collect();
+
+        // 4. Enumerate `permissions/autogenerated/*.toml`
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let perm_dir = manifest_dir.join("permissions").join("autogenerated");
+        let perm_cmds: BTreeSet<String> = std::fs::read_dir(&perm_dir)
+            .expect("permissions/autogenerated directory")
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.strip_suffix(".toml").map(String::from)
+            })
+            .collect();
+
+        assert!(!build_cmds.is_empty());
+        assert_eq!(
+            build_cmds, handler_cmds,
+            "build.rs COMMANDS and lib.rs generate_handler! must match 1:1"
+        );
+        assert_eq!(
+            handler_cmds, cap_cmds,
+            "lib.rs generate_handler! and desktop-gateway capability allow-* permissions must match 1:1"
+        );
+        assert_eq!(
+            build_cmds, perm_cmds,
+            "build.rs COMMANDS and permissions/autogenerated/*.toml files must match 1:1"
+        );
+    }
+
+    #[test]
+    fn rust_serde_json_fields_match_typescript_types_contract() {
+        use std::collections::BTreeSet;
+
+        let ts = include_str!("../../src/types.ts");
+        let extract_ts_interface_fields = |iface_name: &str| -> BTreeSet<String> {
+            let marker = format!("export interface {iface_name} {{");
+            let body = ts
+                .split(&marker)
+                .nth(1)
+                .and_then(|s| s.split("\n}").next())
+                .unwrap_or_else(|| panic!("interface {iface_name} not found in desktop/src/types.ts"));
+            body.lines()
+                .filter_map(|line| {
+                    let t = line.trim();
+                    if t.is_empty() || t.starts_with("//") || t.starts_with('*') || t.starts_with("/*") {
+                        return None;
+                    }
+                    let key = t.split(':').next()?.trim().trim_end_matches('?');
+                    if key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !key.is_empty() {
+                        Some(key.to_string())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        let json_keys = |val: &serde_json::Value| -> BTreeSet<String> {
+            val.as_object()
+                .expect("expected JSON object")
+                .keys()
+                .cloned()
+                .collect()
+        };
+
+        // 1. DesktopStateResponse <-> DesktopState
+        let sample_state = DesktopStateResponse {
+            config: DesktopConfig::default(),
+            desktop_version: "0.1.0".into(),
+            desktop_repo: DESKTOP_REPO.into(),
+            desktop_issues_url: DESKTOP_ISSUES_URL.into(),
+            desktop_releases_url: DESKTOP_RELEASES_URL.into(),
+            upstream_repo_url: UPSTREAM_REPO_URL.into(),
+            shortcut_error: None,
+            recent_codes: Vec::new(),
+            recent_notifications: Vec::new(),
+            unread_total: 0,
+            pending_approval_total: 0,
+            autostart_actual: false,
+            active_server_url: None,
+            active_profile_name: None,
+            standalone: StandaloneInfo {
+                status: StandaloneStatus::Stopped,
+                runtime_available: true,
+                runtime_error: None,
+                configured_port: 8787,
+                data_dir: String::new(),
+                data_size_bytes: 0,
+                mcp_url: "http://127.0.0.1:8787/mcp".into(),
+                has_master_key: false,
+            },
+            config_recovery_notice: None,
+        };
+        assert_eq!(
+            json_keys(&serde_json::to_value(&sample_state).unwrap()),
+            extract_ts_interface_fields("DesktopState")
+        );
+
+        // 2. StandaloneInfo <-> StandaloneInfo
+        assert_eq!(
+            json_keys(&serde_json::to_value(&sample_state.standalone).unwrap()),
+            extract_ts_interface_fields("StandaloneInfo")
+        );
+
+        // 3. DesktopConfig <-> DesktopConfig (excluding Rust-only persisted `windowBounds`)
+        let mut cfg_keys = json_keys(&serde_json::to_value(&sample_state.config).unwrap());
+        cfg_keys.remove("windowBounds");
+        assert_eq!(cfg_keys, extract_ts_interface_fields("DesktopConfig"));
+
+        // 4. ServerProbeResult <-> ServerProbeResult (include redirectedUrl)
+        let sample_probe = ServerProbeResult {
+            ok: true,
+            normalized_url: "https://mail.example.com".into(),
+            redirected_url: Some("https://mail2.example.com".into()),
+            is_damail: true,
+            latency_ms: 10,
+            needs_setup: Some(false),
+            logged_in: false,
+            username: None,
+            http_status: Some(200),
+            error: None,
+        };
+        assert_eq!(
+            json_keys(&serde_json::to_value(&sample_probe).unwrap()),
+            extract_ts_interface_fields("ServerProbeResult")
+        );
+
+        // 5. DesktopUpdateInfo <-> DesktopUpdateInfo
+        let sample_update = DesktopUpdateInfo {
+            current_version: "0.1.0".into(),
+            repo: DESKTOP_REPO.into(),
+            latest_version: None,
+            has_update: false,
+            release_url: None,
+            release_notes: None,
+            published_at: None,
+            error: None,
+        };
+        assert_eq!(
+            json_keys(&serde_json::to_value(&sample_update).unwrap()),
+            extract_ts_interface_fields("DesktopUpdateInfo")
+        );
+
+        // 6. MailSnapshot <-> MailSnapshot
+        let sample_snap = MailSnapshot::default();
+        assert_eq!(
+            json_keys(&serde_json::to_value(&sample_snap).unwrap()),
+            extract_ts_interface_fields("MailSnapshot")
+        );
+
+        // 7. WindowStatePayload <-> WindowStatePayload
+        let sample_win = WindowStatePayload {
+            maximized: false,
+            focused: true,
+        };
+        assert_eq!(
+            json_keys(&serde_json::to_value(&sample_win).unwrap()),
+            extract_ts_interface_fields("WindowStatePayload")
+        );
     }
 }

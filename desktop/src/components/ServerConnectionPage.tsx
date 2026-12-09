@@ -35,7 +35,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { SettingRow, SettingsPage } from '@web/components/SettingsPage';
 import { useLocale } from '@web/i18n';
@@ -46,6 +46,7 @@ import {
 } from '../bridge-helpers';
 import { clearNonAuthQueries } from '../cache-helpers';
 import { desktopApi } from '../desktop-api';
+import { formatProfileLastStatus, localizeDesktopError } from '../lib/desktop-errors';
 import {
   formatBytes,
   formatStandaloneStatusLabel,
@@ -61,6 +62,7 @@ interface ServerConnectionPageProps {
   onRefreshDesktopState: () => Promise<void>;
   onRetrySync: () => Promise<void>;
   onBeforeStandaloneStop?: () => void;
+  onStandaloneStopFailed?: () => void;
   onSwitchToAuth: (opts?: { skipAutoStartStandalone?: boolean }) => void;
 }
 
@@ -80,6 +82,7 @@ export function ServerConnectionPage({
   onRefreshDesktopState,
   onRetrySync,
   onBeforeStandaloneStop,
+  onStandaloneStopFailed,
   onSwitchToAuth,
 }: ServerConnectionPageProps) {
   const { message, modal } = App.useApp();
@@ -127,6 +130,30 @@ export function ServerConnectionPage({
       : 'Local Service'
     : desktopState.activeProfileName ?? activeProfile?.name ?? activeUrl;
 
+  // Keep online badge synchronized with live offline state and active server switches (m-15)
+  useEffect(() => {
+    setCurrentProbe(null);
+  }, [serverOffline, activeUrl]);
+
+  const refreshEngineLogs = useCallback(async () => {
+    try {
+      const lines = await desktopApi.standaloneGetLogs();
+      setEngineLogs(lines);
+    } catch {
+      setEngineLogs([]);
+    }
+  }, []);
+
+  // Auto-refresh logs every 2s while the Logs Drawer is open (m-15)
+  useEffect(() => {
+    if (!logsOpen) return;
+    void refreshEngineLogs();
+    const timer = window.setInterval(() => {
+      void refreshEngineLogs();
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [logsOpen, refreshEngineLogs]);
+
   const openAddModal = () => {
     setEditingProfile(null);
     setModalProbe(null);
@@ -157,10 +184,16 @@ export function ServerConnectionPage({
           void onRetrySync();
         }
       } else {
-        message.error(res.error || (zh ? '无法连接到当前服务' : 'Cannot reach active server'));
+        message.error(
+          res.error
+            ? localizeDesktopError(res.error, zh)
+            : zh
+              ? '无法连接到当前服务'
+              : 'Cannot reach active server',
+        );
       }
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setTestingCurrent(false);
     }
@@ -168,7 +201,7 @@ export function ServerConnectionPage({
 
   const handleProbeModal = async (overrideUrl?: string) => {
     const raw = overrideUrl ?? String(profileForm.getFieldValue('url') ?? '');
-    const checked = validateServerUrlInput(raw);
+    const checked = validateServerUrlInput(raw, zh);
     if (!checked.ok) {
       message.error(checked.error);
       return;
@@ -180,7 +213,7 @@ export function ServerConnectionPage({
       setModalProbe(res);
       if (res.ok) profileForm.setFieldValue('url', res.normalizedUrl);
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setProbingModal(false);
     }
@@ -198,12 +231,12 @@ export function ServerConnectionPage({
       setProfileModalOpen(false);
       message.success(zh ? '服务器已保存' : 'Server saved');
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
   const handleSaveProfile = async (values: ProfileFormValues) => {
-    const checked = validateServerUrlInput(values.url);
+    const checked = validateServerUrlInput(values.url, zh);
     if (!checked.ok) {
       message.error(checked.error);
       return;
@@ -238,7 +271,13 @@ export function ServerConnectionPage({
         stopStandalone: isStandaloneActive,
       });
       if (!res.ok) {
-        message.error(res.error || (zh ? '无法连接到该服务器' : 'Cannot reach server'));
+        message.error(
+          res.error
+            ? localizeDesktopError(res.error, zh)
+            : zh
+              ? '无法连接到该服务器'
+              : 'Cannot reach server',
+        );
         return;
       }
       await clearNonAuthQueries(qc);
@@ -254,7 +293,7 @@ export function ServerConnectionPage({
         onSwitchToAuth();
       }
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setSwitchingId(null);
     }
@@ -271,7 +310,7 @@ export function ServerConnectionPage({
       await qc.invalidateQueries({ queryKey: ['auth'] });
       message.success(zh ? '已删除服务器' : 'Server deleted');
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
@@ -284,7 +323,7 @@ export function ServerConnectionPage({
       await qc.invalidateQueries({ queryKey: ['auth'] });
       onSwitchToAuth();
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
@@ -299,7 +338,13 @@ export function ServerConnectionPage({
     try {
       const res = await desktopApi.activateStandalone({ port: checked.port, clearSession: false });
       if (!res.ok) {
-        message.error(res.error || (zh ? '无法连接到本机服务' : 'Failed to reach local service'));
+        message.error(
+          res.error
+            ? localizeDesktopError(res.error, zh)
+            : zh
+              ? '无法连接到本机服务'
+              : 'Failed to reach local service',
+        );
         await onRefreshDesktopState();
         return;
       }
@@ -316,7 +361,7 @@ export function ServerConnectionPage({
         onSwitchToAuth();
       }
     } catch (e) {
-      message.error((e as Error).message || String(e));
+      message.error(localizeDesktopError(e, zh));
       await onRefreshDesktopState();
     } finally {
       setStandaloneActionBusy(false);
@@ -348,7 +393,7 @@ export function ServerConnectionPage({
             : `Local service started on 127.0.0.1:${checked.port}`,
       );
     } catch (e) {
-      message.error((e as Error).message || String(e));
+      message.error(localizeDesktopError(e, zh));
       await onRefreshDesktopState();
     } finally {
       setStandaloneActionBusy(false);
@@ -373,7 +418,10 @@ export function ServerConnectionPage({
         onSwitchToAuth({ skipAutoStartStandalone: true });
       }
     } catch (e) {
-      message.error((e as Error).message || String(e));
+      if (isStandaloneActive) {
+        onStandaloneStopFailed?.();
+      }
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setStandaloneActionBusy(false);
     }
@@ -387,6 +435,19 @@ export function ServerConnectionPage({
     }
     try {
       if (standaloneRunning) {
+        const confirmed = await new Promise<boolean>((resolve) => {
+          modal.confirm({
+            title: zh ? '确认更改端口并重启？' : 'Change port and restart?',
+            content: zh
+              ? `本机服务将重启并切换到端口 ${checked.port}，期间邮箱同步会短暂中断。`
+              : `The local service will restart on port ${checked.port}; mailbox sync will pause briefly.`,
+            okText: zh ? '保存并重启' : 'Save & Restart',
+            cancelText: zh ? '取消' : 'Cancel',
+            onOk: () => resolve(true),
+            onCancel: () => resolve(false),
+          });
+        });
+        if (!confirmed) return;
         await handleStandaloneStartOrRestart(true);
       } else {
         await desktopApi.standaloneUpdatePort(checked.port);
@@ -394,18 +455,13 @@ export function ServerConnectionPage({
         message.success(zh ? `端口已更新为 ${checked.port}` : `Port saved: ${checked.port}`);
       }
     } catch (e) {
-      message.error((e as Error).message || String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
-  const handleOpenLogs = async () => {
+  const handleOpenLogs = () => {
     setLogsOpen(true);
-    try {
-      const lines = await desktopApi.standaloneGetLogs();
-      setEngineLogs(lines);
-    } catch {
-      setEngineLogs([]);
-    }
+    void refreshEngineLogs();
   };
 
   const handleCopyMcpUrl = async () => {
@@ -413,7 +469,7 @@ export function ServerConnectionPage({
       await desktopApi.copyText(standaloneInfo.mcpUrl);
       message.success(zh ? `已复制 ${standaloneInfo.mcpUrl}` : `Copied ${standaloneInfo.mcpUrl}`);
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
@@ -421,7 +477,7 @@ export function ServerConnectionPage({
     try {
       await desktopApi.standaloneOpenDataDir();
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     }
   };
 
@@ -431,7 +487,7 @@ export function ServerConnectionPage({
       const key = await desktopApi.standaloneExportMasterKey();
       setExportedKey(key);
     } catch (e) {
-      message.error(String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setExportingKey(false);
     }
@@ -456,13 +512,13 @@ export function ServerConnectionPage({
       setImportKeyInput('');
       message.success(zh ? '主密钥已导入并保存' : 'Master key imported and saved');
     } catch (e) {
-      message.error((e as Error).message || String(e));
+      message.error(localizeDesktopError(e, zh));
     } finally {
       setImportingKey(false);
     }
   };
 
-  const liveOnline = currentProbe ? currentProbe.ok : !serverOffline;
+  const liveOnline = !serverOffline && (currentProbe ? currentProbe.ok : true);
   const portDirty = portDraft !== desktopState.config.standalone.port;
 
   return (
@@ -485,7 +541,11 @@ export function ServerConnectionPage({
             type="warning"
             showIcon
             title={zh ? '未检测到本机服务组件' : 'Local service runtime missing'}
-            description={standaloneInfo.runtimeError}
+            description={
+              standaloneInfo.runtimeError
+                ? localizeDesktopError(standaloneInfo.runtimeError, zh)
+                : undefined
+            }
           />
         )}
 
@@ -502,14 +562,14 @@ export function ServerConnectionPage({
                   ? '本机服务异常'
                   : 'Local service error'
             }
-            description={standaloneStatus.message}
+            description={localizeDesktopError(standaloneStatus.message, zh)}
             action={
               <Button
                 size="small"
                 onClick={
                   standaloneStatus.stage === 'master_key_decrypt_failed'
                     ? openImportKeyModal
-                    : () => void handleOpenLogs()
+                    : handleOpenLogs
                 }
               >
                 {standaloneStatus.stage === 'master_key_decrypt_failed'
@@ -551,13 +611,15 @@ export function ServerConnectionPage({
                   </Tag>
                   {currentProbe?.ok ? (
                     <Tag style={{ marginInlineEnd: 0 }}>{`${currentProbe.latencyMs} ms`}</Tag>
-                  ) : activeProfile?.lastStatus?.startsWith('ok') ? (
-                    <Tag style={{ marginInlineEnd: 0 }}>{activeProfile.lastStatus}</Tag>
+                  ) : formatProfileLastStatus(activeProfile?.lastStatus, zh) ? (
+                    <Tag style={{ marginInlineEnd: 0 }}>
+                      {formatProfileLastStatus(activeProfile?.lastStatus, zh)}
+                    </Tag>
                   ) : null}
                 </Flex>
                 {currentProbe && !currentProbe.ok && currentProbe.error && (
                   <Typography.Text type="danger" style={{ fontSize: 12, display: 'block', marginTop: 4 }}>
-                    {currentProbe.error}
+                    {localizeDesktopError(currentProbe.error, zh)}
                   </Typography.Text>
                 )}
               </div>
@@ -817,9 +879,9 @@ export function ServerConnectionPage({
                             {zh ? '当前连接' : 'Active'}
                           </Tag>
                         )}
-                        {p.lastStatus?.startsWith('ok') && (
+                        {formatProfileLastStatus(p.lastStatus, zh) && (
                           <Tag color="success" style={{ marginInlineEnd: 0 }}>
-                            {p.lastStatus}
+                            {formatProfileLastStatus(p.lastStatus, zh)}
                           </Tag>
                         )}
                       </Flex>
@@ -886,12 +948,19 @@ export function ServerConnectionPage({
         destroyOnHidden
         footer={
           <Flex justify="space-between" gap={8}>
-            <Button icon={<ApiOutlined />} loading={probingModal} onClick={() => void handleProbeModal()}>
+            <Button
+              key="probe"
+              icon={<ApiOutlined />}
+              loading={probingModal}
+              onClick={() => void handleProbeModal()}
+            >
               {zh ? '测试连接' : 'Test Connection'}
             </Button>
             <Flex gap={8}>
-              <Button onClick={() => setProfileModalOpen(false)}>{zh ? '取消' : 'Cancel'}</Button>
-              <Button type="primary" onClick={() => profileForm.submit()}>
+              <Button key="cancel" onClick={() => setProfileModalOpen(false)}>
+                {zh ? '取消' : 'Cancel'}
+              </Button>
+              <Button key="save" type="primary" onClick={() => profileForm.submit()}>
                 {zh ? '保存' : 'Save'}
               </Button>
             </Flex>
@@ -925,7 +994,11 @@ export function ServerConnectionPage({
                   ? zh
                     ? `连接正常（${modalProbe.latencyMs} ms）`
                     : `Connected (${modalProbe.latencyMs} ms)`
-                  : modalProbe.error || (zh ? '无法连接到服务器' : 'Connection failed')
+                  : modalProbe.error
+                    ? localizeDesktopError(modalProbe.error, zh)
+                    : zh
+                      ? '无法连接到服务器'
+                      : 'Connection failed'
               }
               description={
                 modalProbe.redirectedUrl ? (
@@ -967,12 +1040,12 @@ export function ServerConnectionPage({
                   .then(() => {
                     message.success(zh ? '日志已复制' : 'Logs copied');
                   })
-                  .catch((e) => message.error(String(e)));
+                  .catch((e) => message.error(localizeDesktopError(e, zh)));
               }}
             >
               {zh ? '复制' : 'Copy'}
             </Button>
-            <Button icon={<ReloadOutlined />} onClick={() => void handleOpenLogs()}>
+            <Button icon={<ReloadOutlined />} onClick={() => void refreshEngineLogs()}>
               {zh ? '刷新' : 'Refresh'}
             </Button>
           </Space>
@@ -995,6 +1068,7 @@ export function ServerConnectionPage({
           exportedKey ? (
             <Space size={8}>
               <Button
+                key="copy-key"
                 type="primary"
                 icon={<CopyOutlined />}
                 onClick={() => {
@@ -1007,12 +1081,13 @@ export function ServerConnectionPage({
                           : 'Master key copied (clipboard clears in 60s)',
                       );
                     })
-                    .catch((e) => message.error(String(e)));
+                    .catch((e) => message.error(localizeDesktopError(e, zh)));
                 }}
               >
                 {zh ? '复制主密钥' : 'Copy Master Key'}
               </Button>
               <Button
+                key="close-key"
                 onClick={() => {
                   setKeyModalOpen(false);
                   setExportedKey(null);
@@ -1023,8 +1098,16 @@ export function ServerConnectionPage({
             </Space>
           ) : (
             <Space size={8}>
-              <Button onClick={() => setKeyModalOpen(false)}>{zh ? '取消' : 'Cancel'}</Button>
-              <Button type="primary" danger loading={exportingKey} onClick={() => void handleRevealMasterKey()}>
+              <Button key="cancel-reveal" onClick={() => setKeyModalOpen(false)}>
+                {zh ? '取消' : 'Cancel'}
+              </Button>
+              <Button
+                key="reveal-key"
+                type="primary"
+                danger
+                loading={exportingKey}
+                onClick={() => void handleRevealMasterKey()}
+              >
                 {zh ? '显示主密钥' : 'Reveal Master Key'}
               </Button>
             </Space>
@@ -1063,6 +1146,7 @@ export function ServerConnectionPage({
         footer={
           <Space size={8}>
             <Button
+              key="cancel-import"
               onClick={() => {
                 setImportKeyModalOpen(false);
                 setImportKeyInput('');
@@ -1071,6 +1155,7 @@ export function ServerConnectionPage({
               {zh ? '取消' : 'Cancel'}
             </Button>
             <Button
+              key="confirm-import"
               type="primary"
               loading={importingKey}
               disabled={!importKeyInput.trim()}

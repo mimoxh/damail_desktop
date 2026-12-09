@@ -13,7 +13,7 @@ function triggerGracefulShutdown(reason) {
   const forceExit = setTimeout(() => {
     console.warn('[standalone-bootstrap] graceful shutdown timed out; forcing exit');
     process.exit(0);
-  }, 8000);
+  }, 14000);
   forceExit.unref();
   try {
     process.emit('SIGINT');

@@ -25,30 +25,31 @@ pub enum NavigationDecision {
 pub fn normalize_server_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("请输入 DaMail 服务器地址".into());
+        return Err("[dm:url_empty] Please enter a DaMail server URL".into());
     }
 
     if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err("服务器地址不能包含空格或控制字符".into());
+        return Err("[dm:url_invalid_chars] Server URL cannot contain spaces or control characters".into());
     }
 
     let candidate = if trimmed.contains("://") {
         trimmed.to_string()
     } else if has_non_host_scheme(trimmed) {
-        return Err("仅允许 http:// 或 https:// 协议的服务器地址".into());
+        return Err("[dm:url_scheme_unsupported] Only http:// and https:// URLs are supported".into());
     } else {
         format!("http://{trimmed}")
     };
 
-    let mut parsed = Url::parse(&candidate).map_err(|_| "服务器地址格式无效".to_string())?;
+    let mut parsed = Url::parse(&candidate)
+        .map_err(|_| "[dm:url_invalid_format] Invalid server URL format".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
-        return Err("仅允许 http:// 或 https:// 协议的服务器地址".into());
+        return Err("[dm:url_scheme_unsupported] Only http:// and https:// URLs are supported".into());
     }
     if parsed.host_str().map(|h| h.is_empty()).unwrap_or(true) {
-        return Err("服务器地址缺少有效主机名".into());
+        return Err("[dm:url_missing_host] Server URL is missing a valid hostname".into());
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
-        return Err("服务器地址不支持内嵌账号密码".into());
+        return Err("[dm:url_embedded_credentials] Embedded username/password in URL is not supported".into());
     }
 
     parsed.set_fragment(None);
@@ -198,9 +199,10 @@ pub fn classify_navigation(
 
 /// Verify an external URL before handing it to the OS browser launcher.
 pub fn validate_external_http_url(raw: &str) -> Result<String, String> {
-    let parsed = Url::parse(raw.trim()).map_err(|_| "无效的外部链接".to_string())?;
+    let parsed = Url::parse(raw.trim())
+        .map_err(|_| "[dm:external_url_invalid] Invalid external URL".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err("仅允许在系统浏览器中打开 http(s) 链接".into());
+        return Err("[dm:external_url_scheme_unsupported] Only http(s) links can be opened externally".into());
     }
     Ok(parsed.as_str().to_string())
 }

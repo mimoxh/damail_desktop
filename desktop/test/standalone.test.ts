@@ -10,6 +10,7 @@ import {
   validateStandalonePortInput,
 } from '../src/standalone-helpers.ts';
 import { filterDesktopReleases, REPO_URL, ISSUES_URL, RELEASES_URL } from '../src/lib/about-desktop.ts';
+import { formatProfileLastStatus, localizeDesktopError } from '../src/lib/desktop-errors.ts';
 
 describe('standalone helpers', () => {
   it('formats byte sizes cleanly across units', () => {
@@ -183,5 +184,53 @@ describe('standalone helpers', () => {
       filtered.map((r) => r.tag_name),
       ['desktop-v0.2.0', 'v0.1.5'],
     );
+  });
+
+  it('localizes coded Rust errors cleanly into zh-CN and CJK-free en-US (M-13)', () => {
+    const samples = [
+      '[dm:standalone_port_conflict|8787] Port 8787 is already in use.',
+      '[dm:standalone_crashed] Local service stopped unexpectedly.',
+      '[dm:standalone_master_key_decrypt_failed] Master key could not be decrypted.',
+      '[dm:probe_redirect_cross_origin|https://mail.example.com] Redirected to https://mail.example.com.',
+      '[dm:shortcut_register_failed|Alt+Shift+M] Failed to register shortcut.',
+      '[dm:updates_rate_limited] Rate limited.',
+      '[dm:config_save_failed|disk full] Failed to save config.',
+    ];
+
+    for (const raw of samples) {
+      const zhText = localizeDesktopError(raw, true);
+      const enText = localizeDesktopError(raw, false);
+      assert.ok(zhText.length > 0);
+      assert.ok(enText.length > 0);
+      assert.equal(zhText.includes('[dm:'), false, `zh must strip code prefix: ${zhText}`);
+      assert.equal(enText.includes('[dm:'), false, `en must strip code prefix: ${enText}`);
+      assert.equal(/[\u4e00-\u9fff]/.test(enText), false, `en error must have zero CJK: ${enText}`);
+    }
+
+    assert.match(
+      formatStandaloneStatusLabel(
+        { state: 'error', stage: 'crashed', message: '[dm:standalone_crashed] Local service stopped unexpectedly.' },
+        true,
+      ),
+      /意外停止/,
+    );
+    assert.equal(
+      /[\u4e00-\u9fff]/.test(
+        formatStandaloneStatusLabel(
+          { state: 'error', stage: 'crashed', message: '[dm:standalone_crashed] Local service stopped unexpectedly.' },
+          false,
+        ),
+      ),
+      false,
+    );
+  });
+
+  it('formats server profile lastStatus cleanly without raw ok(...) strings', () => {
+    assert.equal(formatProfileLastStatus('ok (18ms)', true), '18 ms');
+    assert.equal(formatProfileLastStatus('ok (18ms)', false), '18 ms');
+    assert.equal(formatProfileLastStatus('ok', true), '正常');
+    assert.equal(formatProfileLastStatus('ok', false), 'OK');
+    assert.equal(formatProfileLastStatus('error: timeout', true), null);
+    assert.equal(formatProfileLastStatus(null, true), null);
   });
 });

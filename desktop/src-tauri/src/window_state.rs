@@ -86,6 +86,26 @@ pub fn sanitize_window_bounds(saved: &WindowBounds, monitors: &[MonitorRect]) ->
     }
 }
 
+/// Decide whether a secondary single-instance activation should reveal/focus the main window (`m-17`).
+/// - Always reveals on `mailto:` URIs so user sees the compose draft.
+/// - Does NOT forcefully pop up a hidden window when invoked with `--minimized` or `--autostart`
+///   under `start_minimized = true`.
+/// - Otherwise reveals the window when hidden, minimized, or explicitly re-launched by the user.
+pub fn should_reveal_on_second_instance(
+    minimized_arg: bool,
+    autostart_arg: bool,
+    start_minimized_pref: bool,
+    has_mailto: bool,
+) -> bool {
+    if has_mailto {
+        return true;
+    }
+    if minimized_arg || (autostart_arg && start_minimized_pref) {
+        return false;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +158,15 @@ mod tests {
         assert_eq!(recovered.width, MIN_WIDTH);
         assert_eq!(recovered.height, MIN_HEIGHT);
         assert!(recovered.maximized);
+    }
+
+    #[test]
+    fn single_instance_reveal_respects_minimized_and_autostart_preferences() {
+        assert!(should_reveal_on_second_instance(false, false, true, false));
+        assert!(!should_reveal_on_second_instance(true, false, false, false));
+        assert!(!should_reveal_on_second_instance(false, true, true, false));
+        assert!(should_reveal_on_second_instance(false, true, false, false));
+        // mailto always reveals even if minimized flag was present
+        assert!(should_reveal_on_second_instance(true, false, true, true));
     }
 }

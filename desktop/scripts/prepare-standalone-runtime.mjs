@@ -4,12 +4,13 @@
  *
  * Prepares `desktop/src-tauri/resources/standalone/` containing:
  *  1. Upstream DaMail server ESM bundle (`server/index.js` + `server/drizzle/` + `server/package.json`)
- *     built cleanly without modifying a single line in `server/` or `web/`.
+ *     built cleanly without modifying or writing a single file inside `server/` or `web/`.
  *  2. Thin graceful-shutdown wrapper (`standalone-bootstrap.mjs`).
- *  3. Official Node.js 22 LTS Windows x64 binary (`node/node.exe`) with SHA256 verification.
+ *  3. Official Node.js 22 LTS Windows x64 binary (`node/node.exe`) + `node/LICENSE`, strictly SHA256-verified.
  *  4. Pruned portable PostgreSQL 17 Windows x64 runtime (`pgsql/bin`, `pgsql/lib`, `pgsql/share`)
- *     retaining `postgres.exe`, `initdb.exe`, `pg_ctl.exe`, `pg_isready.exe`, `createdb.exe`,
- *     all required DLLs (including `pg_trgm.dll`, charset conversion DLLs, snowball), and `share/`.
+ *     + `pgsql/COPYRIGHT` & `pgsql/legalnotice.html`, strictly SHA256-verified.
+ *  5. Bundled `THIRD_PARTY_NOTICES.md` and `manifest.json` recording Node, PostgreSQL, server bundle,
+ *     and bootstrap SHA256 checksums.
  *
  * Caches downloaded archives in `desktop/.runtime-cache/` (gitignored).
  */
@@ -41,6 +42,9 @@ const REPO_ROOT = path.resolve(DESKTOP_DIR, '..');
 const CACHE_DIR = path.join(DESKTOP_DIR, '.runtime-cache');
 const OUT_DIR = path.join(DESKTOP_DIR, 'src-tauri', 'resources', 'standalone');
 const BOOTSTRAP_SRC = path.join(DESKTOP_DIR, 'runtime', 'standalone-bootstrap.mjs');
+const NOTICES_SRC = path.join(DESKTOP_DIR, 'THIRD_PARTY_NOTICES.md');
+
+const MANIFEST_SCHEMA_VERSION = 3;
 
 const NODE_VERSION = process.env.DAMAIL_NODE_VERSION || 'v22.23.5';
 const NODE_URL = `https://nodejs.org/dist/${NODE_VERSION}/win-x64/node.exe`;
@@ -67,10 +71,76 @@ const PG_KEEP_EXES = new Set([
   'createdb.exe',
 ]);
 
+const NODE_LICENSE_TEXT = `Node.js is licensed for use as follows:
+
+"""
+Copyright Node.js contributors. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to
+deal in the Software without restriction, including without limitation the
+rights to use, copy, modify, merge, publish, distribute, sublicense, and/or
+sell copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+"""
+
+This binary distribution also includes V8, libuv, OpenSSL, ICU, zlib, nghttp2,
+and other third-party open-source components governed by their respective
+licenses documented in https://github.com/nodejs/node/blob/${NODE_VERSION}/LICENSE
+and in THIRD_PARTY_NOTICES.md.
+`;
+
+const POSTGRES_COPYRIGHT_TEXT = `PostgreSQL Database Management System
+(formerly known as Postgres, then as Postgres95)
+
+Portions Copyright (c) 1996-2026, The PostgreSQL Global Development Group
+
+Portions Copyright (c) 1994, The Regents of the University of California
+
+Permission to use, copy, modify, and distribute this software and its
+documentation for any purpose, without fee, and without a written agreement
+is hereby granted, provided that the above copyright notice and this
+paragraph and the following two paragraphs appear in all copies.
+
+IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
+DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
+LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
+DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
+PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+`;
+
 const FORCE = process.argv.includes('--force');
 
 function log(msg) {
   console.log(`[prepare-standalone] ${msg}`);
+}
+
+/** Strictly require a non-empty 64-character hex SHA256 checksum (M-18). */
+function assertValidSha256(label, sha256) {
+  const normalized = typeof sha256 === 'string' ? sha256.trim().toLowerCase() : '';
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    throw new Error(
+      `Missing or invalid expected SHA256 for ${label}. Refusing unverified binary download (set DAMAIL_NODE_SHA256 / DAMAIL_PG_SHA256 when overriding versions).`,
+    );
+  }
+  return normalized;
 }
 
 async function sha256File(filePath) {
@@ -79,23 +149,19 @@ async function sha256File(filePath) {
   return hash.digest('hex');
 }
 
-async function downloadFile(url, destPath, expectedSha256 = '') {
+async function downloadFile(url, destPath, expectedSha256) {
+  const expected = assertValidSha256(path.basename(destPath), expectedSha256);
+
   if (existsSync(destPath)) {
     const stat = statSync(destPath);
     if (stat.size > 0) {
-      if (expectedSha256) {
-        const actual = await sha256File(destPath);
-        if (actual.toLowerCase() === expectedSha256.toLowerCase()) {
-          log(`Using verified cached file: ${path.basename(destPath)}`);
-          return actual;
-        }
-        log(`Cache checksum mismatch for ${path.basename(destPath)}; re-downloading...`);
-        rmSync(destPath, { force: true });
-      } else {
-        const actual = await sha256File(destPath);
-        log(`Using cached file: ${path.basename(destPath)} (${(stat.size / 1048576).toFixed(1)} MB)`);
+      const actual = (await sha256File(destPath)).toLowerCase();
+      if (actual === expected) {
+        log(`Using verified cached file: ${path.basename(destPath)} (sha256=${actual.slice(0, 16)}...)`);
         return actual;
       }
+      log(`Cache checksum mismatch for ${path.basename(destPath)}; removing and re-downloading...`);
+      rmSync(destPath, { force: true });
     }
   }
 
@@ -110,29 +176,34 @@ async function downloadFile(url, destPath, expectedSha256 = '') {
   }
 
   await pipeline(Readable.fromWeb(res.body), createWriteStream(tmpPath));
-  const actualSha = await sha256File(tmpPath);
+  const actualSha = (await sha256File(tmpPath)).toLowerCase();
 
-  if (expectedSha256 && actualSha.toLowerCase() !== expectedSha256.toLowerCase()) {
+  if (actualSha !== expected) {
     rmSync(tmpPath, { force: true });
     throw new Error(
-      `SHA256 mismatch for ${url}: expected ${expectedSha256}, got ${actualSha}`,
+      `SHA256 mismatch for ${url}: expected ${expected}, got ${actualSha}`,
     );
   }
 
   if (existsSync(destPath)) rmSync(destPath, { force: true });
   copyFileSync(tmpPath, destPath);
   rmSync(tmpPath, { force: true });
-  log(`Downloaded ${path.basename(destPath)} (sha256=${actualSha.slice(0, 16)}...)`);
+  log(`Downloaded & verified ${path.basename(destPath)} (sha256=${actualSha.slice(0, 16)}...)`);
   return actualSha;
 }
 
 async function buildUpstreamServer() {
-  log('Building upstream server ESM bundle (zero modifications to server/)...');
+  log('Building upstream server ESM bundle directly into desktop resources (zero writes to server/)...');
   const serverDir = path.join(REPO_ROOT, 'server');
-  const distIndex = path.join(serverDir, 'dist', 'index.js');
   const drizzleSrc = path.join(serverDir, 'drizzle');
+  const outServerDir = path.join(OUT_DIR, 'server');
+  const outIndex = path.join(outServerDir, 'index.js');
+  const outBootstrap = path.join(OUT_DIR, 'standalone-bootstrap.mjs');
 
-  // Invoke server's exact esbuild dependency via JS API (avoids Windows cmd.exe rm/cp & quote splitting).
+  rmSync(outServerDir, { recursive: true, force: true });
+  mkdirSync(outServerDir, { recursive: true });
+
+  // Invoke server's exact esbuild dependency via JS API directly targeting desktop resources.
   const serverRequire = createRequire(path.join(serverDir, 'package.json'));
   const esbuild = serverRequire('esbuild');
   await esbuild.build({
@@ -145,39 +216,36 @@ async function buildUpstreamServer() {
     banner: {
       js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);",
     },
-    outfile: distIndex,
+    outfile: outIndex,
     absWorkingDir: serverDir,
   });
 
-  if (!existsSync(distIndex)) {
-    throw new Error('Upstream server bundle build did not emit server/dist/index.js');
+  if (!existsSync(outIndex)) {
+    throw new Error('Upstream server bundle build did not emit resources/standalone/server/index.js');
   }
 
-  // Mirror drizzle into server/dist/drizzle too so `server/dist` stays self-consistent
-  const distDrizzle = path.join(serverDir, 'dist', 'drizzle');
-  rmSync(distDrizzle, { recursive: true, force: true });
-  cpSync(drizzleSrc, distDrizzle, { recursive: true });
-
-  const outServerDir = path.join(OUT_DIR, 'server');
-  rmSync(outServerDir, { recursive: true, force: true });
-  mkdirSync(outServerDir, { recursive: true });
-
-  copyFileSync(distIndex, path.join(outServerDir, 'index.js'));
   cpSync(drizzleSrc, path.join(outServerDir, 'drizzle'), { recursive: true });
   writeFileSync(
     path.join(outServerDir, 'package.json'),
     JSON.stringify({ name: 'damail-standalone-server', private: true, type: 'module' }, null, 2) + '\n',
     'utf8',
   );
-  copyFileSync(BOOTSTRAP_SRC, path.join(OUT_DIR, 'standalone-bootstrap.mjs'));
+  copyFileSync(BOOTSTRAP_SRC, outBootstrap);
 
   const extSql = path.join(outServerDir, 'drizzle', '0000_extensions.sql');
   const journalJson = path.join(outServerDir, 'drizzle', 'meta', '_journal.json');
   if (!existsSync(extSql) || !existsSync(journalJson)) {
     throw new Error('Server drizzle migrations missing after copy');
   }
+  const [serverBundleSha256, bootstrapSha256] = await Promise.all([
+    sha256File(outIndex),
+    sha256File(outBootstrap),
+  ]);
   const sqlFiles = readdirSync(path.join(outServerDir, 'drizzle')).filter((f) => f.endsWith('.sql'));
-  log(`Bundled server/index.js (${(statSync(path.join(outServerDir, 'index.js')).size / 1048576).toFixed(2)} MB) + ${sqlFiles.length} SQL migrations`);
+  log(
+    `Bundled server/index.js (${(statSync(outIndex).size / 1048576).toFixed(2)} MB, sha256=${serverBundleSha256.slice(0, 16)}...) + ${sqlFiles.length} SQL migrations`,
+  );
+  return { serverBundleSha256, bootstrapSha256 };
 }
 
 function extractZip(zipPath, destDir) {
@@ -281,7 +349,29 @@ function pruneAndInstallPostgres(extractedRoot) {
     }
   }
 
-  log(`Pruned PostgreSQL ${PG_VERSION}: ${PG_KEEP_EXES.size} exes, ${binDllCount} bin DLLs (skipped ${skippedWxCount} wxWidgets GUI DLLs), ${libDllCount} lib DLLs, full share/`);
+  // 4. Preserve PostgreSQL license & legal notice inside the bundled runtime (M-18)
+  writeFileSync(path.join(outPgsql, 'COPYRIGHT'), POSTGRES_COPYRIGHT_TEXT, 'utf8');
+  const legalNoticeSrc = path.join(srcPgsql, 'doc', 'src', 'sgml', 'html', 'legalnotice.html');
+  if (existsSync(legalNoticeSrc)) {
+    copyFileSync(legalNoticeSrc, path.join(outPgsql, 'legalnotice.html'));
+  }
+
+  log(`Pruned PostgreSQL ${PG_VERSION}: ${PG_KEEP_EXES.size} exes, ${binDllCount} bin DLLs (skipped ${skippedWxCount} wxWidgets GUI DLLs), ${libDllCount} lib DLLs, full share/ + COPYRIGHT`);
+}
+
+function stageLicenseNotices() {
+  const nodeLicensePath = path.join(OUT_DIR, 'node', 'LICENSE');
+  mkdirSync(path.dirname(nodeLicensePath), { recursive: true });
+  writeFileSync(nodeLicensePath, NODE_LICENSE_TEXT, 'utf8');
+
+  const pgCopyrightPath = path.join(OUT_DIR, 'pgsql', 'COPYRIGHT');
+  mkdirSync(path.dirname(pgCopyrightPath), { recursive: true });
+  writeFileSync(pgCopyrightPath, POSTGRES_COPYRIGHT_TEXT, 'utf8');
+
+  if (!existsSync(NOTICES_SRC)) {
+    throw new Error(`Missing ${NOTICES_SRC}`);
+  }
+  copyFileSync(NOTICES_SRC, path.join(OUT_DIR, 'THIRD_PARTY_NOTICES.md'));
 }
 
 function dirSizeBytes(dir) {
@@ -296,6 +386,10 @@ function dirSizeBytes(dir) {
 }
 
 async function main() {
+  // Validate both expected SHA256 checksums up-front before doing any network or staging work (M-18).
+  const expectedNodeSha = assertValidSha256(`Node ${NODE_VERSION}`, NODE_EXPECTED_SHA256);
+  const expectedPgSha = assertValidSha256(`PostgreSQL ${PG_VERSION}`, PG_EXPECTED_SHA256);
+
   mkdirSync(CACHE_DIR, { recursive: true });
   mkdirSync(OUT_DIR, { recursive: true });
 
@@ -310,51 +404,68 @@ async function main() {
   }
 
   // Always rebuild server bundle & bootstrap (fast, <1s)
-  await buildUpstreamServer();
+  const { serverBundleSha256, bootstrapSha256 } = await buildUpstreamServer();
 
-  // Node.js 22 LTS Windows x64
+  // Node.js 22 LTS Windows x64 — verify staged binary SHA256 even on cache hit
   const nodeOut = path.join(OUT_DIR, 'node', 'node.exe');
-  let nodeSha = prevManifest?.nodeSha256 || '';
-  if (FORCE || !existsSync(nodeOut) || prevManifest?.nodeVersion !== NODE_VERSION) {
+  let nodeSha = '';
+  let nodeVerified = false;
+  if (!FORCE && existsSync(nodeOut) && prevManifest?.nodeVersion === NODE_VERSION) {
+    const stagedSha = (await sha256File(nodeOut)).toLowerCase();
+    if (stagedSha === expectedNodeSha) {
+      nodeSha = stagedSha;
+      nodeVerified = true;
+      log(`Verified staged node/node.exe (${NODE_VERSION}, sha256=${nodeSha.slice(0, 16)}...)`);
+    } else {
+      log(`Staged node/node.exe checksum mismatch; re-staging...`);
+    }
+  }
+  if (!nodeVerified) {
     const cachedNode = path.join(CACHE_DIR, `node-${NODE_VERSION}-win-x64.exe`);
-    nodeSha = await downloadFile(NODE_URL, cachedNode, NODE_EXPECTED_SHA256);
+    nodeSha = await downloadFile(NODE_URL, cachedNode, expectedNodeSha);
     mkdirSync(path.dirname(nodeOut), { recursive: true });
     copyFileSync(cachedNode, nodeOut);
-    log(`Installed node/node.exe (${NODE_VERSION})`);
-  } else {
-    log(`Node ${NODE_VERSION} already staged in resources/standalone/node/`);
+    log(`Installed verified node/node.exe (${NODE_VERSION})`);
   }
 
   // Portable PostgreSQL 17 Windows x64 (pruned)
   const pgBinCheck = path.join(OUT_DIR, 'pgsql', 'bin', 'postgres.exe');
   const pgTrgmCheck = path.join(OUT_DIR, 'pgsql', 'lib', 'pg_trgm.dll');
   const pgBkiCheck = path.join(OUT_DIR, 'pgsql', 'share', 'postgres.bki');
+  const pgCopyrightCheck = path.join(OUT_DIR, 'pgsql', 'COPYRIGHT');
   let pgSha = prevManifest?.pgSha256 || '';
   if (
     FORCE ||
     !existsSync(pgBinCheck) ||
     !existsSync(pgTrgmCheck) ||
     !existsSync(pgBkiCheck) ||
+    !existsSync(pgCopyrightCheck) ||
     prevManifest?.pgVersion !== PG_VERSION ||
-    prevManifest?.schemaVersion !== 2
+    prevManifest?.pgSha256?.toLowerCase() !== expectedPgSha ||
+    prevManifest?.schemaVersion !== MANIFEST_SCHEMA_VERSION
   ) {
     const cachedPgZip = path.join(CACHE_DIR, PG_ZIP_NAME);
-    pgSha = await downloadFile(PG_URL, cachedPgZip, PG_EXPECTED_SHA256);
+    pgSha = await downloadFile(PG_URL, cachedPgZip, expectedPgSha);
     const stageDir = path.join(CACHE_DIR, `pg-extract-${PG_VERSION}`);
     log(`Extracting ${PG_ZIP_NAME} ...`);
     extractZip(cachedPgZip, stageDir);
     pruneAndInstallPostgres(stageDir);
     rmSync(stageDir, { recursive: true, force: true });
   } else {
-    log(`PostgreSQL ${PG_VERSION} already staged in resources/standalone/pgsql/`);
+    log(`Verified PostgreSQL ${PG_VERSION} already staged in resources/standalone/pgsql/`);
   }
 
+  // Ensure license files & notices are always staged alongside binaries
+  stageLicenseNotices();
+
   const manifest = {
-    schemaVersion: 2,
+    schemaVersion: MANIFEST_SCHEMA_VERSION,
     nodeVersion: NODE_VERSION,
     nodeSha256: nodeSha,
     pgVersion: PG_VERSION,
     pgSha256: pgSha,
+    serverBundleSha256,
+    bootstrapSha256,
     preparedAt: new Date().toISOString(),
   };
   writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');

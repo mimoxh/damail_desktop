@@ -12,7 +12,7 @@ DaMail Desktop (`mimoxh/damail_desktop`) is an unofficial community Windows desk
 
 The Windows desktop client (`desktop/`) uses the following open-source libraries:
 
-- **Tauri v2** (`tauri`, `tauri-build`, `tauri-plugin-single-instance`, `tauri-plugin-notification`, `tauri-plugin-autostart`, `tauri-plugin-global-shortcut`) — Apache-2.0 OR MIT
+- **Tauri v2** (`tauri`, `tauri-build`, `tauri-plugin-single-instance`, `tauri-plugin-autostart`, `tauri-plugin-global-shortcut`, `@tauri-apps/api`) — Apache-2.0 OR MIT
 - **Hyper / hyper-util / http / http-body-util / bytes / futures-util** — MIT OR Apache-2.0
 - **Serde & serde_json** — Apache-2.0 OR MIT
 - **Reqwest / Tokio / rand / base64** — MIT OR Apache-2.0
@@ -20,16 +20,23 @@ The Windows desktop client (`desktop/`) uses the following open-source libraries
 - **windows-rs (`windows`) / webview2-com / winreg / tauri-winrt-notification** — Apache-2.0 OR MIT
 - **React 19 / Ant Design 6 / @ant-design/x / React Router / TanStack Query / Tiptap / Vite / TypeScript** — MIT
 
-## Bundled Standalone Local Engine Runtimes (Mode C · Phase 2)
+## Bundled Standalone Local Service Runtimes (Mode C · Phase 2)
 
-The standalone all-in-one Windows installer bundles unmodified third-party runtimes to run DaMail locally without Docker:
+The standalone all-in-one Windows installer bundles unmodified third-party runtimes to run DaMail locally without Docker. Their license notices (`node/LICENSE`, `pgsql/COPYRIGHT`, `pgsql/legalnotice.html`, and this file) are packaged alongside the runtime inside `resources/standalone/`:
 
-- **Node.js** (`https://nodejs.org`, v22 LTS Windows x64 `node.exe`)
+- **Node.js** (`https://nodejs.org`, v22 LTS Windows x64 `node.exe`, SHA256-verified at build time)
   - **Copyright**: Copyright Node.js contributors and the OpenJS Foundation. All rights reserved.
-  - **License**: MIT License (includes V8, libuv, OpenSSL, zlib, nghttp2, ICU, and other open-source components as documented in the official Node.js LICENSE).
-- **PostgreSQL 17** (`https://www.postgresql.org`, Windows x64 binary distribution packaged via EnterpriseDB, pruned to core server binaries, loadable modules including `pg_trgm`, character encoding converters, and `share/` assets)
+  - **License**: MIT License:
+    > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+    >
+    > The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+    >
+    > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+  - Bundled Node.js components include V8 (BSD-3-Clause), libuv (MIT), OpenSSL (Apache-2.0), ICU (Unicode License), zlib (zlib License), nghttp2 (MIT), and other open-source libraries documented in the official Node.js LICENSE.
+
+- **PostgreSQL 17** (`https://www.postgresql.org`, Windows x64 binary distribution packaged via EnterpriseDB, SHA256-verified at build time, pruned to core server binaries, loadable modules including `pg_trgm`, character encoding converters, and `share/` assets)
   - **Copyright**: Portions Copyright (c) 1996-2026, The PostgreSQL Global Development Group. Portions Copyright (c) 1994, The Regents of the University of California.
-  - **License**: The PostgreSQL License (a liberal open-source license similar to BSD/MIT):
+  - **License**: The PostgreSQL License:
     > Permission to use, copy, modify, and distribute this software and its documentation for any purpose, without fee, and without a written agreement is hereby granted, provided that the above copyright notice and this paragraph and the following two paragraphs appear in all copies.
     >
     > IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.

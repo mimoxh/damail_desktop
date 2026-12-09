@@ -1,7 +1,8 @@
 //! Configuration model for DaMail Desktop (Mode C: Remote + Phase 2 Standalone slot).
 
+use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -410,9 +411,10 @@ impl DesktopConfig {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self)
-            .map_err(|e| format!("配置序列化失败: {e}"))?;
+            .map_err(|e| format!("[dm:config_save_failed|{e}] Failed to serialize config"))?;
         let tmp = path.with_extension("json.tmp");
         crate::win::write_file_atomic(path, &tmp, json.as_bytes())
+            .map_err(|e| format!("[dm:config_save_failed|{e}] Failed to save configuration"))
     }
 
     pub fn active_profile(&self) -> Option<&ServerProfile> {
@@ -441,6 +443,65 @@ impl DesktopConfig {
         }
         self.profiles.len() != before
     }
+}
+
+/// Validate a user/env-supplied data directory override (`DAMAIL_DESKTOP_DATA_DIR` or custom standalone dir).
+///
+/// Security rules (`s-3`):
+/// - Strictly rejects remote UNC network shares (`\\server\share`, `\\?\UNC\...`, `//server/...`),
+///   device namespaces (`\\.\...`), relative paths, control characters, and `..` parent traversals.
+/// - Preserves local absolute paths (e.g. `C:\Temp\damail-isolated`) so automated acceptance tests
+///   and local portable isolation work without polluting `%APPDATA%`.
+pub fn validate_local_data_dir(raw: &OsStr) -> Result<PathBuf, String> {
+    let raw_str = raw
+        .to_str()
+        .map(str::trim)
+        .ok_or_else(|| "Data directory path must be valid UTF-8".to_string())?;
+    if raw_str.is_empty() {
+        return Err("Data directory path cannot be empty".into());
+    }
+    if raw_str.chars().any(|c| c.is_control()) {
+        return Err("Data directory path cannot contain control characters".into());
+    }
+
+    // Reject UNC network shares (`\\server\share`, `\\?\UNC\...`, `//server/...`) and device paths (`\\.\...`)
+    let lower = raw_str.to_ascii_lowercase();
+    if lower.starts_with(r"\\?\unc\")
+        || raw_str.starts_with(r"\\.\")
+        || raw_str.starts_with("//")
+        || (raw_str.starts_with(r"\\") && !raw_str.starts_with(r"\\?\"))
+    {
+        return Err("Remote UNC or device paths are not permitted for local data directory".into());
+    }
+
+    let normalized_str = raw_str.strip_prefix(r"\\?\").unwrap_or(raw_str);
+    if normalized_str.starts_with(r"\\") || normalized_str.starts_with("//") {
+        return Err("Remote UNC paths are not permitted for local data directory".into());
+    }
+
+    let path = PathBuf::from(normalized_str);
+    if !path.is_absolute() {
+        return Err("Data directory must be a local absolute path".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::Prefix;
+        let has_local_disk_prefix = matches!(
+            path.components().next(),
+            Some(Component::Prefix(p))
+                if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        );
+        if !has_local_disk_prefix {
+            return Err("Data directory must point to a local drive path".into());
+        }
+    }
+
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err("Data directory path cannot contain parent traversal (`..`)".into());
+    }
+
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -545,5 +606,34 @@ mod tests {
         let cfg2: DesktopConfig = serde_json::from_str(legacy_all).unwrap();
         assert_eq!(cfg2.notifications.mail_filter_mode, MailFilterMode::All);
         assert!(cfg2.notifications.new_mail);
+    }
+
+    #[test]
+    fn validate_local_data_dir_allows_local_paths_and_rejects_unc_and_traversal() {
+        assert_eq!(
+            validate_local_data_dir(OsStr::new(r"C:\Temp\damail-isolated")).unwrap(),
+            PathBuf::from(r"C:\Temp\damail-isolated")
+        );
+        assert_eq!(
+            validate_local_data_dir(OsStr::new(r"\\?\D:\sandbox\damail")).unwrap(),
+            PathBuf::from(r"D:\sandbox\damail")
+        );
+
+        for bad in [
+            "",
+            "   ",
+            r"\\fileserver\share\damail",
+            r"\\?\UNC\fileserver\share\damail",
+            "//fileserver/share/damail",
+            r"\\.\PhysicalDrive0",
+            r"relative\damail",
+            r"C:\Temp\..\Windows\System32",
+            "C:\\Temp\\bad\0path",
+        ] {
+            assert!(
+                validate_local_data_dir(OsStr::new(bad)).is_err(),
+                "expected rejection for invalid data dir: {bad}"
+            );
+        }
     }
 }

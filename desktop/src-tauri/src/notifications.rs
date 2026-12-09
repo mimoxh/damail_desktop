@@ -48,6 +48,10 @@ pub struct MailNotificationItem {
     pub risk: Option<String>,
     #[serde(default)]
     pub ai_codes: Vec<String>,
+    /// Epoch milliseconds of the thread's latest message timestamp (`lastDate`), used alongside
+    /// `message_id` high-water mark to prevent historical unread messages from sliding into `limit=20`.
+    #[serde(default)]
+    pub received_at_ms: Option<i64>,
 }
 
 /// Summary of an AI Agent pending approval draft reported from `/api/v1/drafts?status=pending`.
@@ -123,6 +127,9 @@ pub struct AccountStatusItem {
 pub struct MailSnapshot {
     /// Active server origin / profile key so switching servers resets the baseline cursor!
     pub server_key: String,
+    /// Active UI locale (`"zh-CN"` | `"en"`) so native OS notifications match user language.
+    #[serde(default)]
+    pub locale: Option<String>,
     pub unread_total: u32,
     pub pending_approval_total: u32,
     #[serde(default)]
@@ -177,6 +184,8 @@ pub struct OutgoingNotification {
     pub route: Option<String>,
     #[serde(default)]
     pub is_test: bool,
+    #[serde(default)]
+    pub locale: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,10 +281,23 @@ fn is_important_mail(item: &MailNotificationItem) -> bool {
     item.priority.as_deref() == Some("high") || item.needs_reply
 }
 
+fn is_zh_locale(locale: Option<&str>) -> bool {
+    match locale.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(l) => l.to_ascii_lowercase().starts_with("zh"),
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct NotificationTracker {
     active_server_key: Option<String>,
     initialized: bool,
+    /// Monotonic high-water mark over `MailNotificationItem.message_id` (`M-5`).
+    /// Messages at or below this watermark sliding into the `limit=20` unread window are never alerted as new.
+    high_water_message_id: Option<i64>,
+    /// Monotonic floor timestamp (`received_at_ms`) recorded when the unread window is saturated (`>= 20` or `unread_total > len`).
+    /// Prevents older historical unread messages from a newly added/backfilled mailbox from false-alerting when top items are read.
+    window_floor_received_at_ms: Option<i64>,
     seen_message_ids: HashSet<i64>,
     seen_message_order: VecDeque<i64>,
     seen_pending_draft_ids: HashSet<i64>,
@@ -297,6 +319,8 @@ impl NotificationTracker {
     pub fn reset(&mut self) {
         self.active_server_key = None;
         self.initialized = false;
+        self.high_water_message_id = None;
+        self.window_floor_received_at_ms = None;
         self.seen_message_ids.clear();
         self.seen_message_order.clear();
         self.seen_pending_draft_ids.clear();
@@ -316,10 +340,6 @@ impl NotificationTracker {
 
     pub fn recent_notifications(&self) -> Vec<RecentNotificationEntry> {
         self.recent_notifications.iter().cloned().collect()
-    }
-
-    pub fn clear_recent_notifications(&mut self) {
-        self.recent_notifications.clear();
     }
 
     pub fn record_notification(
@@ -417,6 +437,10 @@ impl NotificationTracker {
         local_minute_of_day: u16,
     ) -> SnapshotDiffOutcome {
         let muted: HashSet<i64> = prefs.muted_account_ids.iter().copied().collect();
+        let zh = is_zh_locale(snapshot.locale.as_deref());
+        let notif_locale = Some(if zh { "zh-CN".to_string() } else { "en".to_string() });
+        let window_saturated = snapshot.unread_items.len() >= 20
+            || (snapshot.unread_total as usize) > snapshot.unread_items.len();
 
         let server_changed =
             self.active_server_key.as_deref() != Some(snapshot.server_key.as_str());
@@ -426,6 +450,10 @@ impl NotificationTracker {
             self.initialized = true;
             for item in &snapshot.unread_items {
                 self.remember_message(item.message_id);
+                self.high_water_message_id = Some(
+                    self.high_water_message_id
+                        .map_or(item.message_id, |hw| hw.max(item.message_id)),
+                );
                 if !is_mail_muted(&item.account_ids, &muted) {
                     if let Some(code) = resolve_otp_code(item) {
                         self.push_recent_code(RecentOtpEntry {
@@ -438,6 +466,13 @@ impl NotificationTracker {
                         });
                     }
                 }
+            }
+            if window_saturated {
+                self.window_floor_received_at_ms = snapshot
+                    .unread_items
+                    .iter()
+                    .filter_map(|i| i.received_at_ms)
+                    .min();
             }
             for draft in &snapshot.pending_drafts {
                 self.remember_pending_draft(draft.id);
@@ -469,6 +504,7 @@ impl NotificationTracker {
         let mut new_pending_count = 0usize;
         let mut new_mail_count = 0usize;
         let mut new_other_count = 0usize;
+        let no_subject = if zh { "(无主题)" } else { "(No subject)" };
 
         // 1. AI Agent pending approvals
         for draft in &snapshot.pending_drafts {
@@ -480,23 +516,37 @@ impl NotificationTracker {
                 let source_label = match draft.source.as_str() {
                     "mcp" => "AI Agent (MCP)",
                     "api" => "API",
-                    "assistant" => "AI 助手",
-                    "rule" => "自动化规则",
-                    _ => "外部来源",
+                    "assistant" => if zh { "AI 助手" } else { "AI Assistant" },
+                    "rule" => if zh { "自动化规则" } else { "Rule" },
+                    _ => if zh { "外部来源" } else { "External" },
                 };
-                let subject = non_empty_or(&draft.subject, "(无主题)");
+                let subject = non_empty_or(&draft.subject, no_subject);
                 let recipient_hint = if draft.to_summary.trim().is_empty() {
                     String::new()
-                } else {
+                } else if zh {
                     format!("收件人：{} · ", draft.to_summary.trim())
+                } else {
+                    format!("To: {} · ", draft.to_summary.trim())
                 };
                 let attribution = match draft.account_email.as_deref().map(str::trim) {
-                    Some(email) if !email.is_empty() => Some(format!("待审批发信 · {email}")),
-                    _ => Some("AI Agent 安全门禁".to_string()),
+                    Some(email) if !email.is_empty() => Some(if zh {
+                        format!("待审批发信 · {email}")
+                    } else {
+                        format!("Pending Approval · {email}")
+                    }),
+                    _ => Some(if zh {
+                        "AI Agent 安全门禁".to_string()
+                    } else {
+                        "AI Agent Approval Gate".to_string()
+                    }),
                 };
                 raw_notifications.push(OutgoingNotification {
                     kind: NotificationKind::PendingApproval,
-                    title: format!("待审批发信 · {source_label}"),
+                    title: if zh {
+                        format!("待审批发信 · {source_label}")
+                    } else {
+                        format!("Pending Approval · {source_label}")
+                    },
                     body: format!("{recipient_hint}{subject}"),
                     attribution,
                     otp_code: None,
@@ -505,13 +555,29 @@ impl NotificationTracker {
                     draft_id: Some(draft.id),
                     route: Some("/outbox?tab=pending".to_string()),
                     is_test: false,
+                    locale: notif_locale.clone(),
                 });
             }
         }
 
-        // 2. New unread emails & phishing-guarded OTP codes (respecting muted accounts & AI filter)
+        // 2. New unread emails & phishing-guarded OTP codes
+        // Capture high-water mark BEFORE iterating so multiple new messages in descending order
+        // within the same snapshot are all evaluated against the prior watermark (`M-5`).
+        let prev_high_water = self.high_water_message_id;
+        let prev_floor_ts = self.window_floor_received_at_ms;
+        let mut next_high_water = prev_high_water;
+
         for item in &snapshot.unread_items {
+            next_high_water = Some(next_high_water.map_or(item.message_id, |hw| hw.max(item.message_id)));
             if !self.remember_message(item.message_id) {
+                continue;
+            }
+            // Reject older unread emails sliding into the `limit=20` window after newer items were read/archived
+            if prev_high_water.is_some_and(|hw| item.message_id <= hw) {
+                continue;
+            }
+            // Reject historical unread emails from a backfilled mailbox whose date predates the saturated window floor
+            if prev_floor_ts.is_some_and(|floor| item.received_at_ms.is_some_and(|ts| ts < floor)) {
                 continue;
             }
             if is_mail_muted(&item.account_ids, &muted) {
@@ -538,7 +604,7 @@ impl NotificationTracker {
                 continue;
             }
 
-            let subject = non_empty_or(&item.subject, "(无主题)");
+            let subject = non_empty_or(&item.subject, no_subject);
             let mailbox = format_mailbox_label(
                 item.account_name.as_deref(),
                 item.account_email.as_deref(),
@@ -551,17 +617,39 @@ impl NotificationTracker {
             if let (Some(code), true) = (otp, prefs.otp_alert) {
                 new_mail_count += 1;
                 let copy_hint = if can_popup && prefs.auto_copy_otp {
-                    "已自动复制到剪贴板"
-                } else {
+                    if zh {
+                        "已自动复制到剪贴板"
+                    } else {
+                        "Copied to clipboard automatically"
+                    }
+                } else if zh {
                     "点击下方按钮可在后台复制或标为已读"
+                } else {
+                    "Use the actions below to copy or mark as read"
                 };
                 let attribution = Some(match mailbox {
-                    Some(m) => format!("验证码 · {m}"),
-                    None => "验证码提醒".to_string(),
+                    Some(m) => {
+                        if zh {
+                            format!("验证码 · {m}")
+                        } else {
+                            format!("Verification Code · {m}")
+                        }
+                    }
+                    None => {
+                        if zh {
+                            "验证码提醒".to_string()
+                        } else {
+                            "Verification Code".to_string()
+                        }
+                    }
                 });
                 raw_notifications.push(OutgoingNotification {
                     kind: NotificationKind::VerificationCode,
-                    title: format!("验证码：{code} · {}", item.from),
+                    title: if zh {
+                        format!("验证码：{code} · {}", item.from)
+                    } else {
+                        format!("Code: {code} · {}", item.from)
+                    },
                     body: format!("{subject}\n{copy_hint}"),
                     attribution,
                     otp_code: Some(code),
@@ -570,6 +658,7 @@ impl NotificationTracker {
                     draft_id: None,
                     route,
                     is_test: false,
+                    locale: notif_locale.clone(),
                 });
             } else {
                 let important = is_important_mail(item);
@@ -585,12 +674,12 @@ impl NotificationTracker {
                     } else {
                         format!("{subject}\n{}", truncate_chars(item.snippet.trim(), 100))
                     };
-                    let ai_prefix = if item.risk.as_deref() != Some("dangerous")
-                        && item.priority.as_deref() == Some("high")
-                    {
-                        Some("AI 高优先级")
+                    let is_high = item.risk.as_deref() != Some("dangerous")
+                        && item.priority.as_deref() == Some("high");
+                    let ai_prefix = if is_high {
+                        Some(if zh { "AI 高优先级" } else { "High Priority" })
                     } else if item.risk.as_deref() != Some("dangerous") && item.needs_reply {
-                        Some("建议回复")
+                        Some(if zh { "建议回复" } else { "Needs Reply" })
                     } else {
                         None
                     };
@@ -600,10 +689,12 @@ impl NotificationTracker {
                         (None, Some(m)) => Some(m),
                         (None, None) => None,
                     };
-                    let title_prefix = if ai_prefix == Some("AI 高优先级") {
-                        "重要邮件"
-                    } else {
+                    let title_prefix = if is_high {
+                        if zh { "重要邮件" } else { "Important Mail" }
+                    } else if zh {
                         "新邮件"
+                    } else {
+                        "New Mail"
                     };
                     raw_notifications.push(OutgoingNotification {
                         kind: NotificationKind::NewMail,
@@ -616,8 +707,23 @@ impl NotificationTracker {
                         draft_id: None,
                         route,
                         is_test: false,
+                        locale: notif_locale.clone(),
                     });
                 }
+            }
+        }
+        self.high_water_message_id = next_high_water;
+        if window_saturated {
+            if let Some(min_ts) = snapshot
+                .unread_items
+                .iter()
+                .filter_map(|i| i.received_at_ms)
+                .min()
+            {
+                self.window_floor_received_at_ms = Some(
+                    self.window_floor_received_at_ms
+                        .map_or(min_ts, |prev| prev.max(min_ts)),
+                );
             }
         }
 
@@ -628,26 +734,50 @@ impl NotificationTracker {
             }
             if can_record && prefs.draft_failed {
                 new_other_count += 1;
-                let subject = non_empty_or(&draft.subject, "(无主题)");
+                let subject = non_empty_or(&draft.subject, no_subject);
                 let reason = draft
                     .error
                     .as_deref()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(|s| truncate_chars(s, 96))
-                    .unwrap_or_else(|| "请前往发件箱查看原因并重试".to_string());
+                    .unwrap_or_else(|| {
+                        if zh {
+                            "请前往发件箱查看原因并重试".to_string()
+                        } else {
+                            "Open Outbox to review and retry".to_string()
+                        }
+                    });
                 let body = if draft.to_summary.trim().is_empty() {
                     format!("{subject}\n{reason}")
-                } else {
+                } else if zh {
                     format!("收件人：{} · {subject}\n{reason}", draft.to_summary.trim())
+                } else {
+                    format!("To: {} · {subject}\n{reason}", draft.to_summary.trim())
                 };
                 let attribution = Some(match draft.account_email.as_deref().map(str::trim) {
-                    Some(email) if !email.is_empty() => format!("发信失败 · {email}"),
-                    _ => "发信失败".to_string(),
+                    Some(email) if !email.is_empty() => {
+                        if zh {
+                            format!("发信失败 · {email}")
+                        } else {
+                            format!("Send Failed · {email}")
+                        }
+                    }
+                    _ => {
+                        if zh {
+                            "发信失败".to_string()
+                        } else {
+                            "Send Failed".to_string()
+                        }
+                    }
                 });
                 raw_notifications.push(OutgoingNotification {
                     kind: NotificationKind::DraftFailed,
-                    title: "邮件发送失败".to_string(),
+                    title: if zh {
+                        "邮件发送失败".to_string()
+                    } else {
+                        "Failed to Send Mail".to_string()
+                    },
                     body,
                     attribution,
                     otp_code: None,
@@ -656,6 +786,7 @@ impl NotificationTracker {
                     draft_id: Some(draft.id),
                     route: Some("/outbox?tab=failed".to_string()),
                     is_test: false,
+                    locale: notif_locale.clone(),
                 });
             }
         }
@@ -667,19 +798,37 @@ impl NotificationTracker {
             }
             if can_record && prefs.followup_due {
                 new_other_count += 1;
-                let subject = non_empty_or(&fu.subject, "(无主题)");
+                let subject = non_empty_or(&fu.subject, no_subject);
                 let target = if fu.to_summary.trim().is_empty() {
-                    "对方尚未回复".to_string()
-                } else {
+                    if zh {
+                        "对方尚未回复".to_string()
+                    } else {
+                        "No reply received yet".to_string()
+                    }
+                } else if zh {
                     format!("{} 尚未回复", fu.to_summary.trim())
+                } else {
+                    format!("{} has not replied yet", fu.to_summary.trim())
                 };
                 let mailbox = format_mailbox_label(
                     fu.account_name.as_deref(),
                     fu.account_email.as_deref(),
                 );
                 let attribution = Some(match mailbox {
-                    Some(m) => format!("跟进到期 · {m}"),
-                    None => "跟进提醒到期".to_string(),
+                    Some(m) => {
+                        if zh {
+                            format!("跟进到期 · {m}")
+                        } else {
+                            format!("Follow-up Due · {m}")
+                        }
+                    }
+                    None => {
+                        if zh {
+                            "跟进提醒到期".to_string()
+                        } else {
+                            "Follow-up Due".to_string()
+                        }
+                    }
                 });
                 let route = if fu.thread_id.trim().is_empty() {
                     "/mail?view=waiting".to_string()
@@ -691,7 +840,11 @@ impl NotificationTracker {
                 };
                 raw_notifications.push(OutgoingNotification {
                     kind: NotificationKind::FollowupDue,
-                    title: format!("跟进提醒到期 · {subject}"),
+                    title: if zh {
+                        format!("跟进提醒到期 · {subject}")
+                    } else {
+                        format!("Follow-up Due · {subject}")
+                    },
                     body: target,
                     attribution,
                     otp_code: None,
@@ -700,6 +853,7 @@ impl NotificationTracker {
                     draft_id: None,
                     route: Some(route),
                     is_test: false,
+                    locale: notif_locale.clone(),
                 });
             }
         }
@@ -727,20 +881,35 @@ impl NotificationTracker {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(|s| truncate_chars(s, 110))
-                            .unwrap_or_else(|| "邮箱同步连接出现异常，请检查账户配置。".to_string());
+                            .unwrap_or_else(|| {
+                                if zh {
+                                    "邮箱同步连接出现异常，请检查账户配置。".to_string()
+                                } else {
+                                    "Mailbox sync encountered an error. Check account settings.".to_string()
+                                }
+                            });
                         let label = format_mailbox_label(Some(&acc.name), Some(&acc.email))
                             .unwrap_or_else(|| acc.email.clone());
                         raw_notifications.push(OutgoingNotification {
                             kind: NotificationKind::AccountError,
-                            title: format!("邮箱连接异常 · {}", non_empty_or(&acc.name, &acc.email)),
+                            title: if zh {
+                                format!("邮箱连接异常 · {}", non_empty_or(&acc.name, &acc.email))
+                            } else {
+                                format!("Mailbox Error · {}", non_empty_or(&acc.name, &acc.email))
+                            },
                             body: detail,
-                            attribution: Some(format!("账户状态 · {label}")),
+                            attribution: Some(if zh {
+                                format!("账户状态 · {label}")
+                            } else {
+                                format!("Account Status · {label}")
+                            }),
                             otp_code: None,
                             thread_id: None,
                             copy_thread_ids: Vec::new(),
                             draft_id: None,
                             route: Some("/settings/accounts".to_string()),
                             is_test: false,
+                            locale: notif_locale.clone(),
                         });
                     }
                 }
@@ -764,19 +933,36 @@ impl NotificationTracker {
         if raw_notifications.len() > MAX_NOTIFICATIONS_PER_SYNC {
             let mut parts: Vec<String> = Vec::new();
             if new_pending_count > 0 {
-                parts.push(format!("{new_pending_count} 封待审批发信"));
+                parts.push(if zh {
+                    format!("{new_pending_count} 封待审批发信")
+                } else {
+                    format!("{new_pending_count} pending approval(s)")
+                });
             }
             if new_mail_count > 0 {
-                parts.push(format!("{new_mail_count} 封新邮件"));
+                parts.push(if zh {
+                    format!("{new_mail_count} 封新邮件")
+                } else {
+                    format!("{new_mail_count} new message(s)")
+                });
             }
             if new_other_count > 0 {
-                parts.push(format!("{new_other_count} 条系统与协同提醒"));
+                parts.push(if zh {
+                    format!("{new_other_count} 条系统与协同提醒")
+                } else {
+                    format!("{new_other_count} other alert(s)")
+                });
             }
-            let summary_title = format!("DaMail 收到 {} 条新动态", raw_notifications.len());
-            let summary_body = format!(
-                "包含 {}，点击打开 DaMail 查看详情。",
-                parts.join("、")
-            );
+            let summary_title = if zh {
+                format!("DaMail 收到 {} 条新动态", raw_notifications.len())
+            } else {
+                format!("{} new updates in DaMail", raw_notifications.len())
+            };
+            let summary_body = if zh {
+                format!("包含 {}，点击打开 DaMail 查看详情。", parts.join("、"))
+            } else {
+                format!("Includes {}. Click to open DaMail.", parts.join(", "))
+            };
             outcome.notifications.push(OutgoingNotification {
                 kind: if new_pending_count > 0 {
                     NotificationKind::PendingApproval
@@ -785,7 +971,11 @@ impl NotificationTracker {
                 },
                 title: summary_title,
                 body: summary_body,
-                attribution: Some("DaMail 汇总通知".to_string()),
+                attribution: Some(if zh {
+                    "DaMail 汇总通知".to_string()
+                } else {
+                    "DaMail Summary".to_string()
+                }),
                 otp_code: None,
                 thread_id: None,
                 copy_thread_ids: Vec::new(),
@@ -796,6 +986,7 @@ impl NotificationTracker {
                     "/mail?view=unread".to_string()
                 }),
                 is_test: false,
+                locale: notif_locale,
             });
         } else {
             outcome.notifications = raw_notifications;
@@ -846,32 +1037,64 @@ fn pct_decode(s: &str) -> String {
     percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
 
-/// Build a test notification (`"verification"` or `"newMail"`) for live user verification.
-pub fn make_test_notification(kind: &str) -> OutgoingNotification {
+/// Build a localized test notification (`"verification"` or `"newMail"`) for live user verification.
+pub fn make_test_notification(kind: &str, locale: Option<&str>) -> OutgoingNotification {
+    let zh = is_zh_locale(locale);
+    let notif_locale = Some(if zh { "zh-CN".to_string() } else { "en".to_string() });
     match kind {
         "verification" | "otp" => OutgoingNotification {
             kind: NotificationKind::VerificationCode,
-            title: "验证码：849201 · DaMail Desktop 测试".to_string(),
-            body: "这是一条 Windows 11 原生交互式验证码测试通知\n点击「复制验证码」或「标为已读」不会抢占当前焦点".to_string(),
-            attribution: Some("测试通知 · 验证码助手".to_string()),
+            title: if zh {
+                "验证码：849201 · DaMail Desktop 测试".to_string()
+            } else {
+                "Code: 849201 · DaMail Desktop Test".to_string()
+            },
+            body: if zh {
+                "这是一条 Windows 11 系统验证码测试通知\n点击「复制验证码」或「标为已读」不会抢占当前焦点"
+                    .to_string()
+            } else {
+                "Interactive verification code test notification\nCopy Code or Mark as Read runs silently in the background"
+                    .to_string()
+            },
+            attribution: Some(if zh {
+                "测试通知 · 验证码助手".to_string()
+            } else {
+                "Test Notification · Verification Code".to_string()
+            }),
             otp_code: Some("849201".to_string()),
             thread_id: Some("__test_thread__".to_string()),
             copy_thread_ids: Vec::new(),
             draft_id: None,
             route: Some("/notify/desktop".to_string()),
             is_test: true,
+            locale: notif_locale,
         },
         _ => OutgoingNotification {
             kind: NotificationKind::NewMail,
-            title: "新邮件 · DaMail Desktop 测试".to_string(),
-            body: "Windows 11 原生系统通知测试\n点击卡片可唤醒主窗口，点击「标为已读」将在后台静默完成".to_string(),
-            attribution: Some("测试通知 · 收件箱".to_string()),
+            title: if zh {
+                "新邮件 · DaMail Desktop 测试".to_string()
+            } else {
+                "New Mail · DaMail Desktop Test".to_string()
+            },
+            body: if zh {
+                "Windows 11 系统通知测试\n点击卡片可唤醒主窗口，点击「标为已读」将在后台静默完成"
+                    .to_string()
+            } else {
+                "Desktop notification test\nClick to open DaMail, or Mark as Read silently in the background"
+                    .to_string()
+            },
+            attribution: Some(if zh {
+                "测试通知 · 收件箱".to_string()
+            } else {
+                "Test Notification · Inbox".to_string()
+            }),
             otp_code: None,
             thread_id: Some("__test_thread__".to_string()),
             copy_thread_ids: Vec::new(),
             draft_id: None,
             route: Some("/mail?view=unread".to_string()),
             is_test: true,
+            locale: notif_locale,
         },
     }
 }
@@ -882,6 +1105,7 @@ pub fn build_toast_payload_for_notification(
     notif: &OutgoingNotification,
     sound_enabled: bool,
 ) -> ToastPayload {
+    let zh = is_zh_locale(notif.locale.as_deref());
     let body_lines: Vec<String> = notif
         .body
         .split('\n')
@@ -923,13 +1147,13 @@ pub fn build_toast_payload_for_notification(
             let mut btns = Vec::new();
             if let Some(code) = notif.otp_code.as_deref().filter(|s| !s.is_empty()) {
                 btns.push(ToastActionButton {
-                    label: "复制验证码".to_string(),
+                    label: if zh { "复制验证码" } else { "Copy Code" }.to_string(),
                     arguments: format!("copy-otp:{}", pct_encode(code)),
                 });
             }
             if let Some(mr) = mark_read_args() {
                 btns.push(ToastActionButton {
-                    label: "标为已读".to_string(),
+                    label: if zh { "标为已读" } else { "Mark as Read" }.to_string(),
                     arguments: mr,
                 });
             }
@@ -947,12 +1171,12 @@ pub fn build_toast_payload_for_notification(
                 "open-unread".to_string()
             };
             let mut btns = vec![ToastActionButton {
-                label: "打开邮件".to_string(),
+                label: if zh { "打开邮件" } else { "Open Mail" }.to_string(),
                 arguments: launch.clone(),
             }];
             if let Some(mr) = mark_read_args() {
                 btns.push(ToastActionButton {
-                    label: "标为已读".to_string(),
+                    label: if zh { "标为已读" } else { "Mark as Read" }.to_string(),
                     arguments: mr,
                 });
             }
@@ -961,7 +1185,7 @@ pub fn build_toast_payload_for_notification(
         NotificationKind::PendingApproval => (
             "open-pending".to_string(),
             vec![ToastActionButton {
-                label: "前往审批".to_string(),
+                label: if zh { "前往审批" } else { "Review Draft" }.to_string(),
                 arguments: "open-pending".to_string(),
             }],
         ),
@@ -971,7 +1195,7 @@ pub fn build_toast_payload_for_notification(
             (
                 arg.clone(),
                 vec![ToastActionButton {
-                    label: "查看失败发件".to_string(),
+                    label: if zh { "查看失败发件" } else { "View Failed" }.to_string(),
                     arguments: arg,
                 }],
             )
@@ -982,7 +1206,7 @@ pub fn build_toast_payload_for_notification(
             (
                 arg.clone(),
                 vec![ToastActionButton {
-                    label: "前往跟进".to_string(),
+                    label: if zh { "前往跟进" } else { "Open Follow-up" }.to_string(),
                     arguments: arg,
                 }],
             )
@@ -993,7 +1217,7 @@ pub fn build_toast_payload_for_notification(
             (
                 arg.clone(),
                 vec![ToastActionButton {
-                    label: "检查邮箱设置".to_string(),
+                    label: if zh { "检查邮箱设置" } else { "Check Mailboxes" }.to_string(),
                     arguments: arg,
                 }],
             )
@@ -1001,7 +1225,7 @@ pub fn build_toast_payload_for_notification(
         NotificationKind::Summary => (
             "open-unread".to_string(),
             vec![ToastActionButton {
-                label: "查看未读".to_string(),
+                label: if zh { "查看未读" } else { "View Unread" }.to_string(),
                 arguments: "open-unread".to_string(),
             }],
         ),
@@ -1191,6 +1415,7 @@ mod tests {
             needs_reply: false,
             risk: None,
             ai_codes: ai_codes.into_iter().map(String::from).collect(),
+            received_at_ms: Some(1_700_000_000_000 + id * 1000),
         }
     }
 
@@ -1729,6 +1954,7 @@ mod tests {
             draft_id: None,
             route: None,
             is_test: false,
+            locale: Some("zh-CN".into()),
         };
         let payload = build_toast_payload_for_notification(&otp_notif, true);
         assert_eq!(payload.buttons.len(), 2);
@@ -1797,11 +2023,136 @@ mod tests {
             "Invoice #20261208 for $1280 due tomorrow",
             "验证码：2026年12月8日生效",
         ] {
-            assert_eq!(
+                assert_eq!(
                 extract_high_confidence_otp(false_positive),
                 None,
                 "expected None for adversarial text: {false_positive}"
             );
+        }
+    }
+
+    #[test]
+    fn high_watermark_blocks_old_unread_sliding_into_window_and_preserves_clipboard() {
+        let mut tracker = NotificationTracker::default();
+        let mut prefs = NotificationSettings::default();
+        prefs.auto_copy_otp = true;
+
+        // Seed 20 unread messages (ids 81..=100, newest first just like `/api/v1/threads?view=unread&limit=20`)
+        let seed_items: Vec<MailNotificationItem> = (81..=100)
+            .rev()
+            .map(|id| sample_mail(id, &format!("Unread {id}"), "body", vec![]))
+            .collect();
+        let seeded = tracker.process_snapshot(
+            &MailSnapshot {
+                server_key: "https://mail.test".into(),
+                unread_total: 30,
+                unread_items: seed_items,
+                ..Default::default()
+            },
+            &prefs,
+            1000,
+            600,
+        );
+        assert!(seeded.baseline_seeded);
+        assert!(seeded.notifications.is_empty());
+
+        // User reads top 5 unread (96..=100) -> old unread items 76..=80 (including one with OTP!) slide into limit=20
+        let mut slid_items: Vec<MailNotificationItem> = (76..=95)
+            .rev()
+            .map(|id| {
+                if id == 78 {
+                    sample_mail(id, "Old Login Code", "Your verification code is 654321", vec!["654321"])
+                } else {
+                    sample_mail(id, &format!("Unread {id}"), "body", vec![])
+                }
+            })
+            .collect();
+        // Also simulate a newly backfilled Account 2 old email with a higher DB id (250) but older timestamp
+        let mut backfilled_old = sample_mail(250, "Old Backfilled OTP", "Code: 991122", vec!["991122"]);
+        backfilled_old.received_at_ms = Some(1_700_000_000_000 + 50 * 1000);
+        slid_items.push(backfilled_old);
+
+        let after_read = tracker.process_snapshot(
+            &MailSnapshot {
+                server_key: "https://mail.test".into(),
+                unread_total: 25,
+                unread_items: slid_items,
+                ..Default::default()
+            },
+            &prefs,
+            2000,
+            600,
+        );
+        assert!(
+            after_read.notifications.is_empty(),
+            "old unread messages sliding into limit=20 must NEVER trigger notifications"
+        );
+        assert!(
+            after_read.auto_copy_code.is_none(),
+            "old unread OTP sliding into limit=20 must NEVER overwrite clipboard"
+        );
+
+        // Two brand-new messages arrive in descending order [302, 301] -> BOTH must notify!
+        let new_batch = MailSnapshot {
+            server_key: "https://mail.test".into(),
+            unread_total: 27,
+            unread_items: vec![
+                sample_mail(302, "Newest Mail", "hello 2", vec![]),
+                sample_mail(301, "New OTP", "Your verification code is 123456", vec!["123456"]),
+            ],
+            ..Default::default()
+        };
+        let arrived = tracker.process_snapshot(&new_batch, &prefs, 3000, 600);
+        assert_eq!(arrived.notifications.len(), 2);
+        assert_eq!(arrived.auto_copy_code.as_deref(), Some("123456"));
+    }
+
+    #[test]
+    fn english_locale_notifications_and_toast_buttons_contain_zero_cjk_characters() {
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c));
+
+        let mut tracker = NotificationTracker::default();
+        let prefs = NotificationSettings::default();
+        tracker.process_snapshot(
+            &MailSnapshot {
+                server_key: "https://mail.test".into(),
+                locale: Some("en".into()),
+                ..Default::default()
+            },
+            &prefs,
+            1000,
+            600,
+        );
+
+        let mut mail = sample_mail(501, "Security alert", "Code: 849201", vec!["849201"]);
+        mail.account_name = Some("Work".into());
+        let out = tracker.process_snapshot(
+            &MailSnapshot {
+                server_key: "https://mail.test".into(),
+                locale: Some("en".into()),
+                unread_total: 1,
+                unread_items: vec![mail],
+                ..Default::default()
+            },
+            &prefs,
+            2000,
+            600,
+        );
+        assert_eq!(out.notifications.len(), 1);
+        let n = &out.notifications[0];
+        assert!(!has_cjk(&n.title), "unexpected CJK in title: {}", n.title);
+        assert!(!has_cjk(&n.body), "unexpected CJK in body: {}", n.body);
+        assert!(!has_cjk(n.attribution.as_deref().unwrap_or("")));
+
+        let payload = build_toast_payload_for_notification(n, true);
+        assert_eq!(payload.buttons[0].label, "Copy Code");
+        assert_eq!(payload.buttons[1].label, "Mark as Read");
+
+        for kind in ["verification", "newMail"] {
+            let test_notif = make_test_notification(kind, Some("en"));
+            assert!(!has_cjk(&test_notif.title));
+            assert!(!has_cjk(&test_notif.body));
+            assert!(!has_cjk(test_notif.attribution.as_deref().unwrap_or("")));
         }
     }
 }

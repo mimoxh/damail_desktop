@@ -98,20 +98,6 @@ pub fn parse_mailto(uri: &str) -> Option<MailtoPayload> {
     Some(payload)
 }
 
-/// Scan command-line arguments and return the first valid `mailto:` payload, if any.
-pub fn extract_mailto_from_args<I, S>(args: I) -> Option<MailtoPayload>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    for arg in args {
-        if let Some(parsed) = parse_mailto(arg.as_ref()) {
-            return Some(parsed);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,9 +137,5 @@ mod tests {
     fn rejects_non_mailto_uris() {
         assert!(parse_mailto("https://example.com").is_none());
         assert!(parse_mailto("mail:test@example.com").is_none());
-        assert!(extract_mailto_from_args(["damail-desktop.exe", "--minimized"]).is_none());
-        assert!(
-            extract_mailto_from_args(["damail-desktop.exe", "mailto:hi@damail.app"]).is_some()
-        );
     }
 }

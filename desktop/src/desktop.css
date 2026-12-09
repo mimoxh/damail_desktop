@@ -3,6 +3,10 @@
  * Strictly complements upstream ../web/src/styles.css without modifying upstream files.
  */
 
+:root {
+  --desktop-titlebar-height: 32px;
+}
+
 html,
 body,
 #root {
@@ -19,6 +23,32 @@ body,
   height: 100vh;
   overflow: hidden;
   background: var(--ant-color-bg-container);
+}
+
+/* Seamless full-window glass gradient spanning both titlebar and upstream shell (m-16) */
+.desktop-root.surface-shell {
+  background:
+    radial-gradient(45vmax 40vmax at -6% 2%, color-mix(in srgb, var(--mh-accent) 38%, transparent), transparent 70%),
+    radial-gradient(40vmax 36vmax at 6% 100%, color-mix(in srgb, #a78bfa 36%, transparent), transparent 70%),
+    radial-gradient(36vmax 32vmax at 100% -4%, color-mix(in srgb, #5eead4 28%, transparent), transparent 70%),
+    radial-gradient(36vmax 32vmax at 100% 104%, color-mix(in srgb, #fda4af 22%, transparent), transparent 70%),
+    linear-gradient(160deg, #eef1f7, #e9ecf3);
+}
+:root[data-theme='dark'] .desktop-root.surface-shell {
+  background:
+    radial-gradient(45vmax 40vmax at -6% 2%, color-mix(in srgb, var(--mh-accent) 30%, transparent), transparent 70%),
+    radial-gradient(40vmax 36vmax at 6% 100%, color-mix(in srgb, #7c3aed 26%, transparent), transparent 70%),
+    radial-gradient(36vmax 32vmax at 100% -4%, color-mix(in srgb, #0d9488 20%, transparent), transparent 70%),
+    #0b0b0e;
+}
+:root[data-glass='off'] .desktop-root.surface-shell {
+  background: #eceef2;
+}
+:root[data-glass='off'][data-theme='dark'] .desktop-root.surface-shell {
+  background: #0b0b0c;
+}
+.desktop-root.surface-shell .app-shell.ant-layout {
+  background: transparent !important;
 }
 
 .desktop-stage {
@@ -46,7 +76,7 @@ body,
   align-items: stretch;
   justify-content: space-between;
   width: 100%;
-  height: 32px;
+  height: var(--desktop-titlebar-height);
   padding: 0;
   margin: 0;
   user-select: none;
@@ -61,7 +91,7 @@ body,
   background: var(--ant-color-bg-container);
 }
 .win-titlebar.surface-shell {
-  background: #eceef2;
+  background: transparent;
 }
 :root[data-theme='dark'] .win-titlebar {
   color: rgba(255, 255, 255, 0.88);
@@ -70,7 +100,7 @@ body,
   background: var(--ant-color-bg-container);
 }
 :root[data-theme='dark'] .win-titlebar.surface-shell {
-  background: #0b0b0c;
+  background: transparent;
 }
 
 /* Unfocused window visual dimming (authentic Win11 behavior) */
@@ -118,7 +148,7 @@ body,
 .win-titlebar-drag {
   flex: 1 1 auto;
   min-width: 48px;
-  height: 32px;
+  height: var(--desktop-titlebar-height);
 }
 
 /* Server node pill in shell titlebar (interactive, non-draggable) */
@@ -169,7 +199,7 @@ body,
   display: flex;
   flex: none;
   align-items: stretch;
-  height: 32px;
+  height: var(--desktop-titlebar-height);
   margin: 0;
   padding: 0;
 }
@@ -181,7 +211,7 @@ body,
   margin: 0;
   padding: 0;
   width: 46px;
-  height: 32px;
+  height: var(--desktop-titlebar-height);
   background: transparent;
   color: inherit;
   display: inline-flex;
@@ -322,10 +352,10 @@ body,
   overflow: auto;
 }
 
-/* Offset all Ant Design Drawers (engine logs + upstream business drawers) below the 32px Win11 titlebar */
+/* Offset all Ant Design Drawers (service logs + upstream business drawers) below the 32px Win11 titlebar */
 .ant-drawer {
-  top: 32px !important;
-  height: calc(100vh - 32px) !important;
+  top: var(--desktop-titlebar-height) !important;
+  height: calc(100vh - var(--desktop-titlebar-height)) !important;
 }
 .ant-drawer .ant-drawer-mask {
   top: 0 !important;
@@ -335,6 +365,19 @@ body,
 .ant-drawer.ant-drawer-left .ant-drawer-content-wrapper {
   top: 0 !important;
   height: 100% !important;
+}
+
+/* Fallback bar shown only if upstream `#app-nav` is unavailable */
+.desktop-nav-fallback {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1100;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ant-color-border-secondary);
+  background: var(--ant-color-bg-elevated);
+  box-shadow: var(--ant-box-shadow-secondary);
 }
 
 /* ───────────────────── Flat Rows Inside Upstream Card Sections ───────────────────── */

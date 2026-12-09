@@ -7,18 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { desktopReleaseInfo } from '../scripts/desktop-release-info.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DESKTOP_DIR = path.resolve(__dirname, '..');
 const SRC_DIR = path.resolve(__dirname, '../src');
 const TAURI_DIR = path.resolve(__dirname, '../src-tauri');
-
-const UI_FILES = [
-  'standalone-helpers.ts',
-  'components/ServerConnectionPage.tsx',
-  'components/DesktopSettingsPage.tsx',
-  'components/DesktopNotificationsPage.tsx',
-  'components/DesktopAuthPage.tsx',
-  'components/DesktopAboutPage.tsx',
-  'components/DesktopChangelogPage.tsx',
-] as const;
 
 const SETTINGS_PAGES = [
   'components/ServerConnectionPage.tsx',
@@ -37,12 +28,26 @@ function readSrc(relPath: string): string {
   return fs.readFileSync(path.join(SRC_DIR, relPath), 'utf8');
 }
 
+function listTsFilesRecursive(dir: string, base = dir): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...listTsFilesRecursive(full, base));
+    } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+      out.push(path.relative(base, full).replace(/\\/g, '/'));
+    }
+  }
+  return out;
+}
+
 describe('desktop UI copy & upstream layout alignment', () => {
   const FORBIDDEN_TERMS = [
     'Windows DPAPI',
     'DPAPI',
     'PostgreSQL 17',
     'pg_trgm',
+    'pg_ctl',
     'Node.js 22',
     'Tauri v2',
     'Rust',
@@ -57,18 +62,35 @@ describe('desktop UI copy & upstream layout alignment', () => {
     '免 Docker',
     'Zero-Docker',
     'zero-Docker',
+    '本机引擎',
+    '已存节点',
+    '管理节点',
+    '当前节点',
   ];
 
-  it('contains zero low-level engineering jargon in user-facing UI code', () => {
-    for (const rel of UI_FILES) {
+  it('contains zero low-level engineering jargon or legacy globals across all of desktop/src/**', () => {
+    const allSrcFiles = listTsFilesRecursive(SRC_DIR);
+    assert.ok(allSrcFiles.length >= 15, `Expected >=15 TS/TSX files in desktop/src, found ${allSrcFiles.length}`);
+
+    for (const rel of allSrcFiles) {
       const code = stripComments(readSrc(rel));
       for (const term of FORBIDDEN_TERMS) {
         assert.equal(
           code.includes(term),
           false,
-          `Forbidden jargon "${term}" found in ${rel}`,
+          `Forbidden jargon "${term}" found in desktop/src/${rel}`,
         );
       }
+      assert.equal(
+        code.includes('window.__TAURI__'),
+        false,
+        `Raw window.__TAURI__ access must not exist in desktop/src/${rel} (use @tauri-apps/api)`,
+      );
+      assert.equal(
+        code.includes('clearRecentNotifications'),
+        false,
+        `Dead command clearRecentNotifications must not exist in desktop/src/${rel}`,
+      );
     }
   });
 
@@ -113,10 +135,11 @@ describe('desktop UI copy & upstream layout alignment', () => {
     assert.match(conn, /type="text"[\s\S]*?icon=\{<EditOutlined \/>\}/);
     assert.match(conn, /type="text"[\s\S]*?danger[\s\S]*?icon=\{<DeleteOutlined \/>\}/);
 
-    // DesktopSettingsPage must not render a permanent blue info Alert, and must use upstream .about-foot
+    // DesktopSettingsPage must not render a permanent blue info Alert, must use upstream .about-foot, and keep default button sizes
     const settings = stripComments(readSrc('components/DesktopSettingsPage.tsx'));
     assert.equal(/type="info"/.test(settings), false);
     assert.match(settings, /className="about-foot"/);
+    assert.equal((settings.match(/<Button\b[^>]*size="small"/g) ?? []).length, 0);
 
     // DesktopNotificationsPage must not render Recent Verification Codes or Recent Notifications history sections
     const notify = stripComments(readSrc('components/DesktopNotificationsPage.tsx'));
@@ -139,6 +162,10 @@ describe('desktop UI copy & upstream layout alignment', () => {
 
   it('retains the exact Owner-approved concise zh-CN & en-US copy across all 4 pages', () => {
     const conn = readSrc('components/ServerConnectionPage.tsx');
+    assert.ok(conn.includes('MCP 地址'));
+    assert.ok(conn.includes('MCP Endpoint'));
+    assert.ok(conn.includes('数据与主密钥'));
+    assert.ok(conn.includes('Data & Master Key'));
     assert.ok(conn.includes('连接远程服务器，或直接在本机运行。'));
     assert.ok(conn.includes('Connect to a remote server or run locally on this PC.'));
     assert.ok(conn.includes('默认 8787，修改后重启生效。'));
@@ -213,11 +240,36 @@ describe('desktop UI copy & upstream layout alignment', () => {
     assert.equal(/v0\.5\./.test(info.version), false, `Must not expose upstream tag: ${info.version}`);
   });
 
-  it('unifies URL placeholders across Login and Server Connection pages and guards NSIS hooks', () => {
+  it('enforces CSP, withGlobalTauri: false, 127.0.0.1 devUrl, NSIS guards, and strict SHA256 runtime preparation', () => {
     const conn = stripComments(readSrc('components/ServerConnectionPage.tsx'));
     const auth = stripComments(readSrc('components/DesktopAuthPage.tsx'));
     assert.ok(conn.includes('placeholder={SERVER_URL_PLACEHOLDER}'));
     assert.ok(auth.includes('placeholder={SERVER_URL_PLACEHOLDER}'));
+
+    const tauriConf = JSON.parse(fs.readFileSync(path.join(TAURI_DIR, 'tauri.conf.json'), 'utf8')) as {
+      build: { devUrl: string };
+      app: { withGlobalTauri: boolean; security: { csp: string | null } };
+    };
+    assert.equal(tauriConf.app.withGlobalTauri, false, 'withGlobalTauri must be disabled (M-12)');
+    assert.equal(tauriConf.build.devUrl, 'http://127.0.0.1:1420', 'devUrl must align with Vite 127.0.0.1:1420 (s-4)');
+    assert.equal(typeof tauriConf.app.security.csp, 'string', 'CSP must be explicitly configured (M-12)');
+    assert.ok(tauriConf.app.security.csp!.includes("default-src 'self'"));
+    assert.ok(tauriConf.app.security.csp!.includes('http://ipc.localhost'));
+
+    const indexHtml = fs.readFileSync(path.join(DESKTOP_DIR, 'index.html'), 'utf8');
+    assert.equal(/<script>(?!\s*<\/script>)/.test(indexHtml), false, 'index.html must not contain inline scripts under strict CSP');
+    assert.ok(indexHtml.includes('src="/theme-boot.js"'));
+    assert.ok(fs.existsSync(path.join(DESKTOP_DIR, 'public', 'theme-boot.js')));
+
+    const prepareScript = fs.readFileSync(
+      path.join(DESKTOP_DIR, 'scripts', 'prepare-standalone-runtime.mjs'),
+      'utf8',
+    );
+    assert.ok(prepareScript.includes('assertValidSha256'), 'prepare-standalone-runtime must enforce non-empty SHA256 (M-18)');
+    assert.ok(prepareScript.includes('serverBundleSha256'));
+    assert.ok(prepareScript.includes('nodeSha256'));
+    assert.ok(prepareScript.includes('pgSha256'));
+    assert.equal(prepareScript.includes("path.join(serverDir, 'dist'"), false, 'must never write into upstream server/dist');
 
     const hooks = fs.readFileSync(path.join(TAURI_DIR, 'nsis/hooks.nsh'), 'utf8');
     assert.match(hooks, /!macro NSIS_HOOK_PREINSTALL/);
