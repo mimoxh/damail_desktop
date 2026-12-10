@@ -199,11 +199,12 @@ body,
   overflow-y: auto;
   overflow-x: hidden;
   -webkit-overflow-scrolling: touch;
+  box-sizing: border-box;
 }
 
 .mobile-page-inner {
   width: 100%;
-  min-height: 100%;
+  height: 100%;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -436,8 +437,20 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   display: block;
 }
 
-/* Compose full-screen modal: adapt to soft keyboard via --mobile-vvh & safe-area insets */
-.compose-modal.is-narrow {
+/* Compose full-screen modal: adapt to soft keyboard via --mobile-vvh & safe-area insets (Ant Design v6) */
+.compose-modal.is-narrow .ant-modal-wrap {
+  top: 0 !important;
+  bottom: auto !important;
+  height: var(--mobile-vvh, 100dvh) !important;
+  max-height: var(--mobile-vvh, 100dvh) !important;
+  overflow: hidden !important;
+}
+
+.compose-modal.is-narrow .ant-modal-centered::before {
+  display: none !important;
+}
+
+.compose-modal.is-narrow .ant-modal {
   top: 0 !important;
   margin: 0 !important;
   padding: 0 !important;
@@ -445,20 +458,27 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   width: 100vw !important;
 }
 
+.compose-modal.is-narrow .ant-modal-container,
 .compose-modal.is-narrow .ant-modal-content {
   height: var(--mobile-vvh, 100dvh) !important;
   max-height: var(--mobile-vvh, 100dvh) !important;
   padding-top: var(--mobile-safe-top) !important;
   padding-bottom: var(--mobile-safe-bottom) !important;
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  box-sizing: border-box !important;
+  display: flex !important;
+  flex-direction: column !important;
   border-radius: 0 !important;
-  display: flex;
-  flex-direction: column;
+  overflow: hidden !important;
 }
 
 .compose-modal.is-narrow .ant-modal-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+  flex: 1 1 auto !important;
+  height: auto !important;
+  max-height: 100% !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
 }
 
 /* Upstream Assistant floating dock fills mobile screen cleanly above bottom tabbar */

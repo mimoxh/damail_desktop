@@ -119,7 +119,9 @@ export function DesktopNotificationsPage({
       description={
         zh
           ? '当前设备的系统通知、免打扰与提醒范围。'
-          : 'System notifications, quiet hours, and alert filters for this PC.'
+          : isMac
+            ? 'System notifications, quiet hours, and alert filters for this Mac.'
+            : 'System notifications, quiet hours, and alert filters for this PC.'
       }
       extra={
         <Space.Compact>

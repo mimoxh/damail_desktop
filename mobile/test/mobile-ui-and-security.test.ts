@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +13,12 @@ import {
 } from '../scripts/patch-android-project.mjs';
 import { patchIosInfoPlistXml } from '../scripts/patch-ios-project.mjs';
 import { buildMailSnapshot, evaluateSnapshotFetchResponses } from '../src/bridge-helpers.ts';
-import { filterMobileReleases, isCommunityClientTag } from '../src/lib/about-mobile.ts';
+import {
+  extractLocalizedReleaseNotes,
+  filterMobileReleases,
+  isCommunityClientTag,
+  isMobileReleaseTag,
+} from '../src/lib/about-mobile.ts';
 import { localizeMobileError } from '../src/lib/mobile-errors.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -96,14 +103,21 @@ describe('mobile UI copy purity & bilingual localization', () => {
     }
   });
 
-  it('localizes all structured backend errors cleanly into zh-CN and en-US with zero CJK in English', () => {
+  it('localizes all structured backend errors cleanly into zh-CN and en-US with zero CJK or jargon leaks', () => {
     const codes = [
       '[dm:url_empty] empty',
       '[dm:url_scheme_unsupported] bad scheme',
       '[dm:probe_timeout] timeout',
       '[dm:probe_unreachable] unreachable',
+      '[dm:probe_client_init_failed|tls] Failed to initialize HTTP client',
       '[dm:probe_cross_origin_redirect|https://mail2.example] redirect',
       '[dm:probe_not_damail|404] not damail',
+      '[dm:gateway_bind_failed|eaddrinuse] Failed to bind local loopback gateway port',
+      '[dm:gateway_body_too_large] Request body exceeds 128 MiB limit',
+      '[dm:gateway_proxy_failed|reset] Proxy request failed',
+      '[dm:cookie_serialize_failed|json] Failed to serialize session data',
+      '[dm:cred_invalid_header] Invalid encrypted credential header',
+      '[dm:capability_failed|cap] Failed to authorize loopback gateway',
       '[dm:notify_permission_denied] denied',
       '[dm:download_too_large] too large',
       '[dm:update_network_failed|offline] offline',
@@ -116,8 +130,51 @@ describe('mobile UI copy purity & bilingual localization', () => {
       const enText = localizeMobileError(raw, false);
       assert.ok(hasCjk(zhText), `Expected Chinese message for ${raw}, got: ${zhText}`);
       assert.equal(zhText.includes('[dm:'), false, `Raw error tag leaked in zh: ${zhText}`);
+      assert.equal(zhText, zhText.trim());
+      assert.notEqual(zhText, '操作失败，请稍后重试', `Expected explicit zh mapping for ${raw}`);
       assert.equal(hasCjk(enText), false, `Unexpected CJK in English message for ${raw}: ${enText}`);
       assert.equal(enText.includes('[dm:'), false, `Raw error tag leaked in en: ${enText}`);
+      assert.notEqual(enText, 'Operation failed. Please try again.', `Expected explicit en mapping for ${raw}`);
+      assert.equal(/loopback|keychain|dpapi|tauri|wkwebview/i.test(enText), false, `Jargon leaked in en: ${enText}`);
+    }
+
+    // Cross-check EVERY `[dm:<code>]` emitted by crates/damail-core and mobile/src-tauri
+    const repoRoot = path.resolve(MOBILE_DIR, '..');
+    const rustDirs = [
+      path.join(repoRoot, 'crates', 'damail-core', 'src'),
+      path.join(TAURI_DIR, 'src'),
+    ];
+    const discoveredCodes = new Set<string>();
+    for (const dir of rustDirs) {
+      for (const entry of fs.readdirSync(dir)) {
+        if (!entry.endsWith('.rs')) continue;
+        const src = fs.readFileSync(path.join(dir, entry), 'utf8');
+        for (const m of src.matchAll(/\[dm:([a-z0-9_]+)/g)) {
+          discoveredCodes.add(m[1]!);
+        }
+      }
+    }
+    assert.ok(discoveredCodes.size >= 40, `Expected >=40 backend [dm:*] codes, found ${discoveredCodes.size}`);
+    for (const code of discoveredCodes) {
+      const probe = `[dm:${code}|detail] Raw backend loopback detail`;
+      const zhOut = localizeMobileError(probe, true);
+      const enOut = localizeMobileError(probe, false);
+      assert.notEqual(zhOut, '操作失败，请稍后重试', `Missing explicit zh mapping for [dm:${code}]`);
+      assert.notEqual(enOut, 'Operation failed. Please try again.', `Missing explicit en mapping for [dm:${code}]`);
+      assert.equal(/loopback/i.test(enOut), false, `Raw backend detail leaked for [dm:${code}]: ${enOut}`);
+    }
+
+    // Fallback for unknown codes or raw exceptions must NEVER leak loopback/engineering jargon
+    for (const rawUnknown of [
+      '[dm:unknown_internal_err] Failed to bind local loopback port 127.0.0.1',
+      new Error('Failed to authorize loopback gateway via Tauri IPC'),
+      '   ',
+    ]) {
+      const zhFallback = localizeMobileError(rawUnknown, true);
+      const enFallback = localizeMobileError(rawUnknown, false);
+      assert.equal(zhFallback, '操作失败，请稍后重试');
+      assert.equal(enFallback, 'Operation failed. Please try again.');
+      assert.equal(/loopback|tauri|ipc/i.test(enFallback), false);
     }
   });
 });
@@ -156,14 +213,70 @@ describe('mobile derivative compliance & upstream zero-intrusion', () => {
     assert.ok(rel.version.startsWith(`v${pkg.version}`));
     assert.equal(/v0\.5\./.test(rel.version), false);
 
+    assert.equal(isMobileReleaseTag('mobile-v0.2.0'), true);
+    assert.equal(isMobileReleaseTag('desktop-v0.1.0'), false);
+    assert.equal(isMobileReleaseTag('v0.5.0'), false);
     assert.equal(isCommunityClientTag('mobile-v0.2.0'), true);
+    assert.equal(isCommunityClientTag('desktop-v0.1.0'), false);
     assert.equal(isCommunityClientTag('v0.5.0'), false);
+
+    // filterMobileReleases must exclude Windows-only desktop-v0.1.0 and upstream server tags,
+    // while keeping mobile-v* tags and unified releases containing .apk/.aab/.ipa assets.
     const filtered = filterMobileReleases([
       { tag_name: 'v0.5.0', html_url: 'https://example.com', assets: [{ name: 'source.tar.gz' }] },
-      { tag_name: 'mobile-v0.2.0', html_url: 'https://example.com', assets: [{ name: 'app.apk' }] },
+      {
+        tag_name: 'desktop-v0.1.0',
+        html_url: 'https://example.com',
+        body: '中文桌面版发布说明，使用 Windows DPAPI 加密。',
+        assets: [{ name: 'DaMail-Desktop-0.1.0-setup.exe' }],
+      },
+      {
+        tag_name: 'mobile-v0.2.0',
+        html_url: 'https://example.com',
+        assets: [{ name: 'app.apk' }],
+      },
+      {
+        tag_name: 'desktop-v0.3.0',
+        html_url: 'https://example.com',
+        assets: [{ name: 'DaMail.dmg' }, { name: 'DaMail-iOS.ipa' }],
+      },
+      {
+        tag_name: 'mobile-v0.4.0-rc1',
+        html_url: 'https://example.com',
+        prerelease: true,
+        assets: [{ name: 'rc.apk' }],
+      },
     ]);
-    assert.equal(filtered.length, 1);
-    assert.equal(filtered[0]!.tag_name, 'mobile-v0.2.0');
+    assert.deepEqual(
+      filtered.map((r) => r.tag_name),
+      ['mobile-v0.2.0', 'desktop-v0.3.0'],
+    );
+
+    // Bilingual release note extraction: English mode gets pure English, never leaks Chinese
+    const bilingualBody = [
+      'DaMail mobile-v0.2.0',
+      '',
+      '### 新特性',
+      '- 新增窄屏收件箱优化',
+      '',
+      '### Features',
+      '- Improved narrow-screen inbox layout',
+      '',
+      '---',
+      'Footer ignored',
+    ].join('\n');
+    const zhNotes = extractLocalizedReleaseNotes('mobile-v0.2.0', bilingualBody, true);
+    const enNotes = extractLocalizedReleaseNotes('mobile-v0.2.0', bilingualBody, false);
+    assert.ok(zhNotes);
+    assert.ok(enNotes);
+    assert.equal(zhNotes.sections[0]?.items[0], '新增窄屏收件箱优化');
+    assert.equal(enNotes.sections[0]?.items[0], 'Improved narrow-screen inbox layout');
+    assert.equal(/[\u3400-\u9fff]/.test(JSON.stringify(enNotes)), false);
+
+    // Chinese-only release notes must return null in English mode (zero CJK leak)
+    const zhOnlyBody = '### 更新说明\n- 修复已知问题';
+    assert.ok(extractLocalizedReleaseNotes('mobile-v0.2.1', zhOnlyBody, true));
+    assert.equal(extractLocalizedReleaseNotes('mobile-v0.2.1', zhOnlyBody, false), null);
   });
 });
 
@@ -188,6 +301,12 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     assert.ok(css.includes('env(safe-area-inset-top'));
     assert.ok(css.includes('env(safe-area-inset-bottom'));
     assert.ok(css.includes('--mobile-vvh'));
+    // B-1 regression guard: .mobile-page-inner must define definite height: 100% (not only min-height: 100%)
+    assert.match(css, /\.mobile-page-inner\s*\{[^}]*\bheight:\s*100%;/);
+    assert.doesNotMatch(css, /\.mobile-page-inner\s*\{[^}]*\boverflow:\s*hidden/);
+    // M-1 regression guard: Ant Design v6 uses .ant-modal-container and .compose-modal.is-narrow .ant-modal-body must override 100dvh
+    assert.ok(css.includes('.compose-modal.is-narrow .ant-modal-container'));
+    assert.match(css, /\.compose-modal\.is-narrow \.ant-modal-body\s*\{[^}]*height:\s*auto\s*!important/);
   });
 
   it('enforces minimal loopback-only Android network_security_config.xml and idempotent manifest patching', () => {
@@ -256,6 +375,77 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     // Idempotency check
     const patchedTwice = patchIosInfoPlistXml(patchedOnce);
     assert.equal(patchedTwice, patchedOnce);
+
+    // Nested <dict> (NSExceptionDomains + self-closing <dict/>) & existing CFBundleURLTypes with nested <array>
+    const nestedPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+\t<key>CFBundleIdentifier</key>
+\t<string>app.damail.mobile.community</string>
+\t<key>NSAppTransportSecurity</key>
+\t<dict>
+\t\t<key>NSAllowsArbitraryLoads</key>
+\t\t<true/>
+\t\t<key>NSExceptionDomains</key>
+\t\t<dict>
+\t\t\t<key>legacy.example.com</key>
+\t\t\t<dict>
+\t\t\t\t<key>NSIncludesSubdomains</key>
+\t\t\t\t<true/>
+\t\t\t\t<key>NSExceptionAllowsInsecureHTTPLoads</key>
+\t\t\t\t<true/>
+\t\t\t</dict>
+\t\t\t<key>empty.example.com</key>
+\t\t\t<dict/>
+\t\t</dict>
+\t</dict>
+\t<key>CFBundleURLTypes</key>
+\t<array>
+\t\t<dict>
+\t\t\t<key>CFBundleURLName</key>
+\t\t\t<string>app.damail.mobile.community.custom</string>
+\t\t\t<key>CFBundleURLSchemes</key>
+\t\t\t<array>
+\t\t\t\t<string>damail</string>
+\t\t\t</array>
+\t\t</dict>
+\t</array>
+\t<key>UILaunchStoryboardName</key>
+\t<string>LaunchScreen</string>
+</dict>
+</plist>
+`;
+    const nestedPatchedOnce = patchIosInfoPlistXml(nestedPlist);
+    assert.equal(nestedPatchedOnce.includes('NSExceptionDomains'), false, 'nested ATS dict must be replaced cleanly');
+    assert.equal(nestedPatchedOnce.includes('legacy.example.com'), false, 'inner exception domain must not dangle');
+    assert.ok(nestedPatchedOnce.includes('<key>NSAllowsArbitraryLoads</key>\n\t\t<false/>'));
+    assert.ok(nestedPatchedOnce.includes('<key>NSAllowsLocalNetworking</key>\n\t\t<true/>'));
+    assert.ok(nestedPatchedOnce.includes('<string>damail</string>'), 'existing custom URL scheme must be preserved');
+    assert.ok(nestedPatchedOnce.includes('<string>mailto</string>'), 'mailto scheme must be appended');
+    assert.ok(nestedPatchedOnce.includes('<key>UILaunchStoryboardName</key>'), 'following keys must stay intact');
+
+    // Idempotency on nested plist
+    const nestedPatchedTwice = patchIosInfoPlistXml(nestedPatchedOnce);
+    assert.equal(nestedPatchedTwice, nestedPatchedOnce);
+
+    // Real macOS plutil -lint validation when running on macOS
+    if (process.platform === 'darwin') {
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'damail-ios-plist-test-'));
+      try {
+        for (const [name, content] of [
+          ['simple.plist', patchedTwice],
+          ['nested.plist', nestedPatchedTwice],
+        ] as const) {
+          const filePath = path.join(tmpDir, name);
+          fs.writeFileSync(filePath, content, 'utf8');
+          const out = execFileSync('plutil', ['-lint', filePath], { encoding: 'utf8' });
+          assert.ok(out.includes('OK'), `plutil -lint failed for ${name}: ${out}`);
+        }
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
   });
 
   it('strips AI verification codes from dangerous phishing emails in mobile snapshot builder', () => {

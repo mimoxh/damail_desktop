@@ -121,16 +121,16 @@ pub fn select_latest_desktop_release<'a>(releases: &'a [GithubRelease]) -> Optio
         .max_by_key(|r| parse_desktop_semver(&r.tag_name).unwrap_or((0, 0, 0)))
 }
 
-/// Select the highest-version published mobile or unified client release from `mimoxh/damail_desktop`.
+/// Select the highest-version published mobile or cross-platform release
+/// (tag starting with `mobile-v` or containing `.apk` / `.aab` / `.ipa` assets)
+/// from `mimoxh/damail_desktop`.
 pub fn select_latest_mobile_release<'a>(releases: &'a [GithubRelease]) -> Option<&'a GithubRelease> {
     releases
         .iter()
         .filter(|r| {
             !r.draft
                 && !r.prerelease
-                && (is_mobile_tag(&r.tag_name)
-                    || is_desktop_tag(&r.tag_name)
-                    || has_mobile_installer_asset(&r.assets))
+                && (is_mobile_tag(&r.tag_name) || has_mobile_installer_asset(&r.assets))
                 && parse_desktop_semver(&r.tag_name).is_some()
         })
         .max_by_key(|r| parse_desktop_semver(&r.tag_name).unwrap_or((0, 0, 0)))
@@ -302,13 +302,26 @@ mod tests {
                 .collect(),
         };
 
+        let desktop_only = vec![
+            mk("v0.5.0", &["damail-source.tar.gz"]),
+            mk("desktop-v0.1.0", &["DaMail-Desktop-0.1.0-setup.exe"]),
+        ];
+        assert!(select_latest_mobile_release(&desktop_only).is_none());
+        let desk = select_latest_desktop_release(&desktop_only).expect("desktop release");
+        assert_eq!(desk.tag_name, "desktop-v0.1.0");
+
         let releases = vec![
             mk("v0.5.0", &["damail-source.tar.gz"]),
+            mk("desktop-v0.1.0", &["DaMail-Desktop-0.1.0-setup.exe"]),
             mk("mobile-v0.2.0", &["damail-mobile-arm64.apk"]),
         ];
-        assert!(select_latest_desktop_release(&releases).is_none());
         let mob = select_latest_mobile_release(&releases).expect("mobile release");
         assert_eq!(mob.tag_name, "mobile-v0.2.0");
         assert!(has_mobile_installer_asset(&mob.assets));
+
+        // Unified cross-platform release with mobile asset is also picked up for mobile
+        let unified = vec![mk("desktop-v0.3.0", &["DaMail.dmg", "damail-mobile.apk"])];
+        let mob_unified = select_latest_mobile_release(&unified).expect("unified mobile release");
+        assert_eq!(mob_unified.tag_name, "desktop-v0.3.0");
     }
 }

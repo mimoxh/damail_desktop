@@ -949,6 +949,7 @@ fn handle_toast_activation_event(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn notification_kind_hint(kind: &NotificationKind) -> &'static str {
     match kind {
         NotificationKind::NewMail => "newMail",

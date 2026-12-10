@@ -39,6 +39,45 @@ ${MAILTO_URL_TYPE_ITEM}
 \t</array>`;
 
 /**
+ * Locate the exact `[start, end)` span of `<key>{keyName}</key>\s*<{tagName}>...</{tagName}>`
+ * (or self-closing `<{tagName}/>`), tracking arbitrary nesting depth of identical container tags
+ * (for example `NSExceptionDomains` nested `<dict>` inside `NSAppTransportSecurity`, or nested
+ * `<array>` inside `CFBundleURLTypes`).
+ */
+export function findPlistKeyContainerRange(xml, keyName, tagName) {
+  const escapedKey = keyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const keyRe = new RegExp(`<key>${escapedKey}<\\/key>\\s*(<${escapedTag}(?:\\s*\\/)?>)`, 'g');
+  const match = keyRe.exec(xml);
+  if (!match) return null;
+
+  const start = match.index;
+  const openTag = match[1];
+  const afterOpen = match.index + match[0].length;
+  if (openTag.endsWith('/>')) {
+    return { start, end: afterOpen, selfClosing: true };
+  }
+
+  const tagRe = new RegExp(`<${escapedTag}\\s*\\/>|<${escapedTag}\\b[^>]*>|<\\/${escapedTag}>`, 'g');
+  tagRe.lastIndex = afterOpen;
+  let depth = 1;
+  let tagMatch;
+  while ((tagMatch = tagRe.exec(xml)) !== null) {
+    const token = tagMatch[0];
+    if (token === `</${tagName}>`) {
+      depth -= 1;
+      if (depth === 0) {
+        return { start, end: tagMatch.index + token.length, selfClosing: false };
+      }
+    } else if (!token.endsWith('/>')) {
+      depth += 1;
+    }
+  }
+
+  throw new Error(`Malformed plist: unclosed <${tagName}> for key "${keyName}"`);
+}
+
+/**
  * Idempotently harden an iOS Info.plist:
  * 1. Set `NSAppTransportSecurity` with `NSAllowsArbitraryLoads = false` and `NSAllowsLocalNetworking = true`
  *    (strictly allowing local 127.0.0.1 loopback gateway while keeping ATS enforced for remote traffic).
@@ -47,19 +86,24 @@ ${MAILTO_URL_TYPE_ITEM}
 export function patchIosInfoPlistXml(xml) {
   let out = xml;
 
-  // 1. Replace or insert NSAppTransportSecurity
-  const atsPattern = /<key>NSAppTransportSecurity<\/key>\s*<dict>[\s\S]*?<\/dict>/;
-  if (atsPattern.test(out)) {
-    out = out.replace(atsPattern, ATS_BLOCK.trimStart());
+  // 1. Replace or insert NSAppTransportSecurity (depth-aware for nested <dict> such as NSExceptionDomains)
+  const atsRange = findPlistKeyContainerRange(out, 'NSAppTransportSecurity', 'dict');
+  if (atsRange) {
+    out = out.slice(0, atsRange.start) + ATS_BLOCK.trimStart() + out.slice(atsRange.end);
   } else {
     out = out.replace(/<\/dict>\s*<\/plist>/, `${ATS_BLOCK}\n</dict>\n</plist>`);
   }
 
-  // 2. Ensure CFBundleURLTypes includes mailto
+  // 2. Ensure CFBundleURLTypes includes mailto (depth-aware for nested <array> such as CFBundleURLSchemes)
   if (!out.includes('<string>mailto</string>')) {
-    const urlTypesPattern = /(<key>CFBundleURLTypes<\/key>\s*<array>)([\s\S]*?)(<\/array>)/;
-    if (urlTypesPattern.test(out)) {
-      out = out.replace(urlTypesPattern, `$1$2\n${MAILTO_URL_TYPE_ITEM}\n\t$3`);
+    const urlTypesRange = findPlistKeyContainerRange(out, 'CFBundleURLTypes', 'array');
+    if (urlTypesRange) {
+      if (urlTypesRange.selfClosing) {
+        out = out.slice(0, urlTypesRange.start) + URL_TYPES_BLOCK.trimStart() + out.slice(urlTypesRange.end);
+      } else {
+        const closeIdx = urlTypesRange.end - '</array>'.length;
+        out = `${out.slice(0, closeIdx).trimEnd()}\n${MAILTO_URL_TYPE_ITEM}\n\t</array>${out.slice(urlTypesRange.end)}`;
+      }
     } else {
       out = out.replace(/<\/dict>\s*<\/plist>/, `${URL_TYPES_BLOCK}\n</dict>\n</plist>`);
     }

@@ -331,6 +331,7 @@ describe('desktop UI copy & upstream layout alignment', () => {
     const notify = stripComments(readSrc('components/DesktopNotificationsPage.tsx'));
     assert.ok(notify.includes('程序坞未读角标'));
     assert.ok(notify.includes('Dock Unread Badge'));
+    assert.ok(notify.includes('System notifications, quiet hours, and alert filters for this Mac.'));
 
     const auth = stripComments(readSrc('components/DesktopAuthPage.tsx'));
     assert.ok(auth.includes('standaloneSupported'));

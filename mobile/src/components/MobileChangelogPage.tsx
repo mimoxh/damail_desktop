@@ -5,17 +5,41 @@ import { useState } from 'react';
 import { SettingsPage } from '@web/components/SettingsPage';
 import { useLocale } from '@web/i18n';
 import { fromNow } from '@web/lib/format';
+import type { ReleaseNotes } from '@web/lib/release';
 import { mobileApi } from '../mobile-api';
 import {
   APP_COMMIT,
   MOBILE_REPO,
   RELEASES_URL,
+  extractLocalizedReleaseNotes,
   filterMobileReleases,
   type MobileGithubRelease,
 } from '../lib/about-mobile';
 import { localizeMobileError } from '../lib/mobile-errors';
 import { useCheckUpdates, useNewRelease, useUpdateStatus } from '../lib/updates-mobile';
 import type { MobileState } from '../types';
+
+function LocalizedReleaseNotes({ notes }: { notes: ReleaseNotes }) {
+  return (
+    <>
+      {notes.intro.map((p, idx) => (
+        <p key={`intro-${idx}`} className="changelog-intro">
+          {p}
+        </p>
+      ))}
+      {notes.sections.map((s, idx) => (
+        <div key={`sec-${s.title ?? ''}-${idx}`} className="changelog-section">
+          {s.title && <div className="changelog-section-title">{s.title}</div>}
+          <ul>
+            {s.items.map((item, i) => (
+              <li key={`item-${i}`}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      ))}
+    </>
+  );
+}
 
 interface MobileChangelogPageProps {
   mobileState: MobileState;
@@ -78,6 +102,7 @@ export function MobileChangelogPage({ mobileState }: MobileChangelogPageProps) {
     : null;
 
   const remoteReleases = releasesQuery.data ?? [];
+  const nextNotes = next ? extractLocalizedReleaseNotes(next.tag, next.body, zh) : null;
 
   const timelineItems =
     remoteReleases.length > 0
@@ -86,10 +111,7 @@ export function MobileChangelogPage({ mobileState }: MobileChangelogPageProps) {
             rel.tag_name.replace(/^(?:mobile|desktop)-/i, '').replace(/^v/i, '') ===
             currentVersion.replace(/^v/i, '');
           const date = rel.published_at ? rel.published_at.slice(0, 10) : undefined;
-          const bodyLines = (rel.body ?? '')
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter(Boolean);
+          const localizedNotes = extractLocalizedReleaseNotes(rel.tag_name, rel.body, zh);
 
           return {
             color: isCurrent || idx === 0 ? 'blue' : 'gray',
@@ -111,14 +133,14 @@ export function MobileChangelogPage({ mobileState }: MobileChangelogPageProps) {
                     GitHub
                   </Button>
                 </div>
-                {bodyLines.length > 0 && (
-                  <ul className="changelog-commits">
-                    {bodyLines.slice(0, 12).map((line, i) => (
-                      <li key={i}>
-                        <span>{line.replace(/^[-*•]\s*/, '')}</span>
-                      </li>
-                    ))}
-                  </ul>
+                {localizedNotes ? (
+                  <LocalizedReleaseNotes notes={localizedNotes} />
+                ) : (
+                  <p className="changelog-intro">
+                    {zh
+                      ? '前往 GitHub 发布页查看完整更新说明。'
+                      : 'View the GitHub release page for full release notes.'}
+                  </p>
                 )}
               </>
             ),
@@ -138,8 +160,8 @@ export function MobileChangelogPage({ mobileState }: MobileChangelogPageProps) {
                 </div>
                 <p className="changelog-intro">
                   {zh
-                    ? '当前版本为首个移动端跨平台预览版本，可在上方查看完整发布记录。'
-                    : 'Initial cross-platform mobile edition. Check GitHub Releases above for updates.'}
+                    ? '当前为本地移动端预览版，远程仓库尚未发布移动端版本，后续移动版更新将在此展示。'
+                    : 'Current local mobile preview build. No remote mobile releases have been published yet; future releases will appear here.'}
                 </p>
               </>
             ),
@@ -182,10 +204,10 @@ export function MobileChangelogPage({ mobileState }: MobileChangelogPageProps) {
               {zh ? '下载新版本' : 'Download Update'}
             </Button>
           </div>
-          {next.body && (
-            <p className="changelog-intro" style={{ whiteSpace: 'pre-line', marginTop: 8 }}>
-              {next.body.trim().slice(0, 600)}
-            </p>
+          {nextNotes && (
+            <div style={{ marginTop: 8 }}>
+              <LocalizedReleaseNotes notes={nextNotes} />
+            </div>
           )}
           <div className="update-status">
             {checkedText && <span>{checkedText}</span>}
