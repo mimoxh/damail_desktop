@@ -14,6 +14,8 @@ use url::Url;
 use crate::url_guard::{is_https_url, url_origin};
 
 const DPAPI_MAGIC: &[u8; 8] = b"DMCOOK1\0";
+#[cfg(target_os = "macos")]
+pub const MAGIC_V2: &[u8; 8] = crate::macos::COOKIE_MAGIC_V2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredCookie {
@@ -118,7 +120,17 @@ pub fn dpapi_decrypt(blob: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn dpapi_encrypt(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    crate::macos::encrypt_cookie_jar_bytes(plaintext, None)
+}
+
+#[cfg(target_os = "macos")]
+pub fn dpapi_decrypt(blob: &[u8]) -> Result<Vec<u8>, String> {
+    crate::macos::decrypt_cookie_jar_bytes(blob, None)
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn dpapi_encrypt(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(DPAPI_MAGIC.len() + plaintext.len());
     out.extend_from_slice(DPAPI_MAGIC);
@@ -126,7 +138,7 @@ pub fn dpapi_encrypt(plaintext: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn dpapi_decrypt(blob: &[u8]) -> Result<Vec<u8>, String> {
     blob.strip_prefix(DPAPI_MAGIC)
         .map(|s| s.to_vec())
@@ -383,6 +395,9 @@ impl ProfileCookieStore {
 
     fn read_from_disk(path: &Path) -> Option<CookieFilePayload> {
         let raw = fs::read(path).ok()?;
+        #[cfg(target_os = "macos")]
+        let plain = crate::macos::decrypt_cookie_jar_bytes(&raw, path.parent()).ok()?;
+        #[cfg(not(target_os = "macos"))]
         let plain = dpapi_decrypt(&raw).ok()?;
         serde_json::from_slice(&plain).ok()
     }
@@ -390,9 +405,12 @@ impl ProfileCookieStore {
     fn persist_locked(&self, payload: &CookieFilePayload) -> Result<(), String> {
         let json = serde_json::to_vec(payload)
             .map_err(|e| format!("[dm:cookie_serialize_failed|{e}] Failed to serialize session data: {e}"))?;
+        #[cfg(target_os = "macos")]
+        let encrypted = crate::macos::encrypt_cookie_jar_bytes(&json, self.path.parent())?;
+        #[cfg(not(target_os = "macos"))]
         let encrypted = dpapi_encrypt(&json)?;
         let tmp = self.path.with_extension("dpapi.tmp");
-        crate::win::write_file_atomic(&self.path, &tmp, &encrypted)
+        crate::win::write_secret_file_atomic(&self.path, &tmp, &encrypted)
     }
 
     /// Apply upstream `Set-Cookie` headers bound strictly to `request_url`'s origin and persist via DPAPI.
@@ -623,14 +641,69 @@ mod tests {
     fn dpapi_roundtrip_encrypts_and_decrypts_payload() {
         let secret = b"dm_session=super-secret-token-value";
         let encrypted = dpapi_encrypt(secret).unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(encrypted.starts_with(MAGIC_V2));
+        #[cfg(not(target_os = "macos"))]
         assert!(encrypted.starts_with(DPAPI_MAGIC));
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
         assert!(
             !encrypted.windows(secret.len()).any(|w| w == secret),
-            "DPAPI ciphertext must not contain plaintext"
+            "Encrypted cookie ciphertext must not contain plaintext"
         );
         let decrypted = dpapi_decrypt(&encrypted).unwrap();
         assert_eq!(decrypted, secret);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_cookie_store_uses_dmcook2_0600_and_recovers_safely_from_corrupt_files() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("cookies.dat");
+        {
+            let store = ProfileCookieStore::load(path.clone());
+            store
+                .apply_set_cookies_for_url(
+                    "srv-mac",
+                    "https://mail-a.example/api/v1/auth/login",
+                    ["dm_session=secret_token_macos_999; Path=/; HttpOnly; Secure; Max-Age=3600"],
+                )
+                .unwrap();
+        }
+
+        let raw = fs::read(&path).unwrap();
+        assert!(raw.starts_with(MAGIC_V2), "cookies.dat must begin with DMCOOK2\\0");
+        assert!(
+            !raw.windows(b"secret_token_macos_999".len())
+                .any(|w| w == b"secret_token_macos_999"),
+            "cookies.dat on disk must never contain plaintext session token"
+        );
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "cookies.dat must be chmod 0600");
+
+        // Reload decrypts cleanly and enforces strict origin binding
+        let reloaded = ProfileCookieStore::load(path.clone());
+        assert_eq!(
+            reloaded
+                .cookie_header_for_url("srv-mac", "https://mail-a.example/api/v1/auth/me")
+                .as_deref(),
+            Some("dm_session=secret_token_macos_999")
+        );
+        assert!(reloaded
+            .cookie_header_for_url("srv-mac", "https://mail-b.example/api/v1/auth/me")
+            .is_none());
+
+        // Corrupted or legacy DMCOOK1 or plaintext JSON recovers safely as empty jar
+        for bad in [
+            b"DMCOOK1\0windows-legacy-blob".as_slice(),
+            b"{\"profiles\":{}}".as_slice(),
+            b"DMCOOK2\0corrupted-short".as_slice(),
+        ] {
+            fs::write(&path, bad).unwrap();
+            let recovered = ProfileCookieStore::load(path.clone());
+            assert!(recovered.cookie_header_for("srv-mac").is_none());
+        }
     }
 
     #[test]

@@ -2,6 +2,8 @@ pub mod cli;
 pub mod config;
 pub mod cookie_jar;
 pub mod gateway;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod mailto;
 pub mod notifications;
 pub mod probe;
@@ -22,8 +24,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{
     ipc::CapabilityBuilder,
-    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    tray::{TrayIconBuilder, TrayIconEvent},
     webview::NewWindowResponse,
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, State, Url, WebviewUrl,
     WebviewWindow, WebviewWindowBuilder, WindowEvent,
@@ -47,7 +49,7 @@ use notifications::{
 use probe::{probe_damail_server_with_cookie, ServerProbeResult};
 use standalone::{
     validate_standalone_port, StandaloneInfo, StandaloneManager, StandaloneStatus,
-    STANDALONE_PROFILE_ID,
+    STANDALONE_PROFILE_ID, STANDALONE_SUPPORTED, STANDALONE_UNSUPPORTED_ERR,
 };
 use tray_icon::{build_tray_image, TrayBadgeState};
 use updates::{
@@ -92,6 +94,8 @@ struct DesktopStateResponse {
     desktop_issues_url: String,
     desktop_releases_url: String,
     upstream_repo_url: String,
+    platform: String,
+    standalone_supported: bool,
     shortcut_error: Option<String>,
     recent_codes: Vec<RecentOtpEntry>,
     recent_notifications: Vec<RecentNotificationEntry>,
@@ -109,6 +113,17 @@ struct DesktopStateResponse {
 struct WindowStatePayload {
     maximized: bool,
     focused: bool,
+    fullscreen: bool,
+}
+
+fn current_platform_name() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        std::env::consts::OS
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -154,6 +169,7 @@ struct TrayHandles {
     check_item: MenuItem<tauri::Wry>,
     approvals_item: MenuItem<tauri::Wry>,
     dnd_item: CheckMenuItem<tauri::Wry>,
+    servers_submenu: Submenu<tauri::Wry>,
     notifications_item: MenuItem<tauri::Wry>,
     connection_item: MenuItem<tauri::Wry>,
     settings_item: MenuItem<tauri::Wry>,
@@ -168,6 +184,8 @@ struct TrayStrings {
     check_now: &'static str,
     approvals: &'static str,
     toggle_dnd: &'static str,
+    switch_server: &'static str,
+    no_saved_servers: &'static str,
     notifications: &'static str,
     connection: &'static str,
     settings: &'static str,
@@ -184,6 +202,8 @@ fn tray_strings(zh: bool) -> TrayStrings {
             check_now: "立即检查动态",
             approvals: "待审批发信",
             toggle_dnd: "免打扰模式",
+            switch_server: "切换服务器",
+            no_saved_servers: "暂无已保存服务器",
             notifications: "桌面通知...",
             connection: "服务连接...",
             settings: "桌面设置...",
@@ -198,6 +218,8 @@ fn tray_strings(zh: bool) -> TrayStrings {
             check_now: "Check Now",
             approvals: "Pending Approvals",
             toggle_dnd: "Do Not Disturb",
+            switch_server: "Switch Server",
+            no_saved_servers: "No Saved Servers",
             notifications: "Desktop Notifications...",
             connection: "Server Connection...",
             settings: "Desktop Settings...",
@@ -478,7 +500,13 @@ fn refresh_taskbar_overlay_badge(app: &AppHandle, force: bool) {
                 zh,
             );
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (force, zh);
+            let label = macos::format_dock_badge_label(badge_enabled, unread, pending);
+            let _ = window.set_badge_label(label);
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
         let _ = (window, badge_enabled, unread, pending, force, zh);
     }
 }
@@ -921,6 +949,31 @@ fn handle_toast_activation_event(
     }
 }
 
+fn notification_kind_hint(kind: &NotificationKind) -> &'static str {
+    match kind {
+        NotificationKind::NewMail => "newMail",
+        NotificationKind::VerificationCode => "verificationCode",
+        NotificationKind::PendingApproval => "pendingApproval",
+        NotificationKind::DraftFailed => "draftFailed",
+        NotificationKind::FollowupDue => "followupDue",
+        NotificationKind::AccountError => "accountError",
+        NotificationKind::Summary => "summary",
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn notification_kind_from_hint(hint: &str) -> NotificationKind {
+    match hint {
+        "verificationCode" => NotificationKind::VerificationCode,
+        "pendingApproval" => NotificationKind::PendingApproval,
+        "draftFailed" => NotificationKind::DraftFailed,
+        "followupDue" => NotificationKind::FollowupDue,
+        "accountError" => NotificationKind::AccountError,
+        "summary" => NotificationKind::Summary,
+        _ => NotificationKind::NewMail,
+    }
+}
+
 fn send_desktop_notification(
     app: &AppHandle,
     notif: &OutgoingNotification,
@@ -948,7 +1001,19 @@ fn send_desktop_notification(
             },
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        let payload = build_toast_payload_for_notification(notif, sound_enabled);
+        let kind_hint = notification_kind_hint(&notif.kind);
+        macos::send_native_notification(
+            &payload,
+            kind_hint,
+            notif.thread_id.as_deref(),
+            notif.route.as_deref(),
+        )
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (app, notif, sound_enabled);
         Ok(())
@@ -1020,6 +1085,44 @@ fn format_tray_dynamic_labels(
     (tooltip, status_label, approvals_label, window_title)
 }
 
+fn populate_tray_servers_submenu(
+    app: &AppHandle,
+    submenu: &Submenu<tauri::Wry>,
+    cfg: &DesktopConfig,
+    zh: bool,
+) {
+    let strings = tray_strings(zh);
+    let _ = submenu.set_text(strings.switch_server);
+    if let Ok(existing) = submenu.items() {
+        for item in existing {
+            let _ = submenu.remove(&item);
+        }
+    }
+    if cfg.profiles.is_empty() {
+        if let Ok(empty_item) =
+            MenuItem::with_id(app, "switch_profile_empty", strings.no_saved_servers, false, None::<&str>)
+        {
+            let _ = submenu.append(&empty_item);
+        }
+        return;
+    }
+    for profile in &cfg.profiles {
+        let is_active = cfg.mode == ConnectionMode::Remote
+            && cfg.active_profile_id.as_deref() == Some(profile.id.as_str());
+        let item_id = format!("switch_profile:{}", profile.id);
+        let label = if profile.name.trim().is_empty() {
+            profile.url.as_str()
+        } else {
+            profile.name.as_str()
+        };
+        if let Ok(item) =
+            CheckMenuItem::with_id(app, item_id, label, true, is_active, None::<&str>)
+        {
+            let _ = submenu.append(&item);
+        }
+    }
+}
+
 fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
     let state = app.state::<AppState>();
     *state.unread_total.lock().unwrap() = unread;
@@ -1029,7 +1132,7 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
     let zh = is_zh_locale(cfg.locale.as_deref());
     let strings = tray_strings(zh);
     let profile_name = match cfg.mode {
-        ConnectionMode::Standalone => {
+        ConnectionMode::Standalone if STANDALONE_SUPPORTED => {
             if state.standalone.running_base_url().is_some() {
                 if zh {
                     format!("本机服务 · 127.0.0.1:{}", cfg.standalone.port)
@@ -1042,7 +1145,7 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
                 "Local Service (Stopped)".into()
             }
         }
-        ConnectionMode::Remote => cfg
+        _ => cfg
             .active_profile()
             .map(|p| p.name.clone())
             .unwrap_or_else(|| if zh { "未连接" } else { "Disconnected" }.into()),
@@ -1076,6 +1179,7 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
         let _ = handles.approvals_item.set_text(approvals_label);
         let _ = handles.dnd_item.set_text(strings.toggle_dnd);
         let _ = handles.dnd_item.set_checked(cfg.notifications.do_not_disturb);
+        populate_tray_servers_submenu(app, &handles.servers_submenu, &cfg, zh);
         let _ = handles.notifications_item.set_text(strings.notifications);
         let _ = handles.connection_item.set_text(strings.connection);
         let _ = handles.settings_item.set_text(strings.settings);
@@ -1098,6 +1202,11 @@ fn update_tray_and_badge(app: &AppHandle, unread: u32, pending: u32) {
                 false,
                 zh,
             );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let label = macos::format_dock_badge_label(badge_enabled, unread, pending);
+            let _ = window.set_badge_label(label);
         }
     }
 }
@@ -1155,13 +1264,18 @@ fn apply_global_shortcut_with_rollback(
 fn emit_window_state(app: &AppHandle, window: &tauri::Window) {
     let maximized = window.is_maximized().unwrap_or(false);
     let focused = window.is_focused().unwrap_or(true);
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
     #[cfg(target_os = "windows")]
     if let Ok(hwnd) = window.hwnd() {
         win::apply_win11_dwm_corners(hwnd.0 as isize, maximized);
     }
     let _ = app.emit(
         "desktop:window-state",
-        WindowStatePayload { maximized, focused },
+        WindowStatePayload {
+            maximized,
+            focused,
+            fullscreen,
+        },
     );
 }
 
@@ -1216,6 +1330,8 @@ async fn get_desktop_state(
         desktop_issues_url: DESKTOP_ISSUES_URL.to_string(),
         desktop_releases_url: DESKTOP_RELEASES_URL.to_string(),
         upstream_repo_url: UPSTREAM_REPO_URL.to_string(),
+        platform: current_platform_name().to_string(),
+        standalone_supported: STANDALONE_SUPPORTED,
         shortcut_error,
         recent_codes,
         recent_notifications,
@@ -1379,6 +1495,9 @@ fn save_profile(
         }
     }
     state.sync_gateway_upstream();
+    let unread = *state.unread_total.lock().unwrap();
+    let pending = *state.pending_approval_total.lock().unwrap();
+    update_tray_and_badge(&app, unread, pending);
     let _ = app.emit("desktop:state-changed", ());
     Ok(cfg)
 }
@@ -1404,6 +1523,10 @@ fn delete_profile(
     state.sync_gateway_upstream();
     if active_changed_or_empty {
         update_tray_and_badge(&app, 0, 0);
+    } else {
+        let unread = *state.unread_total.lock().unwrap();
+        let pending = *state.pending_approval_total.lock().unwrap();
+        update_tray_and_badge(&app, unread, pending);
     }
     let _ = app.emit("desktop:state-changed", ());
     Ok(cfg)
@@ -1858,6 +1981,7 @@ fn window_toggle_maximize(
         WindowStatePayload {
             maximized: next,
             focused: window.is_focused().unwrap_or(true),
+            fullscreen: window.is_fullscreen().unwrap_or(false),
         },
     );
     Ok(next)
@@ -1890,6 +2014,7 @@ fn window_state(
     Ok(WindowStatePayload {
         maximized: window.is_maximized().unwrap_or(false),
         focused: window.is_focused().unwrap_or(true),
+        fullscreen: window.is_fullscreen().unwrap_or(false),
     })
 }
 
@@ -1925,6 +2050,9 @@ async fn standalone_start(
     port: Option<u16>,
 ) -> Result<StandaloneStatus, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Err(STANDALONE_UNSUPPORTED_ERR.into());
+    }
     let cfg = state.config();
     let target_port = match port {
         Some(p) => validate_standalone_port(p)?,
@@ -1982,6 +2110,9 @@ async fn standalone_restart(
     port: Option<u16>,
 ) -> Result<StandaloneStatus, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Err(STANDALONE_UNSUPPORTED_ERR.into());
+    }
     let cfg = state.config();
     let target_port = match port {
         Some(p) => validate_standalone_port(p)?,
@@ -2025,6 +2156,12 @@ async fn probe_standalone(
     state: State<'_, AppState>,
 ) -> Result<ServerProbeResult, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Ok(failed_standalone_probe(
+            state.config().standalone.port,
+            STANDALONE_UNSUPPORTED_ERR.into(),
+        ));
+    }
     let Some(base_url) = state.standalone.running_base_url() else {
         let port = state.config().standalone.port;
         return Ok(ServerProbeResult {
@@ -2070,6 +2207,12 @@ async fn activate_standalone(
     clear_session: Option<bool>,
 ) -> Result<ServerProbeResult, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Ok(failed_standalone_probe(
+            port.unwrap_or(state.config().standalone.port),
+            STANDALONE_UNSUPPORTED_ERR.into(),
+        ));
+    }
 
     let prev_cfg = state.config();
     let target_port = match port {
@@ -2149,6 +2292,9 @@ fn standalone_update_port(
     port: u16,
 ) -> Result<DesktopConfig, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Err(STANDALONE_UNSUPPORTED_ERR.into());
+    }
     let valid = validate_standalone_port(port)?;
     let cfg = state.update_config(|cfg| {
         cfg.standalone.port = valid;
@@ -2163,6 +2309,9 @@ fn standalone_export_master_key(
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Err(STANDALONE_UNSUPPORTED_ERR.into());
+    }
     let cfg = state.config();
     state
         .standalone
@@ -2177,6 +2326,9 @@ fn standalone_import_master_key(
     key: String,
 ) -> Result<(), String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Err(STANDALONE_UNSUPPORTED_ERR.into());
+    }
     let cfg = state.config();
     state
         .standalone
@@ -2191,6 +2343,9 @@ fn standalone_open_data_dir(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     ensure_main_gateway_origin(&window, &state)?;
+    if !STANDALONE_SUPPORTED {
+        return Err(STANDALONE_UNSUPPORTED_ERR.into());
+    }
     let cfg = state.config();
     let dir = state
         .standalone
@@ -2203,7 +2358,8 @@ fn standalone_open_data_dir(
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let initial_cfg = app.state::<AppState>().config();
     let initial_dnd = initial_cfg.notifications.do_not_disturb;
-    let strings = tray_strings(is_zh_locale(initial_cfg.locale.as_deref()));
+    let initial_zh = is_zh_locale(initial_cfg.locale.as_deref());
+    let strings = tray_strings(initial_zh);
     let status_item = MenuItem::with_id(app, "status", strings.status_ready, false, None::<&str>)?;
     let sep0 = PredefinedMenuItem::separator(app)?;
     let show_item = MenuItem::with_id(app, "show", strings.show, true, None::<&str>)?;
@@ -2212,6 +2368,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let approvals_item = MenuItem::with_id(app, "approvals", strings.approvals, true, None::<&str>)?;
     let dnd_item =
         CheckMenuItem::with_id(app, "toggle_dnd", strings.toggle_dnd, true, initial_dnd, None::<&str>)?;
+    let servers_submenu = Submenu::with_id(app, "servers_submenu", strings.switch_server, true)?;
+    populate_tray_servers_submenu(app.handle(), &servers_submenu, &initial_cfg, initial_zh);
     let sep1 = PredefinedMenuItem::separator(app)?;
     let notifications_item =
         MenuItem::with_id(app, "notifications", strings.notifications, true, None::<&str>)?;
@@ -2232,6 +2390,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             &check_item,
             &approvals_item,
             &dnd_item,
+            &servers_submenu,
             &sep1,
             &notifications_item,
             &connection_item,
@@ -2249,6 +2408,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         check_item,
         approvals_item,
         dnd_item,
+        servers_submenu,
         notifications_item,
         connection_item,
         settings_item,
@@ -2256,93 +2416,133 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         quit_item,
     });
 
-    TrayIconBuilder::with_id("main-tray")
+    let mut tray_builder = TrayIconBuilder::with_id("main-tray")
         .icon(build_tray_image(TrayBadgeState::Normal))
         .menu(&menu)
-        .tooltip(APP_TITLE)
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => reveal_main_window(app),
-            "compose" => {
-                reveal_main_window(app);
-                dispatch_action(app, PendingDesktopAction::Compose);
-            }
-            "check_now" => {
-                dispatch_action(app, PendingDesktopAction::CheckNow);
-            }
-            "approvals" => {
-                reveal_main_window(app);
-                dispatch_action(app, PendingDesktopAction::OpenPendingApprovals);
-            }
-            "toggle_dnd" => {
+        .tooltip(APP_TITLE);
+
+    #[cfg(target_os = "macos")]
+    {
+        tray_builder = tray_builder.show_menu_on_left_click(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tray_builder = tray_builder.show_menu_on_left_click(false);
+    }
+
+    tray_builder
+        .on_menu_event(|app, event| {
+            let id = event.id.as_ref();
+            if let Some(profile_id) = id.strip_prefix("switch_profile:") {
+                let target_id = profile_id.to_string();
                 let state = app.state::<AppState>();
-                if let Err(err) = state.update_config(|cfg| {
-                    cfg.notifications.do_not_disturb = !cfg.notifications.do_not_disturb;
-                }) {
-                    eprintln!("[damail-desktop] failed to save DND toggle: {err}");
-                    let _ = app.emit("desktop:config-save-error", err);
+                let exists = state.config().profiles.iter().any(|p| p.id == target_id);
+                if exists {
+                    if let Err(err) = state.update_config(|cfg| {
+                        cfg.mode = ConnectionMode::Remote;
+                        cfg.active_profile_id = Some(target_id.clone());
+                    }) {
+                        eprintln!("[damail-desktop] failed to switch server from tray: {err}");
+                        let _ = app.emit("desktop:config-save-error", err);
+                    } else {
+                        *state.runtime_server_override.lock().unwrap() = None;
+                        state.tracker.lock().unwrap().reset();
+                        state.sync_gateway_upstream();
+                        update_tray_and_badge(app, 0, 0);
+                        let _ = app.emit("desktop:state-changed", ());
+                        reveal_main_window(app);
+                    }
                 }
-                let unread = *state.unread_total.lock().unwrap();
-                let pending = *state.pending_approval_total.lock().unwrap();
-                update_tray_and_badge(app, unread, pending);
-                let _ = app.emit("desktop:state-changed", ());
+                return;
             }
-            "notifications" => {
-                reveal_main_window(app);
-                dispatch_action(
-                    app,
-                    PendingDesktopAction::OpenDesktopSettings {
-                        tab: Some("notifications".into()),
-                    },
-                );
+            match id {
+                "show" => reveal_main_window(app),
+                "compose" => {
+                    reveal_main_window(app);
+                    dispatch_action(app, PendingDesktopAction::Compose);
+                }
+                "check_now" => {
+                    dispatch_action(app, PendingDesktopAction::CheckNow);
+                }
+                "approvals" => {
+                    reveal_main_window(app);
+                    dispatch_action(app, PendingDesktopAction::OpenPendingApprovals);
+                }
+                "toggle_dnd" => {
+                    let state = app.state::<AppState>();
+                    if let Err(err) = state.update_config(|cfg| {
+                        cfg.notifications.do_not_disturb = !cfg.notifications.do_not_disturb;
+                    }) {
+                        eprintln!("[damail-desktop] failed to save DND toggle: {err}");
+                        let _ = app.emit("desktop:config-save-error", err);
+                    }
+                    let unread = *state.unread_total.lock().unwrap();
+                    let pending = *state.pending_approval_total.lock().unwrap();
+                    update_tray_and_badge(app, unread, pending);
+                    let _ = app.emit("desktop:state-changed", ());
+                }
+                "notifications" => {
+                    reveal_main_window(app);
+                    dispatch_action(
+                        app,
+                        PendingDesktopAction::OpenDesktopSettings {
+                            tab: Some("notifications".into()),
+                        },
+                    );
+                }
+                "connection" => {
+                    reveal_main_window(app);
+                    dispatch_action(
+                        app,
+                        PendingDesktopAction::OpenDesktopSettings {
+                            tab: Some("connection".into()),
+                        },
+                    );
+                }
+                "settings" => {
+                    reveal_main_window(app);
+                    dispatch_action(
+                        app,
+                        PendingDesktopAction::OpenDesktopSettings {
+                            tab: Some("desktop".into()),
+                        },
+                    );
+                }
+                "about" => {
+                    reveal_main_window(app);
+                    dispatch_action(
+                        app,
+                        PendingDesktopAction::OpenDesktopSettings {
+                            tab: Some("about".into()),
+                        },
+                    );
+                }
+                "quit" => {
+                    flush_window_bounds_now(app);
+                    app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
+                    app.exit(0);
+                }
+                _ => {}
             }
-            "connection" => {
-                reveal_main_window(app);
-                dispatch_action(
-                    app,
-                    PendingDesktopAction::OpenDesktopSettings {
-                        tab: Some("connection".into()),
-                    },
-                );
-            }
-            "settings" => {
-                reveal_main_window(app);
-                dispatch_action(
-                    app,
-                    PendingDesktopAction::OpenDesktopSettings {
-                        tab: Some("desktop".into()),
-                    },
-                );
-            }
-            "about" => {
-                reveal_main_window(app);
-                dispatch_action(
-                    app,
-                    PendingDesktopAction::OpenDesktopSettings {
-                        tab: Some("about".into()),
-                    },
-                );
-            }
-            "quit" => {
-                flush_window_bounds_now(app);
-                app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
-                app.exit(0);
-            }
-            _ => {}
         })
-        .on_tray_icon_event(|tray, event| match event {
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
+        .on_tray_icon_event(|tray, event| {
+            #[cfg(not(target_os = "macos"))]
+            match event {
+                TrayIconEvent::Click {
+                    button: tauri::tray::MouseButton::Left,
+                    button_state: tauri::tray::MouseButtonState::Up,
+                    ..
+                }
+                | TrayIconEvent::DoubleClick {
+                    button: tauri::tray::MouseButton::Left,
+                    ..
+                } => {
+                    reveal_main_window(tray.app_handle());
+                }
+                _ => {}
             }
-            | TrayIconEvent::DoubleClick {
-                button: MouseButton::Left,
-                ..
-            } => {
-                reveal_main_window(tray.app_handle());
-            }
-            _ => {}
+            #[cfg(target_os = "macos")]
+            let _ = (tray, event);
         })
         .build(app)?;
 
@@ -2368,7 +2568,7 @@ fn collect_monitor_rects(window: &WebviewWindow) -> Vec<MonitorRect> {
 }
 
 fn capture_window_bounds(window: &tauri::Window) -> Option<WindowBounds> {
-    if window.is_minimized().unwrap_or(false) {
+    if window.is_minimized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false) {
         return None;
     }
     let maximized = window.is_maximized().unwrap_or(false);
@@ -2550,13 +2750,21 @@ pub fn run() {
             let config_dir =
                 resolve_validated_env_data_dir().unwrap_or(app.path().app_config_dir()?);
             let config_path = config_dir.join("desktop-config.json");
+            #[cfg(target_os = "macos")]
+            let cookies_path = config_dir.join("cookies.dat");
+            #[cfg(not(target_os = "macos"))]
             let cookies_path = config_dir.join("cookies.dpapi");
             let oauth_cleanup_ledger_path = config_dir.join("oauth-pending-cleanup.json");
             let webview_data_dir = config_dir.join("webview2");
+            #[cfg(not(target_os = "macos"))]
             let _ = std::fs::create_dir_all(&webview_data_dir);
 
             let load_res = DesktopConfig::load_with_recovery(&config_path);
             let mut cfg = load_res.config;
+            // On platforms without embedded standalone runtime (e.g. macOS), gracefully normalize legacy `standalone` mode to `remote`.
+            if !STANDALONE_SUPPORTED && cfg.mode == ConnectionMode::Standalone {
+                cfg.mode = ConnectionMode::Remote;
+            }
             let config_recovery_notice = load_res.recovered_from_corrupt.map(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
@@ -2674,8 +2882,9 @@ pub fn run() {
                 let _ = app_handle_size.emit("desktop:state-changed", ());
             }));
 
-            let should_autostart_standalone =
-                cfg.mode == ConnectionMode::Standalone && runtime_override.is_none();
+            let should_autostart_standalone = STANDALONE_SUPPORTED
+                && cfg.mode == ConnectionMode::Standalone
+                && runtime_override.is_none();
             let standalone_autostart_port = cfg.standalone.port;
             let standalone_autostart_dir = cfg.standalone.data_dir.clone();
             let startup_oauth_sweep_targets: Vec<(String, String, String)> = {
@@ -2752,21 +2961,37 @@ pub fn run() {
             let app_handle_nav = app.handle().clone();
             let app_handle_new = app.handle().clone();
 
-            // Frameless Win11 native window (`decorations: false` + `shadow: true` + DWM rounded corners)
-            let window = WebviewWindowBuilder::new(
+            // Configure main window style per OS:
+            // - Windows: frameless native window (`decorations: false` + `shadow: true` + Win11 DWM rounded corners)
+            // - macOS: immersive native traffic lights overlaid on our custom titlebar (`TitleBarStyle::Overlay` + `hidden_title(true)`)
+            let mut main_builder = WebviewWindowBuilder::new(
                 app,
                 "main",
                 WebviewUrl::External(bootstrap_url),
             )
-            .data_directory(webview_data_dir)
             .title(APP_TITLE)
             .inner_size(DEFAULT_WIDTH as f64, DEFAULT_HEIGHT as f64)
             .min_inner_size(MIN_WIDTH as f64, MIN_HEIGHT as f64)
-            .decorations(false)
-            .shadow(true)
             .visible(!start_hidden)
-            .disable_drag_drop_handler()
-            .on_navigation(move |target_url| {
+            .disable_drag_drop_handler();
+
+            #[cfg(target_os = "macos")]
+            {
+                main_builder = main_builder
+                    .decorations(true)
+                    .title_bar_style(tauri::TitleBarStyle::Overlay)
+                    .hidden_title(true);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                main_builder = main_builder
+                    .data_directory(webview_data_dir)
+                    .decorations(false)
+                    .shadow(true);
+            }
+
+            let window = main_builder
+                .on_navigation(move |target_url| {
                 match classify_navigation(target_url, &gw_origin_nav, false) {
                     NavigationDecision::AllowInWebview => true,
                     NavigationDecision::DownloadInWebview(_) => true,
@@ -2813,6 +3038,7 @@ pub fn run() {
             })
             .build()?;
 
+            #[cfg_attr(not(target_os = "windows"), allow(unused_mut, unused_variables, unused_assignments))]
             let mut initially_maximized = false;
             if let Some(bounds) = saved_bounds {
                 let monitors = collect_monitor_rects(&window);
@@ -2839,7 +3065,23 @@ pub fn run() {
             save_oauth_cleanup_ledger(&oauth_cleanup_ledger_path, &[]);
 
             build_tray(app)?;
+            update_tray_and_badge(app.handle(), 0, 0);
             let _ = apply_global_shortcut_with_rollback(app.handle(), &shortcut_cfg, None);
+
+            #[cfg(target_os = "macos")]
+            {
+                let notif_app = app.handle().clone();
+                macos::init_notification_delegate(move |act| {
+                    let kind = notification_kind_from_hint(&act.kind_hint);
+                    handle_toast_activation_event(
+                        &notif_app,
+                        act.action_arg,
+                        &kind,
+                        act.thread_id.as_deref(),
+                        act.route.as_deref(),
+                    );
+                });
+            }
 
             #[cfg(feature = "smoke-test")]
             if let Some(ms) = parsed_cli.smoke_exit_after_ms {
@@ -2913,11 +3155,35 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building DaMail Desktop");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { .. } => {
+            flush_window_bounds_now(app_handle);
+            app_handle.state::<AppState>().quitting.store(true, Ordering::SeqCst);
+        }
+        RunEvent::Exit => {
             flush_window_bounds_now(app_handle);
             app_handle.state::<AppState>().standalone.stop_blocking_for_exit();
         }
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                reveal_main_window(app_handle);
+            } else if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.set_focus();
+            }
+        }
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            for url in urls {
+                if url.scheme().eq_ignore_ascii_case("mailto") {
+                    handle_mailto_uri(app_handle, url.as_str());
+                }
+            }
+        }
+        _ => {}
     });
 }
 
@@ -3246,6 +3512,8 @@ mod tests {
             desktop_issues_url: DESKTOP_ISSUES_URL.into(),
             desktop_releases_url: DESKTOP_RELEASES_URL.into(),
             upstream_repo_url: UPSTREAM_REPO_URL.into(),
+            platform: current_platform_name().into(),
+            standalone_supported: STANDALONE_SUPPORTED,
             shortcut_error: None,
             recent_codes: Vec::new(),
             recent_notifications: Vec::new(),
@@ -3327,6 +3595,7 @@ mod tests {
         let sample_win = WindowStatePayload {
             maximized: false,
             focused: true,
+            fullscreen: false,
         };
         assert_eq!(
             json_keys(&serde_json::to_value(&sample_win).unwrap()),
@@ -3348,6 +3617,8 @@ mod tests {
             en_s.check_now,
             en_s.approvals,
             en_s.toggle_dnd,
+            en_s.switch_server,
+            en_s.no_saved_servers,
             en_s.notifications,
             en_s.connection,
             en_s.settings,
@@ -3371,5 +3642,21 @@ mod tests {
         }
         assert!(tip.contains("3 unread") && tip.contains("Do Not Disturb"));
         assert!(approvals.contains("(2)"));
+    }
+
+    #[test]
+    fn notification_kind_hint_roundtrips_all_variants() {
+        for kind in [
+            NotificationKind::NewMail,
+            NotificationKind::VerificationCode,
+            NotificationKind::PendingApproval,
+            NotificationKind::DraftFailed,
+            NotificationKind::FollowupDue,
+            NotificationKind::AccountError,
+            NotificationKind::Summary,
+        ] {
+            let hint = notification_kind_hint(&kind);
+            assert_eq!(notification_kind_from_hint(hint), kind);
+        }
     }
 }

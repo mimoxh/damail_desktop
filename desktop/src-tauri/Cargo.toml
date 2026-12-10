@@ -1,7 +1,7 @@
 [package]
 name = "damail-desktop"
 version = "0.1.0"
-description = "DaMail Desktop — Community Windows desktop client for DaMail (Native All-in-One)"
+description = "DaMail Desktop — Community desktop client for DaMail (Windows & macOS)"
 authors = ["mimoxh"]
 license = "MIT"
 edition = "2021"
@@ -63,6 +63,47 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+aes-gcm = "0.10"
+security-framework = "3"
+security-framework-sys = "2"
+core-foundation-sys = "0.8"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = [
+  "NSArray",
+  "NSBundle",
+  "NSDate",
+  "NSDictionary",
+  "NSError",
+  "NSHTTPCookie",
+  "NSHTTPCookieStorage",
+  "NSObject",
+  "NSSet",
+  "NSString",
+  "NSURL",
+  "NSURLRequest",
+] }
+objc2-user-notifications = { version = "0.3", features = [
+  "UNError",
+  "UNNotification",
+  "UNNotificationAction",
+  "UNNotificationCategory",
+  "UNNotificationContent",
+  "UNNotificationRequest",
+  "UNNotificationResponse",
+  "UNNotificationSettings",
+  "UNNotificationSound",
+  "UNUserNotificationCenter",
+] }
+objc2-web-kit = { version = "0.3", features = [
+  "WKHTTPCookieStore",
+  "WKWebView",
+  "WKWebViewConfiguration",
+  "WKWebsiteDataStore",
+] }
+block2 = "0.6"
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

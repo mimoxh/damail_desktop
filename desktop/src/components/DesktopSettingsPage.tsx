@@ -28,6 +28,7 @@ import { localizeDesktopError } from '../lib/desktop-errors';
 import type { CloseBehavior, DesktopState, DesktopUpdateInfo } from '../types';
 
 const DEFAULT_SHORTCUT = 'Alt+Shift+M';
+const DEFAULT_MAC_SHORTCUT = 'CommandOrControl+Shift+M';
 
 interface DesktopSettingsPageProps {
   desktopState: DesktopState;
@@ -47,6 +48,8 @@ export function DesktopSettingsPage({
   const [params] = useSearchParams();
   const aboutRef = useRef<HTMLDivElement>(null);
   const zh = useLocale() === 'zh-CN';
+  const isMac = desktopState.platform === 'macos';
+  const defaultShortcut = isMac ? DEFAULT_MAC_SHORTCUT : DEFAULT_SHORTCUT;
 
   const [shortcutEnabled, setShortcutEnabled] = useState(desktopState.config.shortcuts.enabled);
   const [shortcutKey, setShortcutKey] = useState(desktopState.config.shortcuts.toggleWindow);
@@ -116,8 +119,8 @@ export function DesktopSettingsPage({
   };
 
   const handleResetShortcut = async () => {
-    setShortcutKey(DEFAULT_SHORTCUT);
-    await handleApplyShortcut(shortcutEnabled, DEFAULT_SHORTCUT);
+    setShortcutKey(defaultShortcut);
+    await handleApplyShortcut(shortcutEnabled, defaultShortcut);
   };
 
   const handleCheckUpdates = async () => {
@@ -158,7 +161,17 @@ export function DesktopSettingsPage({
               <Switch checked={desktopState.autostartActual} onChange={(c) => void handleAutostart(c)} />
             </SettingRow>
 
-            <SettingRow title={zh ? '开机启动时隐藏到托盘' : 'Start Hidden in Tray'}>
+            <SettingRow
+              title={
+                isMac
+                  ? zh
+                    ? '开机启动时隐藏到菜单栏'
+                    : 'Start Hidden in Menu Bar'
+                  : zh
+                    ? '开机启动时隐藏到托盘'
+                    : 'Start Hidden in Tray'
+              }
+            >
               <Switch
                 checked={desktopState.config.startMinimized}
                 onChange={(c) => void handlePatchSettings({ startMinimized: c })}
@@ -170,7 +183,16 @@ export function DesktopSettingsPage({
                 value={desktopState.config.closeBehavior}
                 onChange={(val) => void handlePatchSettings({ closeBehavior: val })}
                 options={[
-                  { value: 'minimizeToTray', label: zh ? '最小化到托盘' : 'Minimize to Tray' },
+                  {
+                    value: 'minimizeToTray',
+                    label: isMac
+                      ? zh
+                        ? '隐藏到菜单栏'
+                        : 'Hide to Menu Bar'
+                      : zh
+                        ? '最小化到托盘'
+                        : 'Minimize to Tray',
+                  },
                   { value: 'exit', label: zh ? '直接退出' : 'Quit' },
                 ]}
               />
@@ -199,8 +221,8 @@ export function DesktopSettingsPage({
                   <Input
                     value={shortcutKey}
                     onChange={(e) => setShortcutKey(e.target.value)}
-                    placeholder={DEFAULT_SHORTCUT}
-                    style={{ width: 150 }}
+                    placeholder={isMac ? '⌘+Shift+M (CommandOrControl+Shift+M)' : defaultShortcut}
+                    style={{ width: isMac ? 210 : 150 }}
                   />
                   <Button
                     type={shortcutDirty ? 'primary' : 'default'}
@@ -211,7 +233,7 @@ export function DesktopSettingsPage({
                     {zh ? '应用' : 'Apply'}
                   </Button>
                   <Button
-                    disabled={savingShortcut || shortcutKey === DEFAULT_SHORTCUT}
+                    disabled={savingShortcut || shortcutKey === defaultShortcut}
                     onClick={() => void handleResetShortcut()}
                   >
                     {zh ? '恢复默认' : 'Reset'}

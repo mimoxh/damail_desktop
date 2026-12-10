@@ -66,6 +66,9 @@ describe('desktop UI copy & upstream layout alignment', () => {
     '已存节点',
     '管理节点',
     '当前节点',
+    'Keychain',
+    'WKWebView',
+    'NSApplication',
   ];
 
   it('contains zero low-level engineering jargon or legacy globals across all of desktop/src/**', () => {
@@ -79,6 +82,13 @@ describe('desktop UI copy & upstream layout alignment', () => {
           code.includes(term),
           false,
           `Forbidden jargon "${term}" found in desktop/src/${rel}`,
+        );
+      }
+      if (rel.endsWith('.tsx') || rel === 'lib/desktop-errors.ts') {
+        assert.equal(
+          code.includes('Loopback'),
+          false,
+          `Forbidden jargon "Loopback" found in user-facing file desktop/src/${rel}`,
         );
       }
       assert.equal(
@@ -283,5 +293,54 @@ describe('desktop UI copy & upstream layout alignment', () => {
       'NSIS hook must NEVER invoke PowerShell (blocked/hung by Kaspersky/EDR on Windows 11)',
     );
     assert.equal(/taskkill\s+\/IM/i.test(hooks), false, 'NSIS hook must never globally kill by process name');
+  });
+
+  it('provides valid macOS bundle overlay config, Info.plist mailto scheme, and remote-only macOS UI guards', () => {
+    const macConfPath = path.join(TAURI_DIR, 'tauri.macos.conf.json');
+    assert.ok(fs.existsSync(macConfPath), 'tauri.macos.conf.json must exist');
+    const macConf = JSON.parse(fs.readFileSync(macConfPath, 'utf8')) as {
+      bundle: {
+        targets: string[];
+        icon: string[];
+        resources: unknown;
+        macOS: { minimumSystemVersion: string; infoPlist: string };
+      };
+    };
+    assert.deepEqual(macConf.bundle.targets, ['app', 'dmg']);
+    assert.ok(macConf.bundle.icon.includes('icons/icon.icns'));
+    assert.deepEqual(macConf.bundle.resources, [], 'macOS bundle must exclude Windows standalone resources');
+    assert.equal(macConf.bundle.macOS.minimumSystemVersion, '13.0');
+    assert.equal(macConf.bundle.macOS.infoPlist, 'Info.plist');
+
+    const plistPath = path.join(TAURI_DIR, 'Info.plist');
+    assert.ok(fs.existsSync(plistPath), 'Info.plist must exist');
+    const plist = fs.readFileSync(plistPath, 'utf8');
+    assert.ok(plist.includes('<key>CFBundleURLTypes</key>'));
+    assert.ok(plist.includes('<string>mailto</string>'));
+    assert.ok(fs.existsSync(path.join(TAURI_DIR, 'icons', 'icon.icns')), 'icon.icns must be generated');
+
+    const titlebar = stripComments(readSrc('components/DesktopTitleBar.tsx'));
+    assert.ok(titlebar.includes('!isMac'));
+    assert.ok(titlebar.includes('is-macos'));
+    assert.ok(titlebar.includes('is-fullscreen'));
+
+    const settings = stripComments(readSrc('components/DesktopSettingsPage.tsx'));
+    assert.ok(settings.includes('隐藏到菜单栏'));
+    assert.ok(settings.includes('Hide to Menu Bar'));
+
+    const notify = stripComments(readSrc('components/DesktopNotificationsPage.tsx'));
+    assert.ok(notify.includes('程序坞未读角标'));
+    assert.ok(notify.includes('Dock Unread Badge'));
+
+    const auth = stripComments(readSrc('components/DesktopAuthPage.tsx'));
+    assert.ok(auth.includes('standaloneSupported'));
+
+    const conn = stripComments(readSrc('components/ServerConnectionPage.tsx'));
+    assert.ok(conn.includes('standaloneSupported'));
+    assert.ok(conn.includes('管理已保存的远程 DaMail 服务器连接。'));
+    assert.ok(conn.includes('Manage your saved remote DaMail server connections.'));
+
+    const about = stripComments(readSrc('components/DesktopAboutPage.tsx'));
+    assert.ok(about.includes('Copyright (c) 2026 Karen'));
   });
 });

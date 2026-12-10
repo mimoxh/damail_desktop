@@ -225,11 +225,14 @@ export function DesktopAuthPage({
   const shakeRef = useRef<HTMLDivElement>(null);
   const confirmedHttpUrlsRef = useRef<Set<string>>(new Set());
 
+  const standaloneSupported = desktopState.standaloneSupported ?? true;
   const profiles = desktopState.config.profiles;
   const initialProfile =
     profiles.find((p) => p.id === desktopState.config.activeProfileId) ?? profiles[0] ?? null;
 
-  const [connMode, setConnMode] = useState<ConnectionMode>(desktopState.config.mode);
+  const [connMode, setConnMode] = useState<ConnectionMode>(
+    standaloneSupported ? desktopState.config.mode : 'remote',
+  );
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(initialProfile?.id ?? null);
   const [serverUrl, setServerUrl] = useState<string>(initialProfile?.url ?? '');
   const [remoteProbe, setRemoteProbe] = useState<ServerProbeResult | null>(null);
@@ -260,10 +263,17 @@ export function DesktopAuthPage({
   const zh = getLocale() === 'zh-CN';
   const standaloneInfo = desktopState.standalone;
   const standaloneStatus = standaloneInfo.status;
-  const standaloneRunning = standaloneStatus.state === 'running';
-  const standaloneBusy = startingStandalone || isStandaloneBusy(standaloneStatus);
+  const standaloneRunning = standaloneSupported && standaloneStatus.state === 'running';
+  const standaloneBusy = standaloneSupported && (startingStandalone || isStandaloneBusy(standaloneStatus));
+  const effectiveConnMode: ConnectionMode = standaloneSupported ? connMode : 'remote';
 
-  const activeProbe = connMode === 'standalone' ? standaloneProbe : remoteProbe;
+  useEffect(() => {
+    if (!standaloneSupported && connMode !== 'remote') {
+      setConnMode('remote');
+    }
+  }, [standaloneSupported, connMode]);
+
+  const activeProbe = effectiveConnMode === 'standalone' ? standaloneProbe : remoteProbe;
   const setupMode = Boolean(activeProbe?.ok && activeProbe.needsSetup);
   const hasSavedSession = Boolean(
     activeProbe?.ok && activeProbe.loggedIn && activeProbe.username && !forceCredentials,
@@ -416,7 +426,7 @@ export function DesktopAuthPage({
 
   // Debounced silent connectivity probe whenever remote serverUrl changes
   useEffect(() => {
-    if (connMode !== 'remote') return;
+    if (effectiveConnMode !== 'remote') return;
     const trimmed = serverUrl.trim();
     if (!trimmed) {
       setRemoteProbe(null);
@@ -427,12 +437,12 @@ export function DesktopAuthPage({
       void runRemoteProbe(trimmed, selectedProfileId);
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [connMode, serverUrl, selectedProfileId, runRemoteProbe]);
+  }, [effectiveConnMode, serverUrl, selectedProfileId, runRemoteProbe]);
 
   // When Standalone tab is active: auto-start if stopped (unless user explicitly stopped the engine),
   // or probe immediately when running
   useEffect(() => {
-    if (connMode !== 'standalone') {
+    if (!standaloneSupported || effectiveConnMode !== 'standalone') {
       autoStartAttemptedRef.current = false;
       return;
     }
@@ -442,7 +452,7 @@ export function DesktopAuthPage({
     }
     if (
       shouldAutoStartStandalone({
-        connMode,
+        connMode: effectiveConnMode,
         statusState: standaloneStatus.state,
         runtimeAvailable: standaloneInfo.runtimeAvailable,
         starting: startingStandalone,
@@ -454,7 +464,8 @@ export function DesktopAuthPage({
       void handleStartStandalone(desktopState.config.standalone.port);
     }
   }, [
-    connMode,
+    standaloneSupported,
+    effectiveConnMode,
     standaloneStatus.state,
     standaloneInfo.runtimeAvailable,
     startingStandalone,
@@ -570,7 +581,7 @@ export function DesktopAuthPage({
 
   const handleQuickEnter = async () => {
     if (phase === 'loading' || phase === 'success') return;
-    if (connMode === 'remote') {
+    if (effectiveConnMode === 'remote') {
       const targetUrl = remoteProbe?.ok ? remoteProbe.normalizedUrl : serverUrl.trim();
       const checked = validateServerUrlInput(targetUrl, zh);
       if (checked.ok && !(await confirmInsecureHttpIfNeeded(checked.url))) {
@@ -581,7 +592,7 @@ export function DesktopAuthPage({
     setError(null);
     const started = Date.now();
     try {
-      if (connMode === 'standalone') {
+      if (effectiveConnMode === 'standalone') {
         const res = await desktopApi.activateStandalone({
           port: standalonePortInput,
           clearSession: false,
@@ -630,7 +641,7 @@ export function DesktopAuthPage({
   const handleSubmit = async (values: FormValues) => {
     if (phase === 'loading' || phase === 'success' || lockLeft > 0) return;
 
-    if (connMode === 'standalone') {
+    if (effectiveConnMode === 'standalone') {
       const checkedPort = validateStandalonePortInput(standalonePortInput, zh);
       if (!checkedPort.ok) {
         fail('other', checkedPort.error);
@@ -769,7 +780,7 @@ export function DesktopAuthPage({
 
   const standaloneErrorStage = standaloneStatus.state === 'error' ? standaloneStatus.stage : null;
   const showStandaloneCredentials =
-    connMode === 'standalone' && standaloneRunning && !probingStandalone && !hasSavedSession;
+    effectiveConnMode === 'standalone' && standaloneRunning && !probingStandalone && !hasSavedSession;
 
   return (
     <div className={`auth-page phase-${phase}`}>
@@ -804,29 +815,33 @@ export function DesktopAuthPage({
 
       <main className="auth-main">
         <div className="desktop-auth-topbar">
-          <Segmented<ConnectionMode>
-            size="small"
-            value={connMode}
-            onChange={(val) => {
-              onResetSkipAutoStartStandalone?.();
-              setConnMode(val);
-              setForceCredentials(false);
-              setError(null);
-              setPhase('idle');
-            }}
-            options={[
-              {
-                value: 'remote',
-                icon: <CloudServerOutlined />,
-                label: zh ? '远程服务器' : 'Remote Server',
-              },
-              {
-                value: 'standalone',
-                icon: <DesktopOutlined />,
-                label: zh ? '本机服务' : 'Local Service',
-              },
-            ]}
-          />
+          {standaloneSupported ? (
+            <Segmented<ConnectionMode>
+              size="small"
+              value={effectiveConnMode}
+              onChange={(val) => {
+                onResetSkipAutoStartStandalone?.();
+                setConnMode(val);
+                setForceCredentials(false);
+                setError(null);
+                setPhase('idle');
+              }}
+              options={[
+                {
+                  value: 'remote',
+                  icon: <CloudServerOutlined />,
+                  label: zh ? '远程服务器' : 'Remote Server',
+                },
+                {
+                  value: 'standalone',
+                  icon: <DesktopOutlined />,
+                  label: zh ? '本机服务' : 'Local Service',
+                },
+              ]}
+            />
+          ) : (
+            <span />
+          )}
           <LangSwitch />
         </div>
 
@@ -838,7 +853,7 @@ export function DesktopAuthPage({
           <h2 className="auth-title">
             {setupMode
               ? t.auth.setupTitle
-              : connMode === 'standalone'
+              : effectiveConnMode === 'standalone'
                 ? zh
                   ? '本机服务'
                   : 'Local Service'
@@ -847,7 +862,7 @@ export function DesktopAuthPage({
           <p className="auth-subtitle">
             {setupMode
               ? t.auth.setupHint
-              : connMode === 'standalone'
+              : effectiveConnMode === 'standalone'
                 ? zh
                   ? '所有邮件与数据均保存在当前电脑。'
                   : 'All mail and data stay on this computer.'
@@ -890,7 +905,7 @@ export function DesktopAuthPage({
             </div>
           )}
 
-          {connMode === 'standalone' ? (
+          {effectiveConnMode === 'standalone' ? (
             <>
               {/* Live standalone engine status bar */}
               <div className="desktop-standalone-card" style={{ marginBottom: 16 }}>

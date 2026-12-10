@@ -37,6 +37,7 @@ export function DesktopNotificationsPage({
 }: DesktopNotificationsPageProps) {
   const { message } = App.useApp();
   const zh = useLocale() === 'zh-CN';
+  const isMac = desktopState.platform === 'macos';
   const accounts = useAccounts();
 
   const [sendingTest, setSendingTest] = useState(false);
@@ -164,7 +165,17 @@ export function DesktopNotificationsPage({
               />
             </SettingRow>
 
-            <SettingRow title={zh ? '任务栏未读角标' : 'Taskbar Unread Badge'}>
+            <SettingRow
+              title={
+                isMac
+                  ? zh
+                    ? '程序坞未读角标'
+                    : 'Dock Unread Badge'
+                  : zh
+                    ? '任务栏未读角标'
+                    : 'Taskbar Unread Badge'
+              }
+            >
               <Switch
                 checked={n.taskbarBadge}
                 onChange={(v) => void patchNotifications({ taskbarBadge: v })}

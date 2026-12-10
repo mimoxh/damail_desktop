@@ -120,6 +120,8 @@ export interface DesktopState {
   desktopIssuesUrl: string;
   desktopReleasesUrl: string;
   upstreamRepoUrl: string;
+  platform: 'windows' | 'macos' | string;
+  standaloneSupported: boolean;
   shortcutError: string | null;
   recentCodes: RecentOtpEntry[];
   recentNotifications: RecentNotificationEntry[];
@@ -135,6 +137,7 @@ export interface DesktopState {
 export interface WindowStatePayload {
   maximized: boolean;
   focused: boolean;
+  fullscreen: boolean;
 }
 
 export interface ServerProbeResult {

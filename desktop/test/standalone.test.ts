@@ -179,10 +179,12 @@ describe('standalone helpers', () => {
       { tag_name: 'desktop-v0.2.0-rc.1', html_url: 'u2', prerelease: true },
       { tag_name: 'desktop-v0.2.0', html_url: 'u3', assets: [{ name: 'DaMail_0.2.0_x64-setup.exe' }] },
       { tag_name: 'v0.1.5', html_url: 'u4', assets: [{ name: 'DaMail_0.1.5_x64-setup.exe' }] },
+      { tag_name: 'v0.1.6', html_url: 'u5', assets: [{ name: 'DaMail Desktop_0.1.6_aarch64.dmg' }] },
+      { tag_name: 'v0.1.7', html_url: 'u6', assets: [{ name: 'DaMail Desktop_0.1.7_aarch64.app.tar.gz' }] },
     ]);
     assert.deepEqual(
       filtered.map((r) => r.tag_name),
-      ['desktop-v0.2.0', 'v0.1.5'],
+      ['desktop-v0.2.0', 'v0.1.5', 'v0.1.6', 'v0.1.7'],
     );
   });
 
@@ -199,6 +201,9 @@ describe('standalone helpers', () => {
       '[dm:cred_decrypt_failed|access denied] Failed to decrypt local credentials.',
       '[dm:file_write_failed|disk full] Failed to write local file.',
       '[dm:notif_show_failed|denied] Failed to display desktop notification.',
+      '[dm:notif_permission_denied] Notification permission is disabled in System Settings.',
+      '[dm:notif_bundle_required] Native notifications require running from app bundle.',
+      '[dm:standalone_unsupported_platform] Local standalone service is only available on Windows.',
       '[dm:standalone_os_error|access denied] Local service system operation failed.',
     ];
 

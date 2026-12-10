@@ -31,6 +31,10 @@ use crate::cookie_jar::{dpapi_decrypt, dpapi_encrypt};
 use crate::updates::DESKTOP_REPO;
 use crate::win;
 
+pub const STANDALONE_SUPPORTED: bool = cfg!(target_os = "windows");
+pub const STANDALONE_UNSUPPORTED_ERR: &str =
+    "[dm:standalone_unsupported_platform] Local standalone service is only available on Windows";
+
 pub const STANDALONE_PROFILE_ID: &str = "__standalone__";
 pub const DEFAULT_STANDALONE_PORT: u16 = 8787;
 pub const DEFAULT_PG_PORT: u16 = 55432;
@@ -1076,22 +1080,29 @@ impl StandaloneManager {
     /// returns cached `data_size_bytes` immediately and schedules a throttled `spawn_blocking`
     /// refresh only when the TTL cache is empty or expired.
     pub fn info_cached(&self, configured_port: u16, custom_dir: Option<&str>) -> StandaloneInfo {
-        let runtime = StandaloneRuntimePaths::discover(self.resource_dir.as_deref());
+        let (runtime_available, runtime_error) = if STANDALONE_SUPPORTED {
+            match StandaloneRuntimePaths::discover(self.resource_dir.as_deref()) {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e)),
+            }
+        } else {
+            (false, None)
+        };
         let data_dir = self.resolve_data_dir(custom_dir);
         let status = self.status();
         let active_port = match &status {
             StandaloneStatus::Running { port, .. } => *port,
             _ => configured_port,
         };
-        let has_master_key = data_dir.join("master_key.dpapi").exists();
+        let has_master_key = STANDALONE_SUPPORTED && data_dir.join("master_key.dpapi").exists();
         let (cached_bytes, is_stale) = self.read_cached_dir_size(&data_dir);
-        if is_stale {
+        if is_stale && (STANDALONE_SUPPORTED || data_dir.exists()) {
             self.trigger_background_dir_size_refresh(data_dir.clone());
         }
         StandaloneInfo {
             status,
-            runtime_available: runtime.is_ok(),
-            runtime_error: runtime.err(),
+            runtime_available,
+            runtime_error,
             configured_port,
             data_dir: data_dir.to_string_lossy().into_owned(),
             data_size_bytes: cached_bytes,
@@ -1102,16 +1113,23 @@ impl StandaloneManager {
 
     /// Async info query (`standalone_get_info`) that refreshes stale directory size on a blocking pool thread.
     pub async fn info_async(&self, configured_port: u16, custom_dir: Option<&str>) -> StandaloneInfo {
-        let runtime = StandaloneRuntimePaths::discover(self.resource_dir.as_deref());
+        let (runtime_available, runtime_error) = if STANDALONE_SUPPORTED {
+            match StandaloneRuntimePaths::discover(self.resource_dir.as_deref()) {
+                Ok(_) => (true, None),
+                Err(e) => (false, Some(e)),
+            }
+        } else {
+            (false, None)
+        };
         let data_dir = self.resolve_data_dir(custom_dir);
         let status = self.status();
         let active_port = match &status {
             StandaloneStatus::Running { port, .. } => *port,
             _ => configured_port,
         };
-        let has_master_key = data_dir.join("master_key.dpapi").exists();
+        let has_master_key = STANDALONE_SUPPORTED && data_dir.join("master_key.dpapi").exists();
         let (cached_bytes, is_stale) = self.read_cached_dir_size(&data_dir);
-        let data_size_bytes = if is_stale {
+        let data_size_bytes = if is_stale && (STANDALONE_SUPPORTED || data_dir.exists()) {
             let dir_clone = data_dir.clone();
             let computed = tokio::task::spawn_blocking(move || compute_dir_size(&dir_clone))
                 .await
@@ -1127,8 +1145,8 @@ impl StandaloneManager {
         };
         StandaloneInfo {
             status,
-            runtime_available: runtime.is_ok(),
-            runtime_error: runtime.err(),
+            runtime_available,
+            runtime_error,
             configured_port,
             data_dir: data_dir.to_string_lossy().into_owned(),
             data_size_bytes,
@@ -1428,6 +1446,10 @@ impl StandaloneManager {
                 message: msg.clone(),
             });
             return Err(msg);
+        }
+
+        if !STANDALONE_SUPPORTED {
+            return Err(STANDALONE_UNSUPPORTED_ERR.into());
         }
 
         // Stage 1: Prepare directories & DPAPI secrets & initdb (if first launch)
@@ -3177,5 +3199,17 @@ mod tests {
             Duration::from_secs(2)
         ));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn non_windows_standalone_info_reports_clean_unsupported_without_runtime_error() {
+        let dir = tempdir().unwrap();
+        let mgr = StandaloneManager::new(dir.path().join("nonexistent"), None);
+        let info = mgr.info_cached(8787, None);
+        assert!(!STANDALONE_SUPPORTED);
+        assert!(!info.runtime_available);
+        assert!(info.runtime_error.is_none());
+        assert_eq!(info.status, StandaloneStatus::Stopped);
     }
 }

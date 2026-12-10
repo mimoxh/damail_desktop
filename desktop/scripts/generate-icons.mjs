@@ -1,4 +1,6 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 
@@ -159,8 +161,11 @@ function encodeIco(entries) {
 const png16 = renderIcon(16);
 const png32 = renderIcon(32);
 const png48 = renderIcon(48);
+const png64 = renderIcon(64);
 const png128 = renderIcon(128);
 const png256 = renderIcon(256);
+const png512 = renderIcon(512);
+const png1024 = renderIcon(1024);
 
 writeFileSync(path.join(outDir, '32x32.png'), png32);
 writeFileSync(path.join(outDir, '128x128.png'), png128);
@@ -175,5 +180,37 @@ writeFileSync(
     { size: 256, png: png256 },
   ]),
 );
+
+if (process.platform === 'darwin') {
+  const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'damail-iconset-'));
+  const iconsetDir = path.join(tmpRoot, 'DaMail.iconset');
+  mkdirSync(iconsetDir, { recursive: true });
+  try {
+    const icnsEntries = [
+      ['icon_16x16.png', png16],
+      ['icon_16x16@2x.png', png32],
+      ['icon_32x32.png', png32],
+      ['icon_32x32@2x.png', png64],
+      ['icon_128x128.png', png128],
+      ['icon_128x128@2x.png', png256],
+      ['icon_256x256.png', png256],
+      ['icon_256x256@2x.png', png512],
+      ['icon_512x512.png', png512],
+      ['icon_512x512@2x.png', png1024],
+    ];
+    for (const [name, data] of icnsEntries) {
+      writeFileSync(path.join(iconsetDir, name), data);
+    }
+    execFileSync('/usr/bin/iconutil', [
+      '-c',
+      'icns',
+      iconsetDir,
+      '-o',
+      path.join(outDir, 'icon.icns'),
+    ]);
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
 
 console.log('Generated DaMail Desktop icons in', outDir);

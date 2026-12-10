@@ -330,10 +330,27 @@ function DesktopMainApp() {
 
   const surface: 'auth' | 'shell' = showAuthScreen ? 'auth' : 'shell';
   const zh = getLocale() === 'zh-CN';
+  const isMac = desktopState?.platform === 'macos';
+  const standaloneSupported = desktopState?.standaloneSupported ?? true;
   const standaloneError =
-    desktopState?.config.mode === 'standalone' && desktopState.standalone.status.state === 'error'
+    standaloneSupported &&
+    desktopState?.config.mode === 'standalone' &&
+    desktopState.standalone.status.state === 'error'
       ? desktopState.standalone.status
       : null;
+
+  // Native macOS shortcut: Cmd+, opens Desktop Settings without interfering with text editing shortcuts
+  useEffect(() => {
+    if (!isMac || !loggedIn) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === ',') {
+        e.preventDefault();
+        navigate(DESKTOP_ROUTES.desktop);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isMac, loggedIn, navigate]);
   const standalonePort =
     desktopState?.standalone.status.state === 'running'
       ? desktopState.standalone.status.port
@@ -363,9 +380,10 @@ function DesktopMainApp() {
   };
 
   return (
-    <div className={`desktop-root surface-${surface}`}>
+    <div className={`desktop-root surface-${surface}${isMac ? ' is-macos' : ''}`}>
       <DesktopTitleBar
         surface={surface}
+        platform={desktopState?.platform}
         serverLabel={loggedIn ? serverLabel : null}
         serverOffline={serverOffline || Boolean(standaloneError)}
         onClickServerNode={() => navigate(DESKTOP_ROUTES.connection)}

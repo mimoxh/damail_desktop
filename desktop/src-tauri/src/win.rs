@@ -35,10 +35,14 @@ pub fn open_external_browser(raw_url: &str) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::open_external_browser(&url)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = url;
-        Err("[dm:browser_open_failed|unsupported] External browser launch is only supported on Windows".into())
+        Err("[dm:browser_open_failed|unsupported] External browser launch is only supported on Windows and macOS".into())
     }
 }
 
@@ -77,10 +81,14 @@ pub fn open_folder_in_explorer(path: &Path) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::open_folder_in_finder(path)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = path;
-        Err("[dm:explorer_open_failed|unsupported] Opening folder is only supported on Windows".into())
+        Err("[dm:explorer_open_failed|unsupported] Opening folder is only supported on Windows and macOS".into())
     }
 }
 
@@ -133,6 +141,45 @@ pub fn write_file_atomic(dst: &Path, tmp: &Path, data: &[u8]) -> Result<(), Stri
         return Err(err);
     }
     Ok(())
+}
+
+/// Write sensitive secret bytes atomically with owner-only (`0600`) POSIX permissions on Unix
+/// (identical atomic flush + rename semantics on Windows).
+pub fn write_secret_file_atomic(dst: &Path, tmp: &Path, data: &[u8]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("[dm:dir_create_failed|{e}] Failed to create directory: {e}"))?;
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(tmp)
+            .map_err(|e| format!("[dm:file_write_failed|{e}] Failed to create temporary secret file: {e}"))?;
+        let _ = std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o600));
+        if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(tmp);
+            return Err(format!("[dm:file_write_failed|{e}] Failed to flush temporary secret file: {e}"));
+        }
+        drop(file);
+        if let Err(err) = atomic_replace_file(tmp, dst) {
+            let _ = std::fs::remove_file(tmp);
+            return Err(err);
+        }
+        let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o600));
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        write_file_atomic(dst, tmp, data)
+    }
 }
 
 /// Write plain text to the system clipboard.
@@ -199,7 +246,11 @@ pub fn resolve_roaming_app_config_dir(identifier: &str) -> Option<PathBuf> {
             .filter(|v| !v.is_empty())
             .map(|base| PathBuf::from(base).join(identifier))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::resolve_macos_app_support_dir(identifier)
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         std::env::var_os("XDG_CONFIG_HOME")
             .filter(|v| !v.is_empty())
@@ -562,7 +613,17 @@ pub fn seed_webview_cookies_and_navigate(
     });
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn seed_webview_cookies_and_navigate(
+    window: &tauri::WebviewWindow,
+    domain: String,
+    cookies: Vec<crate::cookie_jar::StoredCookie>,
+    navigate_url: String,
+) {
+    crate::macos::seed_wkwebview_cookies_and_navigate(window, domain, cookies, navigate_url);
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn seed_webview_cookies_and_navigate(
     window: &tauri::WebviewWindow,
     _domain: String,
@@ -608,7 +669,16 @@ pub fn clear_webview_cookies_for_domain(
     });
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn clear_webview_cookies_for_domain(
+    window: &tauri::WebviewWindow,
+    domain: String,
+    cookies: Vec<(String, String)>,
+) {
+    crate::macos::clear_wkwebview_cookies_for_domain(window, domain, cookies);
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn clear_webview_cookies_for_domain(
     _window: &tauri::WebviewWindow,
     _domain: String,
@@ -660,7 +730,15 @@ pub fn clear_webview_cookies_batch(
     });
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+pub fn clear_webview_cookies_batch(
+    window: &tauri::WebviewWindow,
+    entries: Vec<(String, String, String)>,
+) {
+    crate::macos::clear_wkwebview_cookies_batch(window, entries);
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub fn clear_webview_cookies_batch(
     _window: &tauri::WebviewWindow,
     _entries: Vec<(String, String, String)>,
@@ -678,7 +756,11 @@ pub fn local_timestamp_ymd_hms() -> String {
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
         )
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::local_timestamp_ymd_hms()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         use std::time::{SystemTime, UNIX_EPOCH};
         let secs = SystemTime::now()
@@ -700,7 +782,11 @@ pub fn local_minute_of_day() -> u16 {
         let st = unsafe { GetLocalTime() };
         (st.wHour as u16) * 60 + (st.wMinute as u16)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::local_minute_of_day()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         use std::time::{SystemTime, UNIX_EPOCH};
         let secs = SystemTime::now()

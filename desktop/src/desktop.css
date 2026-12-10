@@ -7,6 +7,10 @@
   --desktop-titlebar-height: 32px;
 }
 
+.desktop-root.is-macos {
+  --desktop-titlebar-height: 38px;
+}
+
 html,
 body,
 #root {
@@ -125,6 +129,19 @@ body,
   gap: 8px;
   min-width: 0;
   padding-left: 12px;
+}
+
+/* macOS immersive overlay titlebar: reserve safe inset for native traffic lights, reset in fullscreen */
+.win-titlebar.is-macos {
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  padding-right: 12px;
+}
+.win-titlebar.is-macos .win-titlebar-left {
+  padding-left: 78px;
+  transition: padding-left 0.16s ease;
+}
+.win-titlebar.is-macos.is-fullscreen .win-titlebar-left {
+  padding-left: 14px;
 }
 
 .win-titlebar-brand {

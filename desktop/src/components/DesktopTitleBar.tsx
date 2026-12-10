@@ -6,28 +6,30 @@ import type { WindowStatePayload } from '../types';
 interface DesktopTitleBarProps {
   /** 'auth' blends with auth page bg; 'shell' blends with main glassmorphic shell bg */
   surface: 'auth' | 'shell';
+  platform?: string;
   serverLabel?: string | null;
   serverOffline?: boolean;
   onClickServerNode?: () => void;
 }
 
 /**
- * Pixel-accurate Windows 11 Segoe Fluent 32px integrated titlebar & caption controls.
- * - 46x32px flush top-right buttons with zero radius & zero gap
- * - 10x10 1px vector SVGs aligned on .5px coordinates (Minimize, Maximize, Restore Down, Close)
- * - Dynamic Maximize <-> Restore Down toggle synced with Tauri window events
- * - Authentic Win11 focus/blur dimming and official #c42b1c Close hover red
+ * Integrated cross-platform titlebar:
+ * - Windows: pixel-accurate 32px Windows 11 Segoe Fluent caption controls
+ * - macOS: 38px immersive overlay titlebar with left traffic-light safe inset (resets in fullscreen)
  */
 export function DesktopTitleBar({
   surface,
+  platform = 'windows',
   serverLabel,
   serverOffline,
   onClickServerNode,
 }: DesktopTitleBarProps) {
   const zh = useLocale() === 'zh-CN';
+  const isMac = platform === 'macos';
   const [winState, setWinState] = useState<WindowStatePayload>({
     maximized: false,
     focused: true,
+    fullscreen: false,
   });
 
   useEffect(() => {
@@ -71,7 +73,7 @@ export function DesktopTitleBar({
 
   return (
     <header
-      className={`win-titlebar surface-${surface}${winState.focused ? '' : ' is-unfocused'}`}
+      className={`win-titlebar surface-${surface}${isMac ? ' is-macos' : ''}${winState.fullscreen ? ' is-fullscreen' : ''}${winState.focused ? '' : ' is-unfocused'}`}
       role="banner"
     >
       <div className="win-titlebar-left" data-tauri-drag-region>
@@ -128,58 +130,60 @@ export function DesktopTitleBar({
         onDoubleClick={toggleMaximize}
       />
 
-      <div className="win-caption-controls" role="group" aria-label={zh ? '窗口控制' : 'Window controls'}>
-        <button
-          type="button"
-          className="win-caption-btn win-caption-minimize"
-          aria-label={zh ? '最小化' : 'Minimize'}
-          title={zh ? '最小化' : 'Minimize'}
-          onClick={() => void desktopApi.windowMinimize()}
-        >
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <path d="M0 5.5H10" stroke="currentColor" strokeWidth="1" shapeRendering="crispEdges" />
-          </svg>
-        </button>
-
-        <button
-          type="button"
-          className="win-caption-btn win-caption-maximize"
-          aria-label={
-            winState.maximized ? (zh ? '向下还原' : 'Restore Down') : zh ? '最大化' : 'Maximize'
-          }
-          title={
-            winState.maximized ? (zh ? '向下还原' : 'Restore Down') : zh ? '最大化' : 'Maximize'
-          }
-          onClick={toggleMaximize}
-        >
-          {winState.maximized ? (
+      {!isMac && (
+        <div className="win-caption-controls" role="group" aria-label={zh ? '窗口控制' : 'Window controls'}>
+          <button
+            type="button"
+            className="win-caption-btn win-caption-minimize"
+            aria-label={zh ? '最小化' : 'Minimize'}
+            title={zh ? '最小化' : 'Minimize'}
+            onClick={() => void desktopApi.windowMinimize()}
+          >
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-              <rect x="0.5" y="2.5" width="7" height="7" rx="1.25" stroke="currentColor" strokeWidth="1" />
-              <path
-                d="M2.5 2.5V1.75C2.5 1.06 3.06 0.5 3.75 0.5H8.25C8.94 0.5 9.5 1.06 9.5 1.75V6.25C9.5 6.94 8.94 7.5 8.25 7.5H7.5"
-                stroke="currentColor"
-                strokeWidth="1"
-              />
+              <path d="M0 5.5H10" stroke="currentColor" strokeWidth="1" shapeRendering="crispEdges" />
             </svg>
-          ) : (
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-              <rect x="0.5" y="0.5" width="9" height="9" rx="1.25" stroke="currentColor" strokeWidth="1" />
-            </svg>
-          )}
-        </button>
+          </button>
 
-        <button
-          type="button"
-          className="win-caption-btn win-caption-close"
-          aria-label={zh ? '关闭' : 'Close'}
-          title={zh ? '关闭' : 'Close'}
-          onClick={() => void desktopApi.windowClose()}
-        >
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-            <path d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5" stroke="currentColor" strokeWidth="1" />
-          </svg>
-        </button>
-      </div>
+          <button
+            type="button"
+            className="win-caption-btn win-caption-maximize"
+            aria-label={
+              winState.maximized ? (zh ? '向下还原' : 'Restore Down') : zh ? '最大化' : 'Maximize'
+            }
+            title={
+              winState.maximized ? (zh ? '向下还原' : 'Restore Down') : zh ? '最大化' : 'Maximize'
+            }
+            onClick={toggleMaximize}
+          >
+            {winState.maximized ? (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <rect x="0.5" y="2.5" width="7" height="7" rx="1.25" stroke="currentColor" strokeWidth="1" />
+                <path
+                  d="M2.5 2.5V1.75C2.5 1.06 3.06 0.5 3.75 0.5H8.25C8.94 0.5 9.5 1.06 9.5 1.75V6.25C9.5 6.94 8.94 7.5 8.25 7.5H7.5"
+                  stroke="currentColor"
+                  strokeWidth="1"
+                />
+              </svg>
+            ) : (
+              <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                <rect x="0.5" y="0.5" width="9" height="9" rx="1.25" stroke="currentColor" strokeWidth="1" />
+              </svg>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="win-caption-btn win-caption-close"
+            aria-label={zh ? '关闭' : 'Close'}
+            title={zh ? '关闭' : 'Close'}
+            onClick={() => void desktopApi.windowClose()}
+          >
+            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+              <path d="M0.5 0.5L9.5 9.5M9.5 0.5L0.5 9.5" stroke="currentColor" strokeWidth="1" />
+            </svg>
+          </button>
+        </div>
+      )}
     </header>
   );
 }

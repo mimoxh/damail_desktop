@@ -56,6 +56,8 @@ interface DesktopAboutPageProps {
  */
 export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
   const zh = useLocale() === 'zh-CN';
+  const isMac = desktopState.platform === 'macos';
+  const standaloneSupported = desktopState.standaloneSupported ?? true;
   const stars = useDesktopStars();
   const newRelease = useNewRelease();
 
@@ -65,15 +67,23 @@ export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
 
   const features = zh
     ? [
-        {
-          icon: <DesktopOutlined />,
-          title: '本机与远程双模式',
-          desc: '既可直接在本机独立运行、数据保存在当前电脑，也可连接自建远程服务器。',
-        },
+        standaloneSupported
+          ? {
+              icon: <DesktopOutlined />,
+              title: '本机与远程双模式',
+              desc: '既可直接在本机独立运行、数据保存在当前电脑，也可连接自建远程服务器。',
+            }
+          : {
+              icon: <DesktopOutlined />,
+              title: '多服务器自由切换',
+              desc: '随时连接并切换多个自托管 DaMail 服务器，每个服务器会话严格独立隔离。',
+            },
         {
           icon: <SyncOutlined />,
           title: '多邮箱实时同步',
-          desc: '统一收发多个邮箱，支持系统托盘常驻、桌面通知与验证码提醒。',
+          desc: isMac
+            ? '统一收发多个邮箱，支持菜单栏常驻、程序坞角标、原生系统通知与验证码提醒。'
+            : '统一收发多个邮箱，支持系统托盘常驻、桌面通知与验证码提醒。',
         },
         {
           icon: <RobotOutlined />,
@@ -83,7 +93,9 @@ export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
         {
           icon: <ApiOutlined />,
           title: 'MCP 安全接入',
-          desc: '通过本地或远程 MCP 地址将邮箱安全开放给 AI 助手，发信前由你审批。',
+          desc: standaloneSupported
+            ? '通过本地或远程 MCP 地址将邮箱安全开放给 AI 助手，发信前由你审批。'
+            : '通过远程服务器 MCP 地址将邮箱安全开放给 AI 助手，发信前由你审批。',
         },
         {
           icon: <SafetyOutlined />,
@@ -92,15 +104,23 @@ export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
         },
       ]
     : [
-        {
-          icon: <DesktopOutlined />,
-          title: 'Local & Remote Modes',
-          desc: 'Run directly on this computer with local storage, or connect to your self-hosted server.',
-        },
+        standaloneSupported
+          ? {
+              icon: <DesktopOutlined />,
+              title: 'Local & Remote Modes',
+              desc: 'Run directly on this computer with local storage, or connect to your self-hosted server.',
+            }
+          : {
+              icon: <DesktopOutlined />,
+              title: 'Multi-Server Support',
+              desc: 'Connect and switch between multiple self-hosted DaMail servers with isolated sessions.',
+            },
         {
           icon: <SyncOutlined />,
           title: 'Real-time Mailbox Sync',
-          desc: 'Manage multiple mailboxes together with tray presence, desktop alerts, and code notifications.',
+          desc: isMac
+            ? 'Manage multiple mailboxes together with menu bar presence, Dock badges, native alerts, and code notifications.'
+            : 'Manage multiple mailboxes together with tray presence, desktop alerts, and code notifications.',
         },
         {
           icon: <RobotOutlined />,
@@ -110,12 +130,14 @@ export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
         {
           icon: <ApiOutlined />,
           title: 'Safe MCP Access',
-          desc: 'Connect AI assistants via your local or remote MCP endpoint while keeping outgoing approval in your hands.',
+          desc: standaloneSupported
+            ? 'Connect AI assistants via your local or remote MCP endpoint while keeping outgoing approval in your hands.'
+            : 'Connect AI assistants via your remote MCP endpoint while keeping outgoing approval in your hands.',
         },
         {
           icon: <SafetyOutlined />,
           title: 'Protected Local Credentials',
-          desc: 'Session cookies and mailbox credentials stay encrypted under your Windows user profile.',
+          desc: 'Session cookies and mailbox credentials stay encrypted under your current system account.',
         },
       ];
 
@@ -151,8 +173,12 @@ export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
             </Flex>
             <p className="about-tagline">
               {zh
-                ? 'Windows 社区桌面客户端：开箱即用的本机邮箱服务与远程连接体验，支持 MCP 与 AI 助手安全协作。'
-                : 'Community Windows desktop client for DaMail with local and remote server modes plus safe MCP access.'}
+                ? standaloneSupported
+                  ? 'Windows & macOS 社区桌面客户端：开箱即用的本机邮箱服务与远程连接体验，支持 MCP 与 AI 助手安全协作。'
+                  : 'Windows & macOS 社区桌面客户端：原生桌面体验，支持多服务器连接、系统通知、验证码助手与 MCP 安全协作。'
+                : standaloneSupported
+                  ? 'Community desktop client for DaMail (Windows & macOS) with local and remote server modes plus safe MCP access.'
+                  : 'Community desktop client for DaMail (Windows & macOS) with multi-server connections, native alerts, and safe MCP access.'}
             </p>
             <Flex gap={8} wrap style={{ marginTop: 12 }}>
               <Button
@@ -200,8 +226,8 @@ export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
 
         <p className="about-foot">
           {zh
-            ? '基于 gopkg-dev/damail（MIT）构建的社区桌面版，桌面端问题请反馈至 mimoxh/damail_desktop。'
-            : 'Community desktop edition based on gopkg-dev/damail (MIT). Report desktop issues to mimoxh/damail_desktop.'}
+            ? '基于 gopkg-dev/damail（MIT，Copyright (c) 2026 Karen）构建的社区桌面版，桌面端问题请反馈至 mimoxh/damail_desktop。'
+            : 'Community desktop edition based on gopkg-dev/damail (MIT, Copyright (c) 2026 Karen). Report desktop issues to mimoxh/damail_desktop.'}
         </p>
       </div>
     </SettingsPage>

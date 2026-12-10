@@ -127,9 +127,17 @@ export function localizeDesktopError(err: unknown, zh: boolean): string {
     case 'cookie_serialize_failed':
       return zh ? '保存登录状态失败' : 'Failed to save session state.';
     case 'notif_show_failed':
-      return zh ? '发送系统通知失败，请检查 Windows 通知权限' : 'Failed to display desktop notification. Check Windows notification settings.';
+      return zh ? '发送系统通知失败，请检查系统通知权限' : 'Failed to display desktop notification. Check system notification settings.';
+    case 'notif_permission_denied':
+      return zh ? '系统通知权限未开启，请在系统设置中允许 DaMail Desktop 发送通知' : 'Notifications are disabled. Allow notifications for DaMail Desktop in System Settings.';
+    case 'notif_bundle_required':
+      return zh ? '请在已安装的 DaMail Desktop 应用中使用系统通知' : 'System notifications require running from the DaMail Desktop app.';
     case 'notif_unsupported':
       return zh ? '当前系统不支持桌面通知' : 'Desktop notifications are not supported on this platform.';
+    case 'standalone_unsupported_platform':
+      return zh
+        ? '当前系统仅支持连接远程 DaMail 服务器，暂不支持本机独立服务'
+        : 'Local standalone service is not supported on this platform. Please connect to a remote DaMail server.';
     case 'standalone_os_error':
       return zh ? '本机服务运行环境操作失败，请查看运行日志' : 'Local service system operation failed. Check service logs.';
     case 'gateway_bind_failed':

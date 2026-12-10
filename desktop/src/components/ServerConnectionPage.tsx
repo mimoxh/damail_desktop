@@ -114,11 +114,12 @@ export function ServerConnectionPage({
     setPortDraft(desktopState.config.standalone.port);
   }, [desktopState.config.standalone.port]);
 
-  const isStandaloneActive = desktopState.config.mode === 'standalone';
+  const standaloneSupported = desktopState.standaloneSupported ?? true;
+  const isStandaloneActive = standaloneSupported && desktopState.config.mode === 'standalone';
   const standaloneInfo = desktopState.standalone;
   const standaloneStatus = standaloneInfo.status;
-  const standaloneRunning = standaloneStatus.state === 'running';
-  const standaloneBusy = standaloneActionBusy || isStandaloneBusy(standaloneStatus);
+  const standaloneRunning = standaloneSupported && standaloneStatus.state === 'running';
+  const standaloneBusy = standaloneSupported && (standaloneActionBusy || isStandaloneBusy(standaloneStatus));
 
   const profiles = desktopState.config.profiles;
   const activeId = desktopState.config.activeProfileId;
@@ -268,7 +269,7 @@ export function ServerConnectionPage({
         name: p.name,
         url: p.url,
         note: p.note,
-        stopStandalone: isStandaloneActive,
+        stopStandalone: standaloneSupported && isStandaloneActive,
       });
       if (!res.ok) {
         message.error(
@@ -525,9 +526,13 @@ export function ServerConnectionPage({
     <SettingsPage
       title={zh ? '服务连接' : 'Server Connection'}
       description={
-        zh
-          ? '连接远程服务器，或直接在本机运行。'
-          : 'Connect to a remote server or run locally on this PC.'
+        standaloneSupported
+          ? zh
+            ? '连接远程服务器，或直接在本机运行。'
+            : 'Connect to a remote server or run locally on this PC.'
+          : zh
+            ? '管理已保存的远程 DaMail 服务器连接。'
+            : 'Manage your saved remote DaMail server connections.'
       }
       extra={
         <Button type="primary" icon={<PlusOutlined />} onClick={openAddModal}>
@@ -536,7 +541,7 @@ export function ServerConnectionPage({
       }
     >
       <Flex vertical gap={16} style={{ maxWidth: 880 }}>
-        {!standaloneInfo.runtimeAvailable && (
+        {standaloneSupported && !standaloneInfo.runtimeAvailable && (
           <Alert
             type="warning"
             showIcon
@@ -549,7 +554,7 @@ export function ServerConnectionPage({
           />
         )}
 
-        {standaloneStatus.state === 'error' && (
+        {standaloneSupported && standaloneStatus.state === 'error' && (
           <Alert
             type="error"
             showIcon
@@ -647,10 +652,11 @@ export function ServerConnectionPage({
           )}
         </Card>
 
-        {/* 2. Local Service */}
-        <Card
-          size="small"
-          title={zh ? '本机服务' : 'Local Service'}
+        {/* 2. Local Service (Windows standalone mode only) */}
+        {standaloneSupported && (
+          <Card
+            size="small"
+            title={zh ? '本机服务' : 'Local Service'}
           extra={
             isStandaloneActive ? (
               <Tag color="processing" style={{ marginInlineEnd: 0 }}>
@@ -837,6 +843,7 @@ export function ServerConnectionPage({
             </SettingRow>
           </div>
         </Card>
+        )}
 
         {/* 3. Remote Servers */}
         <Card

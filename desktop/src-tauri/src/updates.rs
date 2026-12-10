@@ -79,16 +79,29 @@ pub fn has_windows_installer_asset(assets: &[GithubReleaseAsset]) -> bool {
     })
 }
 
+/// True when the release includes a macOS installer asset (`.dmg` / `.app.tar.gz`).
+pub fn has_macos_installer_asset(assets: &[GithubReleaseAsset]) -> bool {
+    assets.iter().any(|a| {
+        let lower = a.name.trim().to_ascii_lowercase();
+        lower.ends_with(".dmg") || lower.ends_with(".app.tar.gz")
+    })
+}
+
+/// True when the release attaches a desktop installer asset for Windows or macOS.
+pub fn has_desktop_installer_asset(assets: &[GithubReleaseAsset]) -> bool {
+    has_windows_installer_asset(assets) || has_macos_installer_asset(assets)
+}
+
 /// Select the highest-version published desktop release from GitHub Releases list.
 /// Ignores drafts, prereleases, and upstream/Docker-only releases that neither carry the
-/// `desktop-v*` tag prefix nor attach a Windows installer asset.
+/// `desktop-v*` tag prefix nor attach a desktop installer asset.
 pub fn select_latest_desktop_release<'a>(releases: &'a [GithubRelease]) -> Option<&'a GithubRelease> {
     releases
         .iter()
         .filter(|r| {
             !r.draft
                 && !r.prerelease
-                && (is_desktop_tag(&r.tag_name) || has_windows_installer_asset(&r.assets))
+                && (is_desktop_tag(&r.tag_name) || has_desktop_installer_asset(&r.assets))
                 && parse_desktop_semver(&r.tag_name).is_some()
         })
         .max_by_key(|r| parse_desktop_semver(&r.tag_name).unwrap_or((0, 0, 0)))
@@ -272,5 +285,26 @@ mod tests {
         )];
         let winner2 = select_latest_desktop_release(&installer_only).expect("expected v0.2.1");
         assert_eq!(winner2.tag_name, "v0.2.1");
+
+        // Release with macOS .dmg or .app.tar.gz installer asset is also recognized
+        let mac_dmg = vec![mk(
+            "v0.2.2",
+            false,
+            false,
+            &["DaMail Desktop_0.2.2_aarch64.dmg"],
+        )];
+        assert!(has_macos_installer_asset(&mac_dmg[0].assets));
+        let winner3 = select_latest_desktop_release(&mac_dmg).expect("expected v0.2.2");
+        assert_eq!(winner3.tag_name, "v0.2.2");
+
+        let mac_tar = vec![mk(
+            "v0.2.3",
+            false,
+            false,
+            &["DaMail Desktop_0.2.3_aarch64.app.tar.gz"],
+        )];
+        assert!(has_macos_installer_asset(&mac_tar[0].assets));
+        let winner4 = select_latest_desktop_release(&mac_tar).expect("expected v0.2.3");
+        assert_eq!(winner4.tag_name, "v0.2.3");
     }
 }

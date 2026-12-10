@@ -57,16 +57,26 @@ export function hasWindowsInstallerAsset(assets?: DesktopGithubReleaseAsset[]): 
   });
 }
 
+export function hasMacosInstallerAsset(assets?: DesktopGithubReleaseAsset[]): boolean {
+  if (!Array.isArray(assets)) return false;
+  return assets.some((a) => {
+    const n = String(a?.name ?? '').trim().toLowerCase();
+    return n.endsWith('.dmg') || n.endsWith('.app.tar.gz');
+  });
+}
+
 /**
  * Filter GitHub Releases strictly to published desktop releases (`desktop-v*` tags or releases
- * containing Windows `.exe`/`.msi` installer assets), excluding drafts, prereleases, and
- * upstream Docker-only releases.
+ * containing Windows `.exe`/`.msi` or macOS `.dmg`/`.app.tar.gz` installer assets), excluding
+ * drafts, prereleases, and upstream Docker-only releases.
  */
 export function filterDesktopReleases(releases: DesktopGithubRelease[]): DesktopGithubRelease[] {
   return releases.filter(
     (r) =>
       !r.draft &&
       !r.prerelease &&
-      (isDesktopReleaseTag(r.tag_name) || hasWindowsInstallerAsset(r.assets)),
+      (isDesktopReleaseTag(r.tag_name) ||
+        hasWindowsInstallerAsset(r.assets) ||
+        hasMacosInstallerAsset(r.assets)),
   );
 }

@@ -321,7 +321,14 @@ fn default_schema_version() -> u32 {
 }
 
 fn default_hotkey() -> String {
-    "Alt+Shift+M".to_string()
+    #[cfg(target_os = "macos")]
+    {
+        "CommandOrControl+Shift+M".to_string()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Alt+Shift+M".to_string()
+    }
 }
 
 fn default_standalone_port() -> u16 {
@@ -530,6 +537,9 @@ mod tests {
         let mut cfg = DesktopConfig::default();
         assert_eq!(cfg.mode, ConnectionMode::Remote);
         assert_eq!(cfg.close_behavior, CloseBehavior::MinimizeToTray);
+        #[cfg(target_os = "macos")]
+        assert_eq!(cfg.shortcuts.toggle_window, "CommandOrControl+Shift+M");
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(cfg.shortcuts.toggle_window, "Alt+Shift+M");
         assert!(!cfg.notifications.auto_copy_otp);
 
@@ -623,14 +633,26 @@ mod tests {
 
     #[test]
     fn validate_local_data_dir_allows_local_paths_and_rejects_unc_and_traversal() {
-        assert_eq!(
-            validate_local_data_dir(OsStr::new(r"C:\Temp\damail-isolated")).unwrap(),
-            PathBuf::from(r"C:\Temp\damail-isolated")
-        );
-        assert_eq!(
-            validate_local_data_dir(OsStr::new(r"\\?\D:\sandbox\damail")).unwrap(),
-            PathBuf::from(r"D:\sandbox\damail")
-        );
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                validate_local_data_dir(OsStr::new(r"C:\Temp\damail-isolated")).unwrap(),
+                PathBuf::from(r"C:\Temp\damail-isolated")
+            );
+            assert_eq!(
+                validate_local_data_dir(OsStr::new(r"\\?\D:\sandbox\damail")).unwrap(),
+                PathBuf::from(r"D:\sandbox\damail")
+            );
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(
+                validate_local_data_dir(OsStr::new("/tmp/damail-isolated")).unwrap(),
+                PathBuf::from("/tmp/damail-isolated")
+            );
+            assert!(validate_local_data_dir(OsStr::new("/tmp/../etc")).is_err());
+        }
 
         for bad in [
             "",

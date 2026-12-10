@@ -1050,8 +1050,16 @@ pub fn make_test_notification(kind: &str, locale: Option<&str>) -> OutgoingNotif
                 "Code: 849201 · DaMail Desktop Test".to_string()
             },
             body: if zh {
-                "这是一条 Windows 11 系统验证码测试通知\n点击「复制验证码」或「标为已读」不会抢占当前焦点"
-                    .to_string()
+                #[cfg(target_os = "macos")]
+                {
+                    "这是一条 macOS 系统验证码测试通知\n点击「复制验证码」或「标为已读」即可在后台快速处理"
+                        .to_string()
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    "这是一条 Windows 11 系统验证码测试通知\n点击「复制验证码」或「标为已读」不会抢占当前焦点"
+                        .to_string()
+                }
             } else {
                 "Interactive verification code test notification\nCopy Code or Mark as Read runs silently in the background"
                     .to_string()
@@ -1077,8 +1085,16 @@ pub fn make_test_notification(kind: &str, locale: Option<&str>) -> OutgoingNotif
                 "New Mail · DaMail Desktop Test".to_string()
             },
             body: if zh {
-                "Windows 11 系统通知测试\n点击卡片可唤醒主窗口，点击「标为已读」将在后台静默完成"
-                    .to_string()
+                #[cfg(target_os = "macos")]
+                {
+                    "这是一条 macOS 系统通知测试\n点击卡片可唤醒主窗口，点击「标为已读」将在后台静默完成"
+                        .to_string()
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    "Windows 11 系统通知测试\n点击卡片可唤醒主窗口，点击「标为已读」将在后台静默完成"
+                        .to_string()
+                }
             } else {
                 "Desktop notification test\nClick to open DaMail, or Mark as Read silently in the background"
                     .to_string()
