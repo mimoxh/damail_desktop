@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-consume-pending-action"
+description = "Enables the consume_pending_action command without any pre-configured scope."
+commands.allow = ["consume_pending_action"]
+
+[[permission]]
+identifier = "deny-consume-pending-action"
+description = "Denies the consume_pending_action command without any pre-configured scope."
+commands.deny = ["consume_pending_action"]

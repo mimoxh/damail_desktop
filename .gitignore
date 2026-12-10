@@ -22,7 +22,7 @@ deploy/
 # 官网构建缓存
 .astro/
 
-# Windows 桌面端构建产物（社区衍生 desktop/）
+# Windows / macOS 桌面端构建产物（社区衍生 desktop/）
 desktop/dist/
 desktop/node_modules/
 desktop/src-tauri/target/
@@ -31,3 +31,15 @@ desktop/src-tauri/assets/bridge.js
 desktop/.runtime-cache/
 desktop/src-tauri/resources/standalone/*
 !desktop/src-tauri/resources/standalone/.gitkeep
+
+# 共享 Rust 核心与手机端构建产物（社区衍生 crates/ & mobile/）
+crates/*/target/
+mobile/dist/
+mobile/node_modules/
+mobile/src-tauri/target/
+mobile/src-tauri/gen/
+*.apk
+*.aab
+*.ipa
+*.keystore
+*.jks

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sync-mail-snapshot"
+description = "Enables the sync_mail_snapshot command without any pre-configured scope."
+commands.allow = ["sync_mail_snapshot"]
+
+[[permission]]
+identifier = "deny-sync-mail-snapshot"
+description = "Denies the sync_mail_snapshot command without any pre-configured scope."
+commands.deny = ["sync_mail_snapshot"]

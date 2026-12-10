@@ -782,6 +782,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "damail-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "percent-encoding",
+ "rand",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "damail-desktop"
 version = "0.1.0"
 dependencies = [
@@ -791,6 +813,7 @@ dependencies = [
  "block2",
  "bytes",
  "core-foundation-sys",
+ "damail-core",
  "futures-util",
  "http",
  "http-body-util",

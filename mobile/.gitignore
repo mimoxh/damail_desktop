@@ -1,0 +1,12 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.apk
+*.aab
+*.ipa
+*.keystore
+*.jks
+.cookie-master-key
+*.log
+.DS_Store

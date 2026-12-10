@@ -19,6 +19,7 @@ smoke-test = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+damail-core = { path = "../../crates/damail-core" }
 # `unstable` is required by Tauri v2 for `WebviewWindowBuilder::on_new_window` popup interception.
 tauri = { version = "2", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-single-instance = "2"

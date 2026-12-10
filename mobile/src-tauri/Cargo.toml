@@ -1,0 +1,42 @@
+[package]
+name = "damail-mobile"
+version = "0.1.0"
+description = "DaMail Mobile — Community mobile client for DaMail (Android & iOS)"
+authors = ["mimoxh"]
+license = "MIT"
+edition = "2021"
+
+[lib]
+name = "damail_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+damail-core = { path = "../../crates/damail-core", default-features = false, features = ["mobile-rustls"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-clipboard-manager = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "time", "net", "rt-multi-thread", "sync", "io-util"] }
+url = "2"
+percent-encoding = "2"
+rand = "0.10"
+futures-util = "0.3"
+http = "1"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+security-framework = "3"
+security-framework-sys = "2"
+core-foundation-sys = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

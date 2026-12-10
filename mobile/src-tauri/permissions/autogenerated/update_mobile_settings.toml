@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-mobile-settings"
+description = "Enables the update_mobile_settings command without any pre-configured scope."
+commands.allow = ["update_mobile_settings"]
+
+[[permission]]
+identifier = "deny-update-mobile-settings"
+description = "Denies the update_mobile_settings command without any pre-configured scope."
+commands.deny = ["update_mobile_settings"]

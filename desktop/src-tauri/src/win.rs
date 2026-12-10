@@ -834,21 +834,7 @@ pub fn sanitize_xml_attr(input: &str) -> String {
     sanitize_and_escape_xml(collapsed.trim())
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToastActionButton {
-    pub label: String,
-    pub arguments: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToastPayload {
-    pub title: String,
-    pub body_lines: Vec<String>,
-    pub attribution: Option<String>,
-    pub sound_enabled: bool,
-    pub launch_args: String,
-    pub buttons: Vec<ToastActionButton>,
-}
+pub use damail_core::notifications::{ToastActionButton, ToastPayload};
 
 fn truncate_single_line(raw: &str, max_chars: usize) -> String {
     let collapsed: String = raw

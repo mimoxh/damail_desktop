@@ -38,7 +38,7 @@ use config::{
     is_zh_locale, validate_local_data_dir, CloseBehavior, ConnectionMode, DesktopConfig,
     NotificationSettings, ServerProfile, ShortcutSettings, WindowBounds,
 };
-use cookie_jar::ProfileCookieStore;
+use cookie_jar::{load_desktop_store, ProfileCookieStore};
 use gateway::{start_gateway, ActiveUpstream, GatewayState, TauriAssetSource};
 use mailto::{parse_mailto, MailtoPayload};
 use notifications::{
@@ -2771,7 +2771,7 @@ pub fn run() {
                     .map(String::from)
                     .unwrap_or_else(|| p.to_string_lossy().into_owned())
             });
-            let cookies = Arc::new(ProfileCookieStore::load(cookies_path));
+            let cookies = Arc::new(load_desktop_store(cookies_path));
             let start_hidden =
                 parsed_cli.minimized || (parsed_cli.autostart && cfg.start_minimized);
 
@@ -2802,8 +2802,8 @@ pub fn run() {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
             // Persist bound gateway port so subsequent launches reuse the same origin and preserve localStorage
-            if cfg.gateway_port != Some(gateway.port) {
-                cfg.gateway_port = Some(gateway.port);
+            if cfg.gateway_port != Some(gateway.port()) {
+                cfg.gateway_port = Some(gateway.port());
                 if let Err(err) = cfg.save(&config_path) {
                     eprintln!("[damail-desktop] failed to persist gateway port: {err}");
                 }
@@ -3252,7 +3252,7 @@ mod tests {
     #[tokio::test]
     async fn same_profile_id_changed_origin_never_sends_old_cookie_during_probe() {
         let dir = tempfile::tempdir().unwrap();
-        let cookies = ProfileCookieStore::load(dir.path().join("cookies.dpapi"));
+        let cookies = load_desktop_store(dir.path().join("cookies.dpapi"));
         cookies
             .apply_set_cookies_for_url(
                 "srv-1",
@@ -3311,7 +3311,7 @@ mod tests {
     #[test]
     fn save_profile_clears_cookie_jar_when_origin_changes_but_keeps_when_same_origin() {
         let dir = tempfile::tempdir().unwrap();
-        let cookies = ProfileCookieStore::load(dir.path().join("cookies.dpapi"));
+        let cookies = load_desktop_store(dir.path().join("cookies.dpapi"));
         cookies
             .apply_set_cookies_for_url(
                 "srv-1",
