@@ -10,7 +10,7 @@ import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, drafts, folders, type Account, type Address, type Draft } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
-import { accountCredentials } from './oauth.js';
+import { accountCredentials, OAuthRefreshError } from './oauth.js';
 import { proxyUrlById } from './proxy.js';
 import { bus } from '../lib/events.js';
 import { syncEngine } from '../sync/engine.js';
@@ -18,7 +18,7 @@ import { describeGraphError, graphFetch } from '../sync/graph.js';
 import { withImapWriter } from '../sync/imap-writer.js';
 import { getProvider } from '../sync/providers.js';
 import { setFlags } from './actions.js';
-import { composeHtml, composeText, extractInlineImages } from './drafts.js';
+import { composeHtml, composeText, extractInlineImages, senderOf } from './drafts.js';
 import { emitDraftEvent } from './notify.js';
 import { createFollowUpForSent } from './followups.js';
 import { L } from '../i18n/index.js';
@@ -50,6 +50,7 @@ function createTransport(p: SmtpParams) {
 type SmtpError = Error & { code?: string; responseCode?: number; response?: string; command?: string };
 
 export function describeSmtpError(err: unknown): string {
+  if (err instanceof OAuthRefreshError) return err.message;
   const e = err as SmtpError;
   const text = `${e?.response ?? ''} ${e?.message ?? ''}`;
   if (/STARTTLS/i.test(text))
@@ -96,8 +97,17 @@ export async function testSmtpConnection(p: SmtpParams) {
 
 const toMailAddress = (a: Address) => (a.name ? { name: a.name, address: a.address! } : a.address!);
 
-async function buildMail(d: Draft, account: Account): Promise<Mail.Options> {
-  const domain = account.email.split('@')[1] ?? 'damail.local';
+export async function buildMail(d: Draft, account: Account): Promise<Mail.Options> {
+  const sender = senderOf(d, account);
+  if (sender.invalid) {
+    throw new Error(
+      L(
+        `发件别名 ${d.fromAddress} 已从账户设置中移除，无法发送`,
+        `Sending alias ${d.fromAddress} has been removed from account settings and cannot be used`,
+      ),
+    );
+  }
+  const domain = sender.address.split('@')[1] ?? 'damail.local';
   const attachments = await Promise.all(
     d.attachments.map(async (a) => ({
       filename: a.filename,
@@ -107,8 +117,10 @@ async function buildMail(d: Draft, account: Account): Promise<Mail.Options> {
   );
   const html = composeHtml(d, account.signatureHtml);
   const inline = html ? extractInlineImages(html, domain) : { html: undefined, images: [] };
+  // SMTP（nodemailer）默认以 from 地址作为 MAIL FROM，服务商已授权的别名可直接通过；
+  // Microsoft Graph（/me/sendMail）通过原始 MIME 中的 From 头识别已验证别名（proxyAddresses）。
   return {
-    from: account.displayName ? { name: account.displayName, address: account.email } : account.email,
+    from: sender.name ? { name: sender.name, address: sender.address } : sender.address,
     to: d.to.map(toMailAddress),
     cc: d.cc.map(toMailAddress),
     bcc: d.bcc.map(toMailAddress),
@@ -226,7 +238,7 @@ async function deliver(d: Draft) {
   }
 
   await finish(d, 'sent', null, String(mail.messageId));
-  console.log(`[send] 草稿 ${d.id} 已通过 ${account.email} 发出`);
+  console.log(`[send] 草稿 ${d.id} 已通过 ${d.fromAddress ?? account.email} 发出`);
 
   // 以下为发出后的收尾工作，失败只记录，不影响「已发送」状态
   const notes: string[] = [];

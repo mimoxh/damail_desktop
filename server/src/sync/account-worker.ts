@@ -3,7 +3,7 @@ import type { FetchMessageObject, ImapFlow, MailboxObject } from 'imapflow';
 import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, folders, messages, type Folder } from '../db/schema.js';
-import { accountCredentials } from '../services/oauth.js';
+import { accountCredentials, isReauthRequired } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
 import { bus } from '../lib/events.js';
 import { ingestMessage } from '../services/ingest.js';
@@ -22,13 +22,6 @@ const JUNK_POLL_MS = 60_000;
 type SyncKind = 'none' | 'inbox' | 'all';
 const rank: Record<SyncKind, number> = { none: 0, inbox: 1, all: 2 };
 
-function sleep(ms: number, signal: AbortSignal) {
-  return new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => (clearTimeout(t), resolve()), { once: true });
-  });
-}
-
 /**
  * 每个邮箱账户一个常驻 worker：
  * - 维持一条 IMAP 连接，选中 INBOX 后由 imapflow 自动 IDLE，收到 EXISTS 立即增量同步
@@ -39,10 +32,13 @@ function sleep(ms: number, signal: AbortSignal) {
 export class AccountWorker {
   private client: ImapFlow | null = null;
   private abort = new AbortController();
+  private loopPromise: Promise<void> | null = null;
   private pending: SyncKind = 'none';
   private draining: Promise<void> | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private junkTimer: NodeJS.Timeout | null = null;
+  private wakeBackoff: (() => void) | null = null;
+  private retryNow = false;
   private inboxPath = 'INBOX';
   /** 上次同步垃圾邮件时的 UIDNEXT，STATUS 返回的值变了才去同步 */
   private junkUidNext: number | undefined;
@@ -52,7 +48,7 @@ export class AccountWorker {
   }
 
   start() {
-    void this.loop();
+    this.loopPromise = this.loop();
   }
 
   async stop() {
@@ -62,13 +58,40 @@ export class AccountWorker {
     this.client = null;
     if (client) await client.logout().catch(() => client.close());
     await this.draining;
+    await this.loopPromise?.catch(() => {});
   }
 
   private status: StatusReporter;
 
   requestSync(kind: Exclude<SyncKind, 'none'>) {
     if (rank[kind] > rank[this.pending]) this.pending = kind;
-    if (!this.draining && this.client?.usable) this.draining = this.drain().finally(() => (this.draining = null));
+    if (this.wakeBackoff) {
+      // 断线或出错后正在退避等待时，手动同步直接唤醒重连
+      this.wakeBackoff();
+      return;
+    }
+    if (!this.draining && this.client?.usable) {
+      this.draining = this.drain().finally(() => (this.draining = null));
+    } else if (!this.client?.usable) {
+      // 刚出错准备进入退避时记下唤醒标记，避免错过 sleepBackoff
+      this.retryNow = true;
+    }
+  }
+
+  /** 退避等待；stop() 或手动点击「立即同步」时会提前唤醒 */
+  private sleepBackoff(ms: number) {
+    if (this.abort.signal.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        if (this.wakeBackoff === done) this.wakeBackoff = null;
+        clearTimeout(t);
+        this.abort.signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const t = setTimeout(done, ms);
+      this.abort.signal.addEventListener('abort', done, { once: true });
+      this.wakeBackoff = done;
+    });
   }
 
   private clearTimers() {
@@ -90,6 +113,7 @@ export class AccountWorker {
         return;
       }
       this.syncDays = account.syncSinceDays;
+      this.retryNow = false;
       try {
         await this.setStatus('connecting');
         const client = createImapClient({
@@ -101,6 +125,12 @@ export class AccountWorker {
           proxy: await proxyUrlById(account.proxyId),
         });
         this.client = client;
+        // 取凭证、查代理期间可能已被 stop()：那时 this.client 还是空的，stop() 关不到这个连接，这里自己关掉退出，免得 stop() 一直等 close
+        if (this.abort.signal.aborted) {
+          client.close();
+          this.client = null;
+          return;
+        }
         const closed = new Promise<void>((resolve) => client.once('close', () => resolve()));
         client.on('error', (err) => console.warn(`[sync:${this.accountId}] ${describeImapError(err)}`));
         client.on('exists', (ev) => {
@@ -115,6 +145,7 @@ export class AccountWorker {
 
         await client.connect();
         backoff = 0;
+        this.retryNow = false;
         this.requestSync('all');
         this.pollTimer = setInterval(() => this.requestSync('all'), pollIntervalMsOf(account));
         this.junkTimer = setInterval(() => void this.pollJunk(), JUNK_POLL_MS);
@@ -127,11 +158,20 @@ export class AccountWorker {
         this.clearTimers();
         this.client?.close();
         if (!this.abort.signal.aborted) await this.setStatus('error', message);
+        if (isReauthRequired(err)) {
+          // 授权已彻底失效，退出重连循环等待重新授权
+          this.client = null;
+          return;
+        }
       }
       this.client = null;
       if (this.abort.signal.aborted) return;
+      if (this.retryNow) {
+        this.retryNow = false;
+        continue;
+      }
       backoff = Math.min(backoff ? backoff * 2 : 5_000, 5 * 60_000);
-      await sleep(backoff, this.abort.signal);
+      await this.sleepBackoff(backoff);
     }
   }
 

@@ -43,11 +43,11 @@ import {
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
-import { api, uploadDraftAttachment, type Account, type Address, type ComposeMode, type Draft } from '../api';
+import { api, uploadDraftAttachment, type Account, type AccountSummary, type Address, type ComposeMode, type Draft } from '../api';
 import { t } from '../i18n';
 import { useAccounts } from '../hooks/data';
 import { FileIcon } from '../lib/fileIcon';
-import { formatAddress, formatSendAt, formatSize, fullDate } from '../lib/format';
+import { colorFor, formatAddress, formatSendAt, formatSize, fullDate } from '../lib/format';
 import { useNavigate } from 'react-router';
 import { FOLLOW_UP_DAYS } from './FollowUp';
 import { ContactPicker } from './ContactPicker';
@@ -65,6 +65,21 @@ export const useCompose = () => useContext(ComposeContext);
 
 const EDITABLE = new Set(['draft', 'pending', 'failed', 'rejected']);
 
+/** 与服务端 senderOf / buildMail 保持完全一致，确保审阅和展示看到的发件人与实际发出的一致 */
+function senderOf(
+  draft: Pick<Draft, 'fromAddress'>,
+  account: Pick<AccountSummary, 'email' | 'displayName' | 'aliases'> | undefined,
+): { address: string; name: string | null; invalid?: boolean } | null {
+  if (!account) return draft.fromAddress ? { address: draft.fromAddress, name: null, invalid: true } : null;
+  const fallbackName = account.displayName?.trim() || null;
+  if (!draft.fromAddress) return { address: account.email, name: fallbackName };
+  const lower = draft.fromAddress.toLowerCase();
+  if (lower === account.email.toLowerCase()) return { address: account.email, name: fallbackName };
+  const alias = (account.aliases ?? []).find((a) => a.email.toLowerCase() === lower);
+  if (!alias) return { address: draft.fromAddress, name: fallbackName, invalid: true };
+  return { address: alias.email, name: alias.name?.trim() || fallbackName };
+}
+
 /** 不能再编辑的邮件（待发送、发送中、已发送）：按读信的样子展示，不用灰掉的表单 */
 function DraftDetail({ draft, scheduled }: { draft: Draft; scheduled: boolean }) {
   const accounts = useAccounts();
@@ -76,8 +91,10 @@ function DraftDetail({ draft, scheduled }: { draft: Draft; scheduled: boolean })
       : scheduled
         ? { label: t.compose.scheduled, value: t.compose.scheduledValue(formatSendAt(draft.sendAt!), fullDate(draft.sendAt!)) }
         : { label: t.compose.updatedAt, value: fullDate(draft.updatedAt) };
+  const sender = senderOf(draft, account);
+  const fromDisplay = sender ? (sender.name ? `${sender.name} <${sender.address}>` : sender.address) : '-';
   const rows: Array<[string, ReactNode]> = [
-    [t.compose.from, account ? `${account.name} <${account.email}>` : '-'],
+    [t.compose.from, fromDisplay],
     [t.compose.to, list(draft.to) || t.compose.noRecipients],
     ...(draft.cc.length ? ([[t.compose.cc, list(draft.cc)]] as Array<[string, ReactNode]>) : []),
     ...(draft.bcc.length ? ([[t.compose.bcc, list(draft.bcc)]] as Array<[string, ReactNode]>) : []),
@@ -135,6 +152,7 @@ function DraftDetail({ draft, scheduled }: { draft: Draft; scheduled: boolean })
 
 type Values = {
   accountId: number;
+  fromAddress: string | null;
   to: string[];
   cc: string[];
   bcc: string[];
@@ -192,14 +210,31 @@ function RecipientSelect({
   );
 }
 
+function encodeFrom(accountId: number, fromAddress?: string | null) {
+  return fromAddress ? `${accountId}:${fromAddress.toLowerCase()}` : String(accountId);
+}
+
+function decodeFrom(value: string): { accountId: number; fromAddress: string | null } {
+  const idx = value.indexOf(':');
+  if (idx === -1) return { accountId: Number(value), fromAddress: null };
+  return { accountId: Number(value.slice(0, idx)), fromAddress: value.slice(idx + 1) };
+}
+
 /** 发件人：名字和地址相同（或没有名字）时只显示地址，否则地址弱化显示在名字后面 */
-function accountLabel(a: Pick<Account, 'name' | 'email'>) {
-  if (!a.name || a.name.trim().toLowerCase() === a.email.toLowerCase()) return a.email;
+function senderLabel(name: string | null | undefined, email: string, dotColor?: string) {
+  const showName = Boolean(name && name.trim().toLowerCase() !== email.toLowerCase());
   return (
-    <>
-      {a.name}
-      <span className="compose-from-email">{a.email}</span>
-    </>
+    <span className="compose-from-option">
+      {dotColor && <span className="compose-from-dot" style={{ background: dotColor }} />}
+      {showName ? (
+        <>
+          {name}
+          <span className="compose-from-email">{email}</span>
+        </>
+      ) : (
+        email
+      )}
+    </span>
   );
 }
 
@@ -225,6 +260,7 @@ function FieldRow({ label, className, children, extra }: { label: string; classN
 function toBody(v: Partial<Values>) {
   return {
     accountId: v.accountId,
+    fromAddress: v.fromAddress ?? null,
     to: v.to ?? [],
     cc: v.cc ?? [],
     bcc: v.bcc ?? [],
@@ -516,10 +552,34 @@ function ComposeDrawer({
     saved: { icon: <CheckOutlined />, text: t.compose.saved },
     error: { icon: <ExclamationCircleOutlined />, text: t.compose.saveFailed },
   }[saveState];
-  const singleAccount = (accounts.data?.length ?? 0) <= 1;
+  const accountId = (Form.useWatch('accountId', form) as number | undefined) ?? draft?.accountId;
+  const watchedFromAddress = Form.useWatch('fromAddress', form) as string | null | undefined;
+  const currentFromAddress = watchedFromAddress === undefined ? (draft?.fromAddress ?? null) : watchedFromAddress;
+  const fromValue = accountId != null ? encodeFrom(accountId, currentFromAddress) : undefined;
+  const accountList = accounts.data ?? [];
+  const currentAccount = accountList.find((a) => a.id === accountId);
+  const currentSender = currentAccount ? senderOf({ fromAddress: currentFromAddress }, currentAccount) : null;
+  const invalidAlias = Boolean(currentSender?.invalid && currentFromAddress);
+  const showDot = accountList.length > 1 || accountList.some((a) => (a.aliases?.length ?? 0) > 0);
+  const fromOptions: Array<{ value: string; label: ReactNode }> = accountList.flatMap((a) => {
+    const dot = showDot ? (a.color ?? colorFor(a.id)) : undefined;
+    const primary = senderOf({ fromAddress: null }, a)!;
+    const items: Array<{ value: string; label: ReactNode }> = [{ value: encodeFrom(a.id, null), label: senderLabel(primary.name, primary.address, dot) }];
+    for (const alias of a.aliases ?? []) {
+      const s = senderOf({ fromAddress: alias.email }, a)!;
+      items.push({ value: encodeFrom(a.id, s.address), label: senderLabel(s.name, s.address, dot) });
+    }
+    return items;
+  });
+  if (fromValue && currentFromAddress && !fromOptions.some((o) => o.value === fromValue)) {
+    const dot = showDot && currentAccount ? (currentAccount.color ?? colorFor(currentAccount.id)) : undefined;
+    fromOptions.push({ value: fromValue, label: senderLabel(currentSender?.name, currentFromAddress, dot) });
+  }
+  const singleSender = fromOptions.length <= 1;
 
   const alerts = draft && (
     <>
+      {editable && invalidAlias && <Alert type="warning" showIcon title={t.compose.aliasRemovedAlert(currentFromAddress!)} />}
       {draft.status === 'pending' && (
         <Alert type="info" showIcon icon={<RobotOutlined />} title={t.compose.pendingFrom(t.compose.source[draft.source])} description={draft.note || undefined} />
       )}
@@ -661,16 +721,21 @@ function ComposeDrawer({
   );
 
   const fromSelect = (
-    <Form.Item name="accountId" noStyle>
-      <Select
-        variant="borderless"
-        className="compose-from"
-        suffixIcon={singleAccount ? null : undefined}
-        open={singleAccount ? false : undefined}
-        popupMatchSelectWidth={false}
-        options={accounts.data?.map((a) => ({ value: a.id, label: accountLabel(a) }))}
-      />
-    </Form.Item>
+    <Select
+      variant="borderless"
+      className="compose-from"
+      aria-label={t.compose.from}
+      value={fromValue}
+      onChange={(val: string) => {
+        const next = decodeFrom(val);
+        form.setFieldsValue({ accountId: next.accountId, fromAddress: next.fromAddress });
+        markChanged();
+      }}
+      suffixIcon={singleSender ? null : undefined}
+      open={singleSender ? false : undefined}
+      popupMatchSelectWidth={false}
+      options={fromOptions}
+    />
   );
   const recipients = (which: 'to' | 'cc' | 'bcc') => (
     <Form.Item name={which} noStyle>
@@ -737,7 +802,6 @@ function ComposeDrawer({
       </Form.Item>
     );
 
-  const accountId = Form.useWatch('accountId', form) ?? draft?.accountId;
   const sigAccount = adminAccounts.data?.find((a) => a.id === accountId) ?? null;
   const includeSignature = (Form.useWatch('includeSignature', form) as boolean | undefined) ?? draft?.includeSignature ?? true;
   const signature = (
@@ -904,6 +968,7 @@ function ComposeDrawer({
             form={form}
             initialValues={{
               accountId: draft.accountId,
+              fromAddress: draft.fromAddress ?? null,
               to: draft.to.map(formatAddress),
               cc: draft.cc.map(formatAddress),
               bcc: draft.bcc.map(formatAddress),
@@ -917,6 +982,8 @@ function ComposeDrawer({
             }}
             onValuesChange={markChanged}
           >
+            <Form.Item name="accountId" hidden noStyle />
+            <Form.Item name="fromAddress" hidden noStyle />
             <Form.Item name="followUpDays" hidden>
               <InputNumber />
             </Form.Item>

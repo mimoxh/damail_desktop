@@ -25,6 +25,8 @@ const addressList = z.union([z.string(), z.array(addressInput)]);
 
 export const draftFields = z.object({
   accountId: z.number().int().optional(),
+  // 发件地址（必须为发件账户的主邮箱或已配置的发件别名；为空或 null 表示使用主邮箱）
+  fromAddress: z.string().trim().max(320).nullish(),
   to: addressList.optional(),
   cc: addressList.optional(),
   bcc: addressList.optional(),
@@ -141,14 +143,88 @@ function buildReferences(msg: Message) {
   return refs.length > 20 ? [refs[0]!, ...refs.slice(-19)] : refs;
 }
 
+/** 账户的所有自有地址（主邮箱 + 已配置发件别名），全部小写且去重 */
+export function ownAddresses(account: Pick<Account, 'email' | 'aliases'>): string[] {
+  const out = new Set<string>([account.email.toLowerCase()]);
+  for (const a of account.aliases ?? []) {
+    const addr = a.email?.trim().toLowerCase();
+    if (addr) out.add(addr);
+  }
+  return [...out];
+}
+
+export type ResolvedSender = {
+  address: string;
+  name: string | null;
+  /** true 表示草稿记录的发件别名已不在账户配置中（仅用于展示，不能提交或发送） */
+  invalid?: boolean;
+};
+
+/** 计算草稿实际使用的发件人（名称与地址）；发信（buildMail）与展示共用同一口径 */
+export function senderOf(
+  draft: Pick<Draft, 'fromAddress'>,
+  account: Pick<Account, 'email' | 'displayName' | 'aliases'>,
+): ResolvedSender {
+  const fallbackName = account.displayName?.trim() || null;
+  if (!draft.fromAddress) return { address: account.email, name: fallbackName };
+  const lower = draft.fromAddress.toLowerCase();
+  if (lower === account.email.toLowerCase()) return { address: account.email, name: fallbackName };
+  const alias = (account.aliases ?? []).find((a) => a.email.toLowerCase() === lower);
+  if (!alias) return { address: draft.fromAddress, name: fallbackName, invalid: true };
+  return { address: alias.email, name: alias.name?.trim() || fallbackName };
+}
+
+/** 校验并解析发件地址：为空或与主邮箱一致返回 null（使用主地址）；否则必须命中该账户已配置的发件别名 */
+export function resolveSender(account: Pick<Account, 'email' | 'aliases'>, requestedEmail?: string | null): string | null {
+  const trimmed = requestedEmail?.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower === account.email.toLowerCase()) return null;
+  const alias = (account.aliases ?? []).find((a) => a.email.toLowerCase() === lower);
+  if (!alias) {
+    throw new ActionError(
+      L(
+        `发件地址 ${trimmed} 不属于该账户或未在发件别名中配置`,
+        `Sender address ${trimmed} does not belong to this account or is not configured as a sending alias`,
+      ),
+      400,
+    );
+  }
+  return alias.email;
+}
+
 function replyDefaults(msg: Message, mode: DraftMode, account: Account) {
-  const own = account.email.toLowerCase();
-  // 回复自己发出的邮件（在「已发送」里点回复）时，发给原收件人
-  const fromSelf = msg.fromAddress?.toLowerCase() === own;
+  const primary = account.email.toLowerCase();
+  const aliases = account.aliases ?? [];
+  const aliasByLower = new Map(aliases.map((a) => [a.email.toLowerCase(), a]));
+  const own = ownAddresses(account);
+  const ownSet = new Set(own);
+  const msgFrom = msg.fromAddress?.toLowerCase();
+  // 回复自己发出的邮件（主邮箱或任一发件别名）时，发给原收件人
+  const fromSelf = Boolean(msgFrom && ownSet.has(msgFrom));
   const sender: Address[] = msg.replyTo.length ? msg.replyTo : [{ name: msg.fromName ?? undefined, address: msg.fromAddress ?? undefined }];
-  const to = dedupe(fromSelf ? msg.to : sender, [own]);
-  const cc = mode === 'replyAll' ? dedupe([...(fromSelf ? [] : msg.to), ...msg.cc], [own, ...to.map((a) => a.address!)]) : [];
-  return { to, cc, threadId: msg.threadId, inReplyTo: msg.messageId, references: buildReferences(msg) };
+  const to = dedupe(fromSelf ? msg.to : sender, own);
+  const cc = mode === 'replyAll' ? dedupe([...(fromSelf ? [] : msg.to), ...msg.cc], [...own, ...to.map((a) => a.address!)]) : [];
+  // 自动选择发件别名：回复自己发出的邮件优先沿用原发件别名；否则在原邮件 To、Cc 中按顺序找第一个命中的自有地址
+  let matchedAlias: (typeof aliases)[number] | undefined;
+  if (fromSelf) {
+    if (msgFrom && msgFrom !== primary) matchedAlias = aliasByLower.get(msgFrom);
+  } else {
+    for (const addr of [...msg.to, ...msg.cc]) {
+      const lower = addr.address?.toLowerCase();
+      if (!lower || !ownSet.has(lower)) continue;
+      if (lower !== primary) matchedAlias = aliasByLower.get(lower);
+      break;
+    }
+  }
+  return {
+    to,
+    cc,
+    threadId: msg.threadId,
+    inReplyTo: msg.messageId,
+    references: buildReferences(msg),
+    fromAddress: matchedAlias ? matchedAlias.email : null,
+  };
 }
 
 async function uploadDir(draftId: number) {
@@ -225,6 +301,9 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
   if (msg) {
     Object.assign(values, buildQuote(msg, data.mode));
     if (data.mode !== 'forward') Object.assign(values, replyDefaults(msg, data.mode, account));
+  }
+  if (data.fromAddress !== undefined) {
+    values.fromAddress = resolveSender(account, data.fromAddress);
   }
   for (const key of ['to', 'cc', 'bcc'] as const) {
     const list = normalizeAddresses(data[key]);
@@ -342,6 +421,7 @@ export async function listDrafts(auth: AuthContext, opts: { status?: string[]; t
       id: drafts.id,
       accountId: drafts.accountId,
       accountEmail: accounts.email,
+      fromAddress: drafts.fromAddress,
       mode: drafts.mode,
       sourceMessageId: drafts.sourceMessageId,
       threadId: drafts.threadId,
@@ -378,7 +458,24 @@ export async function updateDraft(auth: AuthContext, id: number, patch: DraftPat
   const data = draftFields.parse(patch);
   const set: Partial<typeof drafts.$inferInsert> = { updatedAt: new Date() };
   // 带了发件账户就总是写入（网页保存时提交的是用户看到的账户），不和读到的值比较后省略
-  if (data.accountId) set.accountId = (await loadAccount(auth, data.accountId)).id;
+  const nextAccount = data.accountId ? await loadAccount(auth, data.accountId) : null;
+  const accountChanged = Boolean(nextAccount && nextAccount.id !== d.accountId);
+  if (nextAccount) set.accountId = nextAccount.id;
+  if (data.fromAddress !== undefined) {
+    const trimmed = data.fromAddress?.trim() || null;
+    // 未更换账户且发件地址与草稿当前值一致时，允许继续保存正文/收件人等修改（即使该别名已从账户删除）；提交与发送仍会拦截
+    if (!accountChanged && trimmed && d.fromAddress && trimmed.toLowerCase() === d.fromAddress.toLowerCase()) {
+      set.fromAddress = d.fromAddress;
+    } else {
+      const targetAccount = nextAccount ?? (await loadAccount(auth, d.accountId));
+      set.fromAddress = resolveSender(targetAccount, trimmed);
+    }
+  } else if (accountChanged && d.fromAddress) {
+    // 切换了发件账户但未显式指定 fromAddress：检查原别名在新账户下是否仍有效，否则恢复为新账户主地址
+    const lower = d.fromAddress.toLowerCase();
+    const alias = (nextAccount!.aliases ?? []).find((a) => a.email.toLowerCase() === lower);
+    set.fromAddress = alias && lower !== nextAccount!.email.toLowerCase() ? alias.email : null;
+  }
   if (data.subject !== undefined) set.subject = data.subject;
   if (data.body !== undefined) set.body = data.body;
   // 只改了纯文本正文（例如 Agent 通过 API 修改）时，旧的富文本版本已经过期
@@ -464,6 +561,7 @@ async function checkSendable(d: Draft) {
   if (!d.to.length && !d.cc.length && !d.bcc.length) throw new ActionError(L('请填写收件人', 'Enter at least one recipient'));
   const account = await db.query.accounts.findFirst({ where: eq(accounts.id, d.accountId) });
   if (!account?.smtpHost) throw new ActionError(L('该账户没有配置 SMTP 服务器，无法发信', 'This account has no SMTP server configured and cannot send mail'));
+  if (d.fromAddress) resolveSender(account, d.fromAddress);
 }
 
 /** Agent 提交审批：进入待审批队列，由用户在网页上确认后发送 */
@@ -514,7 +612,12 @@ export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec
   audit(actorOf(auth), d.status === 'pending' ? 'draft.approve' : 'draft.send', {
     accountId: d.accountId,
     target: `draft:${id}`,
-    detail: { to: d.to.map((a) => a.address), subject: d.subject, revision: d.revision },
+    detail: {
+      to: d.to.map((a) => a.address),
+      subject: d.subject,
+      revision: d.revision,
+      ...(d.fromAddress ? { fromAddress: d.fromAddress } : {}),
+    },
   });
   publish(row);
   return row;

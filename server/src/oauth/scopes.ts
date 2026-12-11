@@ -24,7 +24,7 @@ export const OAUTH_SCOPES = {
       return L('整理邮件', 'Organize mail');
     },
     get description() {
-      return L('标记已读 / 星标，归档、移到已删除或其他文件夹，设置跟进提醒。不会永久删除。', 'Mark read / starred, archive, move to Trash or other folders, and set follow-up reminders. Never deletes permanently.');
+      return L('标记已读 / 星标，标记无需回复，归档、移到已删除或其他文件夹，设置跟进提醒。不会永久删除。', 'Mark read / starred, dismiss needs-reply, archive, move to Trash or other folders, and set follow-up reminders. Never deletes permanently.');
     },
   },
   'mail:draft': {
@@ -80,6 +80,7 @@ export const OAUTH_TOOL_SCOPES: Record<string, OAuthScope> = {
   get_draft: 'mail:read',
   mark_emails: 'mail:organize',
   move_emails: 'mail:organize',
+  set_needs_reply: 'mail:organize',
   set_follow_up: 'mail:organize',
   clear_follow_up: 'mail:organize',
   create_draft: 'mail:draft',

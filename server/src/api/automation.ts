@@ -8,14 +8,17 @@ import { L, t } from '../i18n/index.js';
 import { audit } from '../lib/audit.js';
 import { ActionError } from '../services/actions.js';
 import {
+  AI_HEADER_NAME_RE,
   AI_PROVIDERS,
   CATEGORIES,
   categoryLabel,
   channelPrice,
   EFFORTS,
   fetchUpstreamModels,
+  FORBIDDEN_AI_HEADERS,
   getAiConfig,
   getAiSettings,
+  mergeChannelHeaders,
   publicAiSettings,
   saveAiSettings,
   saveAnalysisSettings,
@@ -40,6 +43,40 @@ import { assertRuleScope, createRule, deleteRule, getVisibleRule, listRules, rul
 
 const price = z.number().min(0).max(100_000);
 
+const aiHeadersInput = z
+  .record(z.string(), z.string())
+  .superRefine((obj, ctx) => {
+    const entries = Object.entries(obj);
+    if (entries.length > 30) {
+      ctx.addIssue({ code: 'custom', message: L('自定义请求头最多 30 个', 'At most 30 custom headers allowed') });
+      return;
+    }
+    const seen = new Set<string>();
+    for (const [rawKey, rawVal] of entries) {
+      const k = rawKey.trim();
+      const v = rawVal.trim();
+      if (!k || k.length > 100 || !AI_HEADER_NAME_RE.test(k)) {
+        ctx.addIssue({ code: 'custom', message: L(`请求头名称无效：${k || '(空)'}`, `Invalid header name: ${k || '(empty)'}`) });
+        return;
+      }
+      const lower = k.toLowerCase();
+      if (FORBIDDEN_AI_HEADERS.has(lower)) {
+        ctx.addIssue({ code: 'custom', message: L(`不允许自定义 ${k} 请求头`, `Custom ${k} header is not allowed`) });
+        return;
+      }
+      if (seen.has(lower)) {
+        ctx.addIssue({ code: 'custom', message: L(`请求头 ${k} 重复`, `Duplicate header: ${k}`) });
+        return;
+      }
+      seen.add(lower);
+      if (!v || v.length > 2000 || /[\r\n\0]/.test(v)) {
+        ctx.addIssue({ code: 'custom', message: L(`请求头 ${k} 的值无效`, `Invalid value for header ${k}`) });
+        return;
+      }
+    }
+  })
+  .transform((obj) => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k.trim(), v.trim()])));
+
 const aiChannelInput = z.object({
   id: z.string().trim().min(1).max(64),
   name: z
@@ -55,6 +92,8 @@ const aiChannelInput = z.object({
     .transform((v) => v ?? null),
   // 不传表示保留原来的 Key，传空串表示清除
   apiKey: z.string().trim().optional(),
+  // 自定义 HTTP 请求头；不传表示保留原来的请求头
+  headers: aiHeadersInput.optional(),
   models: z.array(z.string().trim().min(1).max(200)).max(2000).default([]),
   modelsSyncedAt: z.iso
     .datetime()
@@ -98,10 +137,14 @@ async function channelNames() {
   return new Map((await getAiSettings()).channels.map((ch) => [ch.id, ch.name]));
 }
 
-/** 表单里尚未保存的渠道：没填 Key 时用同 id 已保存渠道的 Key */
+/** 表单里尚未保存的渠道：没填 Key 时用同 id 已保存渠道的 Key，敏感请求头维持原值 */
 async function draftChannel(input: z.infer<typeof aiChannelInput>) {
   const saved = (await getAiSettings()).channels.find((ch) => ch.id === input.id);
-  return { ...input, apiKey: input.apiKey || (input.apiKey === '' ? null : (saved?.apiKey ?? null)) };
+  return {
+    ...input,
+    apiKey: input.apiKey || (input.apiKey === '' ? null : (saved?.apiKey ?? null)),
+    headers: mergeChannelHeaders(input.headers, saved?.headers ?? {}),
+  };
 }
 
 const channelInput = z.object({
@@ -160,7 +203,9 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       accountIds,
     });
     const pub = publicAiSettings(saved);
-    audit(actorOf(c.var.auth), 'settings.ai', { detail: { ...pub, channels: pub.channels.map(({ apiKeyHint: _h, ...ch }) => ch) } });
+    audit(actorOf(c.var.auth), 'settings.ai', {
+      detail: { ...pub, channels: pub.channels.map(({ apiKeyHint: _h, headers, ...ch }) => ({ ...ch, headers: Object.keys(headers) })) },
+    });
     return c.json(pub);
   })
   .post('/ai/test', async (c) => {
@@ -173,7 +218,7 @@ export const automationAdminRoutes = new Hono<AppEnv>()
       })
       .parse(await c.req.json());
     const ch = await draftChannel(body.channel);
-    if (!ch.apiKey) return c.json({ ok: false, error: L('请先填写 API Key', 'Enter the API key first') });
+    if (ch.provider === 'anthropic' && !ch.apiKey) return c.json({ ok: false, error: L('请先填写 API Key', 'Enter the API key first') });
     try {
       return c.json({
         ok: true,

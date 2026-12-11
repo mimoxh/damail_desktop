@@ -66,16 +66,35 @@ const TRANSLATE_LANGUAGES = ['简体中文', '繁體中文', 'English', '日本�
 // 页面上编辑中的渠道；apiKey 不传表示不修改，'' 表示清除
 type ChannelDraft = AiChannel & { apiKey?: string };
 
+type HeaderRow = { key?: string; value?: string };
+
 type ChannelForm = {
   name?: string;
   provider: AiProvider;
   baseUrl?: string;
   apiKey?: string;
+  headersList?: HeaderRow[];
   models?: string[];
   prices?: Record<string, Partial<ModelPrice>>;
   priceRate?: number;
   concurrency?: number | null;
 };
+
+const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const FORBIDDEN_HEADERS = new Set([
+  'host',
+  'content-length',
+  'content-type',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'proxy-authorization',
+  'proxy-connection',
+]);
+const SENSITIVE_HEADER_RE = /(?:auth|token|key|secret|cookie|password|credential|signature)/i;
 
 /** 并发限制的预设值 */
 const CONCURRENCY_PRESETS = [1, 2, 3, 5, 10];
@@ -194,6 +213,12 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
   const [syncedAt, setSyncedAt] = useState(channel.modelsSyncedAt);
   const [syncing, setSyncing] = useState(false);
   const [upstream, setUpstream] = useState<{ models: string[]; syncedAt: string } | null>(null);
+  // 记录打开弹窗时各敏感头的脱敏占位值，点进去时全选方便直接替换
+  const maskedHeaders = new Map(
+    Object.entries(channel.headers ?? {})
+      .filter(([k]) => SENSITIVE_HEADER_RE.test(k))
+      .map(([k, v]) => [k.toLowerCase(), v]),
+  );
 
   const draft = (): ChannelDraft => {
     const v = form.getFieldsValue(true) as ChannelForm;
@@ -204,11 +229,18 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
       if (typeof p?.input === 'number' && typeof p.output === 'number')
         prices[m] = { input: p.input, output: p.output, cacheRead: p.cacheRead ?? null, cacheWrite: p.cacheWrite ?? null };
     }
+    const headers: Record<string, string> = {};
+    for (const row of v.headersList ?? []) {
+      const k = row?.key?.trim();
+      const val = row?.value?.trim();
+      if (k && val) headers[k] = val;
+    }
     return {
       ...channel,
       name: v.name?.trim() ?? '',
       provider: v.provider,
       baseUrl: v.baseUrl?.trim() || null,
+      headers,
       models: v.models ?? [],
       modelsSyncedAt: syncedAt,
       prices,
@@ -242,7 +274,15 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
   };
 
   const syncModels = async () => {
-    await form.validateFields(['name', 'baseUrl']);
+    const headerRows = (form.getFieldValue('headersList') as HeaderRow[] | undefined) ?? [];
+    await form.validateFields([
+      'name',
+      'baseUrl',
+      ...headerRows.flatMap((_, idx) => [
+        ['headersList', idx, 'key'],
+        ['headersList', idx, 'value'],
+      ]),
+    ]);
     setSyncing(true);
     try {
       setUpstream(
@@ -277,6 +317,7 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
           baseUrl: channel.baseUrl ?? '',
           // 已保存的 Key 显示成首尾几位加星号
           apiKey: channel.apiKey ?? (channel.hasApiKey ? (channel.apiKeyHint ?? undefined) : undefined),
+          headersList: Object.entries(channel.headers ?? {}).map(([key, value]) => ({ key, value })),
           models: channel.models,
           prices: channel.prices,
           priceRate: channel.priceRate,
@@ -342,6 +383,61 @@ function ChannelModal({ channel, onCancel, onOk }: { channel: ChannelDraft; onCa
               </Button>
             )}
           </Space.Compact>
+        </Form.Item>
+        <Form.Item label={t.aiSettings.headers} tooltip={tip(t.aiSettings.headersTip)} extra={t.aiSettings.headersExtra}>
+          <Form.List name="headersList">
+            {(fields, { add, remove }) => (
+              <Flex vertical gap={8}>
+                {fields.map((field) => (
+                  <Flex key={field.key} gap={8} align="start">
+                    <Form.Item
+                      name={[field.name, 'key']}
+                      style={{ width: 220, marginBottom: 0 }}
+                      rules={[
+                        {
+                          validator: async (_, val?: string) => {
+                            const k = val?.trim() ?? '';
+                            if (!k) throw new Error(t.aiSettings.headerNameRequired);
+                            if (k.length > 100 || !HEADER_NAME_RE.test(k)) throw new Error(t.aiSettings.headerNameInvalid);
+                            const lower = k.toLowerCase();
+                            if (FORBIDDEN_HEADERS.has(lower)) throw new Error(t.aiSettings.headerForbidden);
+                            const rows = (form.getFieldValue('headersList') as HeaderRow[] | undefined) ?? [];
+                            const count = rows.filter((r) => r?.key?.trim().toLowerCase() === lower).length;
+                            if (count > 1) throw new Error(t.aiSettings.headerDuplicate);
+                          },
+                        },
+                      ]}
+                    >
+                      <Input placeholder={t.aiSettings.headerName} autoComplete="off" spellCheck={false} />
+                    </Form.Item>
+                    <Form.Item
+                      name={[field.name, 'value']}
+                      style={{ flex: 1, marginBottom: 0 }}
+                      rules={[{ required: true, whitespace: true, message: t.aiSettings.headerValueRequired }]}
+                    >
+                      <Input
+                        placeholder={t.aiSettings.headerValue}
+                        autoComplete="off"
+                        spellCheck={false}
+                        onFocus={(e) => {
+                          const k = (form.getFieldValue(['headersList', field.name, 'key']) as string | undefined)?.trim().toLowerCase();
+                          if (k && e.target.value && maskedHeaders.get(k) === e.target.value) e.target.select();
+                        }}
+                      />
+                    </Form.Item>
+                    <Button type="text" danger icon={<DeleteOutlined />} aria-label={t.common.delete} onClick={() => remove(field.name)} />
+                  </Flex>
+                ))}
+                {fields.length < 30 && (
+                  <div>
+                    <Button size="small" type="dashed" icon={<PlusOutlined />} onClick={() => add({ key: '', value: '' })}>
+                      {t.aiSettings.addHeader}
+                    </Button>
+                  </div>
+                )}
+              </Flex>
+            )}
+          </Form.List>
         </Form.Item>
         <Form.Item
           label={t.aiSettings.models}
@@ -647,6 +743,7 @@ export function AiSettingsPage() {
                       name: '',
                       provider: 'anthropic',
                       baseUrl: null,
+                      headers: {},
                       models: [],
                       modelsSyncedAt: null,
                       prices: {},

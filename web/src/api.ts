@@ -14,10 +14,14 @@ export type AttachmentMeta = {
 export type LatestRelease = { tag: string; name: string; url: string; publishedAt: string | null; body: string };
 export type UpdateStatus = { enabled: boolean; repo: string; latest: LatestRelease | null; checkedAt: string | null; error: string | null };
 
+export type SendAlias = { email: string; name?: string };
+
 export type AccountSummary = {
   id: number;
   name: string;
   email: string;
+  displayName?: string | null;
+  aliases?: SendAlias[];
   provider: string;
   color: string | null;
   enabled: boolean;
@@ -33,6 +37,8 @@ export type Account = {
   name: string;
   email: string;
   displayName: string | null;
+  /** 已授权的发件别名列表 */
+  aliases: SendAlias[];
   /** 写信时附在正文后的签名 */
   signatureHtml: string | null;
   provider: string;
@@ -83,6 +89,8 @@ export type ThreadSummary = {
   unread: boolean;
   flagged: boolean;
   hasAttachments: boolean;
+  hasNeedsReply?: boolean;
+  hasReplyDismissed?: boolean;
   accountIds: number[];
   insight: InsightBrief | null;
   /** 最新一封的安全检测结果；safe 和还没检测过的不带 */
@@ -152,12 +160,13 @@ export type WaitingInfo = {
 };
 
 export type Priority = 'high' | 'normal' | 'low';
-export type InsightBrief = { category: string; priority: Priority; needsReply: boolean; hasCode: boolean };
+export type InsightBrief = { category: string; priority: Priority; needsReply: boolean; replyDismissed?: boolean; hasCode: boolean };
 export type Insight = {
   category: string;
   priority: Priority;
   summary: string;
   needsReply: boolean;
+  replyDismissed?: boolean;
   extracted: {
     codes: string[];
     amounts: { value: number; currency: string; label?: string }[];
@@ -399,6 +408,7 @@ export type DraftAttachment = { path: string; filename: string; contentType: str
 export type Draft = {
   id: number;
   accountId: number;
+  fromAddress: string | null;
   mode: ComposeMode;
   sourceMessageId: number | null;
   threadId: string | null;
@@ -431,6 +441,7 @@ export type DraftSummary = Pick<
   Draft,
   | 'id'
   | 'accountId'
+  | 'fromAddress'
   | 'mode'
   | 'sourceMessageId'
   | 'threadId'
@@ -506,6 +517,7 @@ export type AiChannel = {
   name: string;
   provider: AiProvider;
   baseUrl: string | null;
+  headers: Record<string, string>;
   models: string[];
   modelsSyncedAt: string | null;
   prices: Record<string, ModelPrice>;
@@ -589,7 +601,19 @@ export type AiStats = {
   byChannel: Array<AiUsageAgg & { key: string | null; name: string | null }>;
 };
 
-export type BatchAction = 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'trash' | 'inbox' | 'junk' | 'move' | 'delete';
+export type BatchAction =
+  | 'read'
+  | 'unread'
+  | 'star'
+  | 'unstar'
+  | 'archive'
+  | 'trash'
+  | 'inbox'
+  | 'junk'
+  | 'move'
+  | 'delete'
+  | 'dismiss_needs_reply'
+  | 'restore_needs_reply';
 
 export class ApiError extends Error {
   constructor(
@@ -622,18 +646,28 @@ export function attachmentUrl(messageId: number, index: number, inline = false) 
   return `/api/v1/messages/${messageId}/attachments/${index}${inline ? '?inline=1' : ''}`;
 }
 
-export type ThreadBatchAction = 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'inbox' | 'trash' | 'delete';
+export type ThreadBatchAction =
+  | 'read'
+  | 'unread'
+  | 'star'
+  | 'unstar'
+  | 'archive'
+  | 'inbox'
+  | 'trash'
+  | 'delete'
+  | 'dismiss_needs_reply'
+  | 'restore_needs_reply';
 
 /** 按会话批量操作，服务端决定每个会话里具体处理哪些邮件 */
 export function threadBatchAction(threadIds: string[], action: ThreadBatchAction) {
-  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string }>('/api/v1/threads/batch', {
+  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string; ids?: number[] }>('/api/v1/threads/batch', {
     method: 'POST',
     body: { threadIds, action },
   });
 }
 
 export function batchAction(ids: number[], action: BatchAction, folderId?: number) {
-  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string }>('/api/v1/messages/batch', {
+  return api<{ updated?: number; moved?: number; deleted?: number; destination?: string; ids?: number[] }>('/api/v1/messages/batch', {
     method: 'POST',
     body: { ids, action, folderId },
   });

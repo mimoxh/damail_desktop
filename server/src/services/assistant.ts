@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import { z } from 'zod';
@@ -7,11 +8,12 @@ import type { AssistantUsage } from '../db/schema.js';
 import { intlLocale, L } from '../i18n/index.js';
 import { prompt } from './catalog.js';
 import { ActionError } from './actions.js';
-import { AiError, CATEGORIES, getAssistantAiConfig, openaiClient, openaiErrorMessage, type AssistantOverride } from './ai.js';
+import { AiError, anthropicClient, CATEGORIES, getAssistantAiConfig, openaiClient, openaiErrorMessage, type AssistantOverride } from './ai.js';
 import { acquireAiSlot, noteAiSuccess, noteRateLimited, parseRetryAfter } from './ai-limit.js';
 import { costOf, recordAiRequest, setAnthropicUsage, setOpenAIResponsesUsage, setOpenAIUsage, type AiUsage } from './ai-usage.js';
 
-type AssistantConfig = Awaited<ReturnType<typeof getAssistantAiConfig>>;
+// session：同一个对话的每一轮用同一个值，供按会话路由的网关（如 OpenCode Go）使用
+type AssistantConfig = Awaited<ReturnType<typeof getAssistantAiConfig>> & { session: string };
 import { ANALYTICS_RANGES, getAnalytics, type AnalyticsRange } from './analytics.js';
 import { createDraft, deleteDraft, listDrafts, submitDraft } from './drafts.js';
 import { getMessage, getStats, getThread, listAccountsWithStats, searchMessages, type MessageDetail } from './mail.js';
@@ -92,6 +94,7 @@ const tools = {
       mode: z.enum(['new', 'reply', 'replyAll', 'forward']),
       source_message_id: z.number().int().optional().describe('回复 / 转发的原邮件 ID'),
       account_id: z.number().int().optional().describe('发件账户 ID；回复时默认用收到原邮件的账户，新邮件必填'),
+      from_address: z.string().optional().describe('发件地址（可选），必须为该账户主邮箱或 list_accounts 中已配置的发件别名'),
       to: z.array(z.string()).optional().describe('收件人，如 ["张三 <a@b.com>"]；回复时可不填'),
       cc: z.array(z.string()).optional(),
       subject: z.string().optional().describe('新邮件必填；回复 / 转发可不填'),
@@ -154,6 +157,7 @@ function emailForModel(m: MessageDetail) {
             priority: m.insight.priority,
             summary: m.insight.summary,
             needsReply: m.insight.needsReply,
+            ...(m.insight.replyDismissed ? { replyDismissed: true } : {}),
             extracted: m.insight.extracted,
           },
         }
@@ -204,7 +208,14 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
       const list = await listAccountsWithStats(scope);
       return {
         summary: L(`${list.length} 个邮箱`, `${list.length} mailboxes`),
-        data: list.map((a) => ({ id: a.id, name: a.name, email: a.email, status: a.status, inboxUnread: a.inboxUnread })),
+        data: list.map((a) => ({
+          id: a.id,
+          name: a.name,
+          email: a.email,
+          ...(a.aliases.length ? { aliases: a.aliases } : {}),
+          status: a.status,
+          inboxUnread: a.inboxUnread,
+        })),
       };
     }
     case 'get_stats':
@@ -232,7 +243,7 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
       const a = tools.draft_email.schema.parse(input);
       const d = await createDraft(
         auth,
-        { mode: a.mode, sourceMessageId: a.source_message_id, accountId: a.account_id, to: a.to, cc: a.cc, subject: a.subject, body: a.body },
+        { mode: a.mode, sourceMessageId: a.source_message_id, accountId: a.account_id, fromAddress: a.from_address, to: a.to, cc: a.cc, subject: a.subject, body: a.body },
         'assistant',
       );
       let submitted;
@@ -256,9 +267,12 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
 
 async function systemPrompt() {
   const now = new Date();
-  const accounts = await db.query.accounts.findMany({ columns: { id: true, name: true, email: true } });
+  const accounts = await db.query.accounts.findMany({ columns: { id: true, name: true, email: true, aliases: true } });
   return prompt('assistant', {
-    accounts: accounts.map((a) => `- id=${a.id} ${a.name} <${a.email}>`).join('\n') || L('（还没有接入邮箱）', '(no mailboxes connected yet)'),
+    accounts:
+      accounts
+        .map((a) => `- id=${a.id} ${a.name} <${a.email}>${a.aliases.length ? ` (${a.aliases.map((x) => x.email).join(', ')})` : ''}`)
+        .join('\n') || L('（还没有接入邮箱）', '(no mailboxes connected yet)'),
     today: new Intl.DateTimeFormat('sv-SE', { timeZone: TZ }).format(now),
     time: new Intl.DateTimeFormat(intlLocale(), { timeZone: TZ, weekday: 'long', hour: '2-digit', minute: '2-digit' }).format(now),
     tz: TZ,
@@ -288,8 +302,18 @@ function addRound(t: Totals, c: AssistantConfig, usage: AiUsage, started: number
   else t.cost = (t.cost ?? 0) + cost;
 }
 
-export async function runAssistant(auth: AuthContext, history: ChatTurn[], emit: Emit, signal: AbortSignal, override?: AssistantOverride) {
-  const c = await getAssistantAiConfig(override);
+export async function runAssistant(
+  auth: AuthContext,
+  history: ChatTurn[],
+  emit: Emit,
+  signal: AbortSignal,
+  override?: AssistantOverride,
+  opts: { conversationId?: number } = {},
+) {
+  const c: AssistantConfig = {
+    ...(await getAssistantAiConfig(override)),
+    session: `assistant:${opts.conversationId ?? randomUUID()}`,
+  };
   if (!c.enabled) throw new AiError(L('AI 未启用，请先在「模型配置」里配置模型', 'AI is not enabled. Configure a model under Models first'));
   emit({ type: 'model', model: c.model, channelName: c.channelName });
   const system = await systemPrompt();
@@ -326,8 +350,7 @@ async function execTool(auth: AuthContext, id: string, name: string, input: unkn
 }
 
 async function loopAnthropic(c: AssistantConfig, auth: AuthContext, system: string, turns: ChatTurn[], emit: Emit, signal: AbortSignal, totals: Totals) {
-  if (!c.apiKey) throw new AiError(L('未配置 API Key', 'No API key configured'));
-  const client = new Anthropic({ apiKey: c.apiKey, baseURL: c.baseUrl || undefined, timeout: 120_000, maxRetries: 2 });
+  const client = anthropicClient(c, { session: c.session });
   const defs: Anthropic.Tool[] = Object.entries(tools).map(([name, t]) => ({
     name,
     description: t.description,
@@ -442,7 +465,7 @@ type CompatDelta = OpenAI.Chat.Completions.ChatCompletionChunk.Choice.Delta & {
 };
 
 async function loopOpenAI(c: AssistantConfig, auth: AuthContext, system: string, turns: ChatTurn[], emit: Emit, signal: AbortSignal, totals: Totals) {
-  const client = openaiClient(c);
+  const client = openaiClient(c, { session: c.session });
   const defs: OpenAI.Chat.Completions.ChatCompletionTool[] = Object.entries(tools).map(([name, t]) => ({
     type: 'function',
     function: { name, description: t.description, parameters: z.toJSONSchema(t.schema) as Record<string, unknown> },
@@ -548,7 +571,7 @@ async function loopOpenAI(c: AssistantConfig, auth: AuthContext, system: string,
 }
 
 async function loopOpenAIResponses(c: AssistantConfig, auth: AuthContext, system: string, turns: ChatTurn[], emit: Emit, signal: AbortSignal, totals: Totals) {
-  const client = openaiClient(c);
+  const client = openaiClient(c, { session: c.session });
   const defs: OpenAI.Responses.FunctionTool[] = Object.entries(tools).map(([name, t]) => ({
     type: 'function',
     name,

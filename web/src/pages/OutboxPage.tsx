@@ -95,7 +95,7 @@ export function OutboxPage() {
                   <div style={{ minWidth: 0, maxWidth: 480 }}>
                     <Flex align="center" gap={6}>
                       <Typography.Text type="secondary" ellipsis style={{ minWidth: 0, fontSize: 12 }}>
-                        {d.accountEmail} → {recipients(d)}
+                        {d.fromAddress || d.accountEmail} → {recipients(d)}
                       </Typography.Text>
                       <Tag style={{ flex: 'none', marginInlineEnd: 0, fontSize: 11, lineHeight: '18px' }}>{t.outbox.source[d.source] ?? d.source}</Tag>
                     </Flex>

@@ -119,7 +119,7 @@ function testCondition(c: Rule['conditions'][number], { message: m, insight, lab
       actual = insight!.priority;
       break;
     case 'needs_reply':
-      actual = insight!.needsReply;
+      actual = insight!.needsReply && !insight!.replyDismissedAt;
       break;
     case 'has_code':
       actual = insight!.extracted.codes.length > 0;

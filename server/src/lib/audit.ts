@@ -81,6 +81,8 @@ export function sanitize(value: unknown, depth = 0): unknown {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>).slice(0, 40)) {
       if (SECRET.test(k)) out[k] = v === undefined || v === null || v === '' ? v : '[已隐藏]';
+      else if (k.toLowerCase() === 'headers' && v && typeof v === 'object' && !Array.isArray(v))
+        out[k] = Object.keys(v as Record<string, unknown>).slice(0, 40);
       else if (CONTENT.test(k) && v !== null && v !== undefined)
         out[k] = typeof v === 'string' ? `[${v.length} 字]` : Array.isArray(v) ? `[${v.length} 项]` : '[已省略]';
       else out[k] = sanitize(v, depth + 1);

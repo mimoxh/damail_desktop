@@ -876,6 +876,27 @@ body,
 .report-row:hover {
   background: var(--ant-color-fill-quaternary);
 }
+.overview-row-action.ant-btn {
+  flex: none;
+  opacity: 0;
+  color: var(--ant-color-text-tertiary);
+  transition:
+    opacity 0.15s,
+    color 0.15s;
+}
+.report-row:hover .overview-row-action.ant-btn,
+.report-row:focus-within .overview-row-action.ant-btn,
+.overview-row-action.ant-btn.ant-btn-loading {
+  opacity: 1;
+}
+.overview-row-action.ant-btn:hover {
+  color: var(--ant-color-primary);
+}
+@media (hover: none) {
+  .overview-row-action.ant-btn {
+    opacity: 1;
+  }
+}
 
 .dash-grid {
   display: grid;
@@ -3947,6 +3968,18 @@ a.app-logo:focus-visible {
 }
 .compose-subject.ant-input {
   font-weight: 500;
+}
+.compose-from-option {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.compose-from-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  margin-inline-end: 8px;
 }
 .compose-from-email {
   margin-inline-start: 6px;

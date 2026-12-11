@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { actorOf, requireAuth, requireScope, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { audit, skipRequestAudit } from '../lib/audit.js';
-import { ActionError, deleteMessages, moveMessages, setFlags, threadMessageIds } from '../services/actions.js';
+import { ActionError, deleteMessages, moveMessages, setFlags, setReplyDismissed, threadMessageIds } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { labelNames, listLabels, setMessageLabels, setThreadLabels } from '../services/labels.js';
 import { listCategories } from '../services/catalog.js';
@@ -48,13 +48,26 @@ import { enqueue } from '../services/jobs.js';
 
 const batchAction = z.object({
   ids: z.array(z.number().int()).min(1).max(1000),
-  action: z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'trash', 'inbox', 'junk', 'move', 'delete']),
+  action: z.enum([
+    'read',
+    'unread',
+    'star',
+    'unstar',
+    'archive',
+    'trash',
+    'inbox',
+    'junk',
+    'move',
+    'delete',
+    'dismiss_needs_reply',
+    'restore_needs_reply',
+  ]),
   folderId: z.number().int().optional(),
 });
 
 const threadBatch = z.object({
   threadIds: z.array(z.string().min(1)).min(1).max(500),
-  action: z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'trash', 'delete']),
+  action: z.enum(['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'trash', 'delete', 'dismiss_needs_reply', 'restore_needs_reply']),
 });
 
 const FLAG_ACTIONS = {
@@ -238,7 +251,11 @@ export const v1Routes = new Hono<AppEnv>()
     if (action in FLAG_ACTIONS && c.var.auth.kind === 'session') skipRequestAudit();
     let result: object;
     if (action in FLAG_ACTIONS) result = await setFlags(scope, ids, FLAG_ACTIONS[action as keyof typeof FLAG_ACTIONS]);
-    else if (action === 'delete') result = await deleteMessages(scope, ids);
+    else if (action === 'dismiss_needs_reply' || action === 'restore_needs_reply') {
+      const res = await setReplyDismissed(scope, ids, action === 'dismiss_needs_reply');
+      audit(actorOf(c.var.auth), `messages.${action}`, { detail: { ids: res.ids } });
+      return c.json(res);
+    } else if (action === 'delete') result = await deleteMessages(scope, ids);
     else if (action === 'move') {
       if (!folderId) throw new ActionError(L('move 需要提供 folderId', 'move requires folderId'));
       result = await moveMessages(scope, ids, { folderId });
@@ -295,10 +312,14 @@ export const v1Routes = new Hono<AppEnv>()
     const scope = c.var.auth.scope;
     const ids = await threadMessageIds(scope, threadIds, action);
     if (action in FLAG_ACTIONS && c.var.auth.kind === 'session') skipRequestAudit();
-    if (!ids.length) return c.json({ updated: 0, moved: 0 });
+    if (!ids.length) return c.json({ updated: 0, moved: 0, ids: [] });
     let result: object;
     if (action in FLAG_ACTIONS) result = await setFlags(scope, ids, FLAG_ACTIONS[action as keyof typeof FLAG_ACTIONS]);
-    else {
+    else if (action === 'dismiss_needs_reply' || action === 'restore_needs_reply') {
+      const res = await setReplyDismissed(scope, ids, action === 'dismiss_needs_reply');
+      audit(actorOf(c.var.auth), `messages.${action}`, { detail: { ids: res.ids, threadIds } });
+      result = res;
+    } else {
       result = action === 'delete' ? await deleteMessages(scope, ids) : await moveMessages(scope, ids, action as 'archive' | 'inbox' | 'trash');
       audit(actorOf(c.var.auth), `messages.${action}`, { detail: { ids, threadIds } });
     }

@@ -30,6 +30,7 @@ const zh = {
   allAccounts: '全部邮箱',
   someAccounts: '指定邮箱',
   pickOne: '至少选择一个邮箱',
+  aliasCount: (n: number) => `+${n} 别名`,
 };
 
 const en: typeof zh = {
@@ -63,6 +64,7 @@ const en: typeof zh = {
   allAccounts: 'All accounts',
   someAccounts: 'Selected accounts',
   pickOne: 'Select at least one account',
+  aliasCount: (n: number) => `+${n} ${n === 1 ? 'alias' : 'aliases'}`,
 };
 
 export default { zh, en };

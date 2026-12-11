@@ -196,11 +196,11 @@ export async function collectReportData(start: Date, until: Date, prevStart: Dat
     WHERE i.priority = 'high' AND i.category NOT IN ('verification', 'spam', 'marketing')
     ORDER BY recv.date DESC LIMIT 10`);
 
-  // 待回复：周期内收到、AI 判断需要回复、还没回复、仍在收件箱
+  // 待回复：周期内收到、AI 判断需要回复、未被标记为无需回复、还没回复、仍在收件箱
   const needsReply = await rows<ItemRow>(sql`
     WITH ${recv}
     SELECT recv.*, i.summary FROM recv JOIN message_insights i ON i.message_id = recv.id
-    WHERE i.needs_reply AND NOT recv.answered AND recv.in_inbox
+    WHERE i.needs_reply AND i.reply_dismissed_at IS NULL AND NOT recv.answered AND recv.in_inbox
     ORDER BY recv.date DESC LIMIT 10`);
 
   const bills = await rows<ItemRow & { amounts: Array<{ value: number; currency: string; label: string }> | null; due_date: string | null }>(sql`

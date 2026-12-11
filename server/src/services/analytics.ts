@@ -26,8 +26,8 @@ export async function getAnalytics(days: AnalyticsRange) {
     SELECT count(*) AS received,
            count(DISTINCT lower(from_address)) AS senders,
            count(i.message_id) AS analyzed,
-           count(*) FILTER (WHERE i.needs_reply) AS needs_reply,
-           count(*) FILTER (WHERE i.needs_reply AND recv.answered) AS replied
+           count(*) FILTER (WHERE i.needs_reply AND i.reply_dismissed_at IS NULL) AS needs_reply,
+           count(*) FILTER (WHERE i.needs_reply AND i.reply_dismissed_at IS NULL AND recv.answered) AS replied
     FROM recv LEFT JOIN message_insights i ON i.message_id = recv.id`);
   const [prev] = await rows<{ n: string }>(sql`WITH ${receivedCte(prevStart, start)} SELECT count(*) AS n FROM recv`);
   const [sentTotal] = await rows<{ n: string }>(sql`WITH ${sent} SELECT count(*) AS n FROM sent`);

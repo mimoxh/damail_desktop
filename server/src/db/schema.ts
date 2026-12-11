@@ -4,6 +4,8 @@ import type { I18n } from '../i18n/context.js';
 import type { AiPhishing, AuthResult, RuleSignal, SecurityLink, SecurityVerdict } from '../lib/phishing.js';
 
 export type Address = { name?: string; address?: string };
+/** 账户下已授权的发件别名（如 Gmail「用此地址发送邮件」、Outlook / iCloud 别名） */
+export type SendAlias = { email: string; name?: string };
 export type AttachmentMeta = {
   index: number;
   filename: string | null;
@@ -133,6 +135,8 @@ export const accounts = pgTable('accounts', {
   email: text().notNull(),
   // 发信时的发件人名称
   displayName: text(),
+  // 授权发件别名列表（每个邮箱可配置多个，写信 / 回复时选择）
+  aliases: jsonb().$type<SendAlias[]>().notNull().default([]),
   provider: text().notNull().default('custom'),
   color: text(),
   imapHost: text().notNull(),
@@ -272,6 +276,8 @@ export const drafts = pgTable(
     accountId: integer()
       .notNull()
       .references(() => accounts.id, { onDelete: 'cascade' }),
+    // 发件别名地址；为 null 时使用发件账户的主地址
+    fromAddress: text(),
     // new | reply | replyAll | forward
     mode: text().notNull().default('new'),
     sourceMessageId: bigint({ mode: 'number' }).references(() => messages.id, { onDelete: 'set null' }),
@@ -378,6 +384,8 @@ export const messageInsights = pgTable(
     priority: text().notNull(),
     summary: text().notNull(),
     needsReply: boolean().notNull().default(false),
+    // 用户手动标记为「无需回复」的时间；与 AI 判断的 needsReply 分开存，重新分析不会覆盖它
+    replyDismissedAt: timestamp({ withTimezone: true }),
     extracted: jsonb().$type<Extracted>().notNull(),
     // 安全检测选了 AI 或规则 + AI 时，AI 在同一次分析里给出的钓鱼判断；只用规则时为 null
     phishing: jsonb().$type<AiPhishing>(),

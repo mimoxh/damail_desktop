@@ -114,7 +114,10 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
     sql`EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ${messages.id} AND NOT ml.removed AND EXISTS (SELECT 1 FROM jsonb_each(l.i18n) e WHERE lower(e.value->>'name') = lower(${name})))`;
   for (const v of q.label) conds.push(hasLabel(v));
   for (const v of q.notLabel) conds.push(sql`NOT ${hasLabel(v)}`);
-  if (q.needsReply !== undefined) conds.push(sql`(coalesce(${messageInsights.needsReply}, false) AND NOT ${isDangerousSql()}) = ${q.needsReply}`);
+  if (q.needsReply !== undefined)
+    conds.push(
+      sql`(coalesce(${messageInsights.needsReply}, false) AND ${messageInsights.replyDismissedAt} IS NULL AND NOT ${isDangerousSql()}) = ${q.needsReply}`,
+    );
   if (q.hasCode !== undefined) {
     conds.push(sql`(coalesce(jsonb_array_length(${messageInsights.extracted}->'codes'), 0) > 0 AND NOT ${isDangerousSql()}) = ${q.hasCode}`);
   }
@@ -261,6 +264,9 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
   const allThreadIds = [...threadIds, ...rows.flatMap((r) => r.copy_threads ?? [])];
   const latestIds = rows.map((r) => Number(r.latest_id));
 
+  const mode = await securityMode();
+  const isDangerous2 = sql`coalesce(${riskCondSql(mode, 'dangerous', sql`m2.id`, sql`i2.phishing`)}, false)`;
+
   const [latest, aggregates, threadLabels] = await Promise.all([
     db
       .select({ m: messages, insight: messageInsights })
@@ -273,6 +279,8 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
       unread: boolean;
       flagged: boolean;
       has_attachments: boolean;
+      has_needs_reply: boolean;
+      has_reply_dismissed: boolean;
       participants: string[];
       account_ids: number[];
     }>(sql`
@@ -281,9 +289,12 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
              bool_or(NOT m2.seen) AS unread,
              bool_or(m2.flagged) AS flagged,
              bool_or(m2.has_attachments) AS has_attachments,
+             bool_or(coalesce(i2.needs_reply, false) AND i2.reply_dismissed_at IS NULL AND NOT ${isDangerous2}) AS has_needs_reply,
+             bool_or(coalesce(i2.needs_reply, false) AND i2.reply_dismissed_at IS NOT NULL AND NOT ${isDangerous2}) AS has_reply_dismissed,
              (array_agg(DISTINCT coalesce(nullif(m2.from_name, ''), m2.from_address)))[1:4] AS participants,
              array_agg(DISTINCT m2.account_id) AS account_ids
       FROM messages m2
+      LEFT JOIN message_insights i2 ON i2.message_id = m2.id
       WHERE m2.thread_id = ANY(${sql.param(allThreadIds)}::text[]) ${scopeCond}
       GROUP BY m2.thread_id
     `),
@@ -313,6 +324,8 @@ async function hydrateThreads(rows: { thread_id: string; last_date: Date; latest
       unread: (agg?.unread ?? !m.seen) || copies.some((c) => c.unread),
       flagged: (agg?.flagged ?? m.flagged) || copies.some((c) => c.flagged),
       hasAttachments: agg?.has_attachments ?? m.hasAttachments,
+      hasNeedsReply: Boolean(agg?.has_needs_reply) || copies.some((c) => c.has_needs_reply),
+      hasReplyDismissed: Boolean(agg?.has_reply_dismissed) || copies.some((c) => c.has_reply_dismissed),
       accountIds: [...new Set([...(agg?.account_ids ?? [m.accountId]), ...copies.flatMap((c) => c.account_ids)])],
       // 其他邮箱里同一封邮件的会话：在全部邮箱视图里对这一条的操作（已读、星标、归档、删除）也作用到它们
       ...(r.copy_threads?.length ? { copyThreadIds: r.copy_threads } : {}),
@@ -377,16 +390,25 @@ export function inScope(scope: Scope, accountId: number) {
 /** 列表里只带标签需要的字段 */
 function briefInsight(i: MessageInsight | null) {
   if (!i) return null;
-  return { category: i.category, priority: i.priority, needsReply: i.needsReply, hasCode: i.extracted.codes.length > 0 };
+  const dismissed = Boolean(i.replyDismissedAt);
+  return {
+    category: i.category,
+    priority: i.priority,
+    needsReply: i.needsReply && !dismissed,
+    replyDismissed: i.needsReply && dismissed,
+    hasCode: i.extracted.codes.length > 0,
+  };
 }
 
 function fullInsight(i: MessageInsight | null) {
   if (!i) return null;
+  const dismissed = Boolean(i.replyDismissedAt);
   return {
     category: i.category,
     priority: i.priority,
     summary: i.summary,
-    needsReply: i.needsReply,
+    needsReply: i.needsReply && !dismissed,
+    replyDismissed: i.needsReply && dismissed,
     extracted: i.extracted,
     model: i.model,
     createdAt: i.createdAt,
@@ -585,6 +607,8 @@ export async function listAccountsWithStats(scope: Scope) {
       id: accounts.id,
       name: accounts.name,
       email: accounts.email,
+      displayName: accounts.displayName,
+      aliases: accounts.aliases,
       provider: accounts.provider,
       color: accounts.color,
       enabled: accounts.enabled,

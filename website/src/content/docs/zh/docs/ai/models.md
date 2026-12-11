@@ -17,6 +17,7 @@ DaMail 的 AI 功能**默认关闭**，也不依赖任何 DaMail 自己的云服
 | 服务商 | **Anthropic**、**OpenAI Chat** 或 **OpenAI Responses** |
 | 接口地址 | Anthropic 官方接口留空，也可以填兼容 Anthropic 协议的代理地址；OpenAI 接口必填，DaMail 会调用 `{接口地址}/chat/completions`（OpenAI Chat）或 `{接口地址}/responses`（OpenAI Responses），以及 `{接口地址}/models` |
 | API Key | 加密保存在你的数据库里，页面上只显示首尾几位 |
+| 请求头 | 可选，发往上游模型接口时附带的额外 HTTP 请求头（如 OpenRouter 的 `HTTP-Referer` / `X-Title`、Cloudflare AI Gateway 的 `cf-aig-authorization` 等）。加密保存在数据库里，审计日志不记录请求头的值；含 `Auth`、`Token`、`Key`、`Secret` 等敏感名称的值保存后脱敏显示 |
 | 可用模型 | 点「同步上游」拉取模型列表后勾选要用的，或者直接输入模型名添加 |
 | 模型价格 | 美元 / 百万 tokens，只用来统计费用，可以点「填充参考价格」；中转站按官方价打折时填**倍率** |
 | 并发限制 | 这个渠道同时最多发几个请求，默认最多 10 个。经常遇到 429 时设为 1～2 |
@@ -28,11 +29,18 @@ DaMail 的 AI 功能**默认关闭**，也不依赖任何 DaMail 自己的云服
 | 服务商 | 服务商类型 | 接口地址 |
 |---|---|---|
 | Anthropic Claude | Anthropic | 留空 |
+| OpenAI | OpenAI Responses / OpenAI Chat | `https://api.openai.com/v1` |
 | DeepSeek | OpenAI Chat | `https://api.deepseek.com` |
 | 通义千问（百炼） | OpenAI Chat | `https://dashscope.aliyuncs.com/compatible-mode/v1` |
 | Moonshot（Kimi） | OpenAI Chat | `https://api.moonshot.cn/v1` |
-| OpenAI | OpenAI Responses / OpenAI Chat | `https://api.openai.com/v1` |
+| 智谱 GLM | OpenAI Chat | `https://open.bigmodel.cn/api/paas/v4` |
+| OpenRouter | OpenAI Chat | `https://openrouter.ai/api/v1` |
+| Google Gemini | OpenAI Chat | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | 本地 Ollama | OpenAI Chat | `http://<Ollama 所在主机>:11434/v1` |
+
+:::note[OpenCode Go]
+接口地址指向 `opencode.ai` 时，DaMail 会自动带上 `x-opencode-session` 请求头（AI 助手每个对话一个，后台任务按任务类型各一个），并以 `User-Agent: DaMail` 标识自己，不需要手动配置；请求头里填了同名的头时以你填的为准。
+:::
 
 :::note[本地模型]
 DaMail 跑在容器里时，`localhost` 指的是容器自己。Ollama 装在宿主机上时，填宿主机的局域网地址，或者在 Compose 里给 damail 服务配置 `extra_hosts: ["host.docker.internal:host-gateway"]` 后填 `http://host.docker.internal:11434/v1`。模型需要能稳定输出 JSON，参数太小的模型分类效果会比较差。

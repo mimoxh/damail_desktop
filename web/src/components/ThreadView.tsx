@@ -84,12 +84,14 @@ function MessageCard({
   onToggle,
   onCompose,
   onContextMenu,
+  needsReplyAction,
 }: {
   message: MessageDetail;
   expanded: boolean;
   onToggle: () => void;
   onCompose: (mode: ComposeMode) => void;
   onContextMenu: (e: ReactMouseEvent) => void;
+  needsReplyAction?: { loading: boolean; setDismissed: (dismissed: boolean) => void };
 }) {
   const { token } = theme.useToken();
   const name = message.from.name || message.from.address || t.reader.unknownSender;
@@ -206,7 +208,7 @@ function MessageCard({
           {message.truncated && <Alert type="warning" showIcon icon={<WarningOutlined />} title={t.reader.truncated} style={{ marginBottom: 8 }} />}
           <MessageLabels messageId={message.id} threadId={message.threadId} labels={message.labels ?? []} />
           {message.security && <SecurityBanner security={message.security} />}
-          {message.insight && <InsightCard insight={message.insight} linkable reanalyze={reanalyze} />}
+          {message.insight && <InsightCard insight={message.insight} linkable reanalyze={reanalyze} needsReplyAction={needsReplyAction} />}
           {tr.showing ? (
             <TranslationView
               message={message}
@@ -340,7 +342,11 @@ export function ThreadView({
     setActing(action);
     try {
       const [res] = await Promise.all([ids.length ? batchAction(ids, action) : null, copies.length && threadBatchAction(copies, action as ThreadBatchAction)]);
-      await Promise.all([qc.invalidateQueries({ queryKey: ['threads'] }), qc.invalidateQueries({ queryKey: ['thread', threadId] })]);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['threads'] }),
+        qc.invalidateQueries({ queryKey: ['thread', threadId] }),
+        ...(action === 'dismiss_needs_reply' || action === 'restore_needs_reply' ? [qc.invalidateQueries({ queryKey: ['analytics'] })] : []),
+      ]);
       if (done) {
         message.success(res?.destination ? `${done}（${res.destination}）` : done);
         onDone?.();
@@ -349,6 +355,25 @@ export function ThreadView({
     } catch (e) {
       message.error((e as Error).message);
       return false;
+    } finally {
+      setActing(null);
+    }
+  };
+
+  const setReplyDismissed = async (messageId: number, dismissed: boolean) => {
+    const action: BatchAction = dismissed ? 'dismiss_needs_reply' : 'restore_needs_reply';
+    const key = `reply:${messageId}`;
+    setActing(key);
+    try {
+      await batchAction([messageId], action);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['threads'] }),
+        qc.invalidateQueries({ queryKey: ['thread', threadId] }),
+        qc.invalidateQueries({ queryKey: ['analytics'] }),
+      ]);
+      message.success(dismissed ? t.insight.markedNoReplyNeeded : t.insight.restoredNeedsReply);
+    } catch (e) {
+      message.error((e as Error).message);
     } finally {
       setActing(null);
     }
@@ -464,6 +489,7 @@ export function ThreadView({
             key={m.id}
             message={m}
             onCompose={(mode) => compose({ mode, sourceMessageId: m.id })}
+            needsReplyAction={{ loading: acting === `reply:${m.id}`, setDismissed: (d) => void setReplyDismissed(m.id, d) }}
             onContextMenu={(e) => {
               if (e.shiftKey) return;
               e.preventDefault();

@@ -15,6 +15,7 @@ import {
   StarOutlined,
   TagOutlined,
   TeamOutlined,
+  UndoOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { App, theme, type MenuProps } from 'antd';
@@ -64,6 +65,8 @@ export function ThreadContextMenu({
   const one = threads[0]!;
   const anyUnread = threads.some((x) => x.unread);
   const anyUnstarred = threads.some((x) => !x.flagged);
+  const anyNeedsReply = threads.some((x) => x.hasNeedsReply || x.insight?.needsReply);
+  const anyReplyDismissed = !anyNeedsReply && threads.some((x) => x.hasReplyDismissed || x.insight?.replyDismissed);
   const refresh = () => Promise.all(['threads', 'thread', 'stats', 'labels'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
 
   // 标签：全部会话都有才打勾；点一下全部加上，再点全部去掉
@@ -102,6 +105,11 @@ export function ThreadContextMenu({
     anyUnstarred
       ? { key: 'star', label: t.threads.star, icon: <StarOutlined /> }
       : { key: 'unstar', label: t.threads.unstar, icon: <StarFilled style={{ color: token.colorWarning }} /> },
+    ...(anyNeedsReply
+      ? [{ key: 'dismiss_needs_reply', label: t.threads.ctx.dismissNeedsReply, icon: <CheckOutlined /> }]
+      : anyReplyDismissed
+        ? [{ key: 'restore_needs_reply', label: t.threads.ctx.restoreNeedsReply, icon: <UndoOutlined /> }]
+        : []),
     { key: 'labels', label: t.threads.ctx.labels, icon: <TagOutlined />, children: labelItems },
     // 跟进提醒只针对自己发出、在等回复的邮件（「等回复」列表里的会话）
     ...(waiting
@@ -171,7 +179,8 @@ export function ThreadContextMenu({
   const onClick = (key: string) => {
     if (key === 'open') return onOpen(one.threadId);
     if (key === 'reply' || key === 'replyAll' || key === 'forward') return compose({ mode: key, sourceMessageId: one.latestMessageId });
-    if (['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'trash', 'delete'].includes(key)) return runBatch(key as ThreadBatchAction, ids);
+    if (['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'trash', 'delete', 'dismiss_needs_reply', 'restore_needs_reply'].includes(key))
+      return runBatch(key as ThreadBatchAction, ids);
     if (key === 'labels:manage') return navigate('/ai/labels');
     if (key.startsWith('label:')) return void setLabel(Number(key.slice(6)));
     if (key.startsWith('fu:')) return void followUp(key.slice(3));

@@ -11,6 +11,16 @@ function subKey(purpose: string): Buffer {
 // 派生标签沿用项目改名（MailHub → DaMail）前的名字：改了会导致已加密保存的邮箱凭证无法解密，不能修改
 const encKey = subKey('mailhub:secrets');
 const sessionKey = subKey('mailhub:session');
+const stableIdKey = subKey('mailhub:stable-id');
+
+/** 由 scope 派生稳定的 UUID 形式 ID：同一实例同一 scope 始终相同，不同实例互不相同，反推不出 scope */
+export function stableUuid(scope: string): string {
+  const h = createHmac('sha256', stableIdKey).update(scope).digest().subarray(0, 16);
+  h[6] = (h[6]! & 0x0f) | 0x40;
+  h[8] = (h[8]! & 0x3f) | 0x80;
+  const x = h.toString('hex');
+  return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
 
 /** AES-256-GCM 加密，输出 base64(iv | tag | ciphertext) */
 export function encryptSecret(plain: string): string {

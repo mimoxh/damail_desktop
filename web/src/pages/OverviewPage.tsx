@@ -1,10 +1,10 @@
-import { EditOutlined, RightOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Flex, Skeleton, Typography, theme } from 'antd';
+import { CheckOutlined, EditOutlined, RightOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Alert, App, Button, Card, Flex, Skeleton, Tooltip, Typography, theme } from 'antd';
 import dayjs from 'dayjs';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
-import { api, type Report, type ReportSummary, type ThreadSummary } from '../api';
+import { api, batchAction, threadBatchAction, withCopies, type Report, type ReportSummary, type ThreadSummary } from '../api';
 import { useCompose } from '../components/Compose';
 import { SenderAvatar } from '../components/SenderAvatar';
 import { useAccounts, usePendingDrafts, useStats } from '../hooks/data';
@@ -37,12 +37,62 @@ export function OverviewPage({ username }: { username: string }) {
   const navigate = useNavigate();
   const compose = useCompose();
   const { token } = theme.useToken();
+  const { message } = App.useApp();
+  const qc = useQueryClient();
+  const [dismissing, setDismissing] = useState<string | null>(null);
   const stats = useStats();
   const pending = usePendingDrafts();
   const accounts = useAccounts();
   const needsReply = useThreads('inbox', NEEDS_REPLY_Q);
   const important = useThreads('important', 'is:unread');
   const report = useLatestDaily();
+
+  const invalidateNeedsReply = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ['threads'] }),
+      qc.invalidateQueries({ queryKey: ['thread'] }),
+      qc.invalidateQueries({ queryKey: ['analytics'] }),
+    ]);
+
+  const dismissNeedsReply = async (th: ThreadSummary) => {
+    const ids = withCopies([th]);
+    setDismissing(th.threadId);
+    try {
+      const res = await threadBatchAction(ids, 'dismiss_needs_reply');
+      const changedIds = res.ids ?? [];
+      await invalidateNeedsReply();
+      const key = `dismiss-needs-reply-${th.threadId}`;
+      message.success({
+        key,
+        duration: 5,
+        content: (
+          <Flex align="center" gap={8} style={{ display: 'inline-flex' }}>
+            <span>{t.overview.dismissedNeedsReply}</span>
+            {changedIds.length > 0 && (
+              <Typography.Link
+                onClick={async () => {
+                  message.destroy(key);
+                  try {
+                    await batchAction(changedIds, 'restore_needs_reply');
+                    await invalidateNeedsReply();
+                    message.success(t.overview.restoredNeedsReply);
+                  } catch (err) {
+                    message.error((err as Error).message);
+                  }
+                }}
+              >
+                {t.overview.undo}
+              </Typography.Link>
+            )}
+          </Flex>
+        ),
+      });
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setDismissing(null);
+    }
+  };
 
   const st = stats.data;
   const broken = (accounts.data ?? []).filter((a) => a.status === 'error');
@@ -133,6 +183,22 @@ export function OverviewPage({ username }: { username: string }) {
           more={`/mail?view=inbox&q=${encodeURIComponent(NEEDS_REPLY_Q)}`}
           view="inbox"
           empty={t.overview.needsReplyEmpty}
+          renderAction={(th) => (
+            <Tooltip title={t.overview.dismissNeedsReply}>
+              <Button
+                size="small"
+                type="text"
+                className="overview-row-action"
+                icon={<CheckOutlined />}
+                loading={dismissing === th.threadId}
+                aria-label={t.overview.dismissNeedsReply}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void dismissNeedsReply(th);
+                }}
+              />
+            </Tooltip>
+          )}
         />
         <ThreadCard title={t.overview.importantUnread} q={important} more="/mail?view=important" view="important" empty={t.overview.importantEmpty} />
         {bills.length > 0 && (
@@ -180,12 +246,14 @@ function ThreadCard({
   more,
   view,
   empty,
+  renderAction,
 }: {
   title: string;
   q: { data?: ThreadSummary[]; isPending: boolean };
   more: string;
   view: string;
   empty: string;
+  renderAction?: (th: ThreadSummary) => ReactNode;
 }) {
   const navigate = useNavigate();
   return (
@@ -220,6 +288,7 @@ function ThreadCard({
                 {th.subject || t.overview.noSubject}
               </Typography.Text>
             </div>
+            {renderAction?.(th)}
           </Row>
         ))
       )}

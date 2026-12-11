@@ -1,4 +1,4 @@
-import { BulbOutlined, ReloadOutlined } from '@ant-design/icons';
+import { BulbOutlined, CheckOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons';
 import { App, Button, Flex, Tag, Tooltip, Typography, theme } from 'antd';
 import { useEffect, useState, type MouseEvent } from 'react';
 import { useNavigate } from 'react-router';
@@ -166,11 +166,14 @@ export function InsightCard({
   insight,
   linkable = false,
   reanalyze,
+  needsReplyAction,
 }: {
   insight: Insight;
   linkable?: boolean;
   /** 传入时摘要右上角显示「重新分析」 */
   reanalyze?: { running: boolean; start: () => void };
+  /** 传入时在「需要回复」标签旁显示「无需回复 / 恢复」操作 */
+  needsReplyAction?: { loading: boolean; setDismissed: (dismissed: boolean) => void };
 }) {
   const { token } = theme.useToken();
   const tagLink = useTagLink();
@@ -228,22 +231,59 @@ export function InsightCard({
           </Tag>
         )}
         {insight.needsReply && (
-          <Tag color="orange" {...link(INSIGHT_LINK.needsReply, t.insight.viewNeedsReply)}>
-            {t.insight.needsReply}
-          </Tag>
+          <Flex align="center" gap={4}>
+            <Tag color="orange" style={{ marginInlineEnd: 0 }} {...link(INSIGHT_LINK.needsReply, t.insight.viewNeedsReply)}>
+              {t.insight.needsReply}
+            </Tag>
+            {needsReplyAction && (
+              <Tooltip title={t.insight.dismissNeedsReplyTip}>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CheckOutlined />}
+                  loading={needsReplyAction.loading}
+                  onClick={() => needsReplyAction.setDismissed(true)}
+                  style={{ fontSize: 12, paddingInline: 6 }}
+                >
+                  {t.insight.dismissNeedsReply}
+                </Button>
+              </Tooltip>
+            )}
+          </Flex>
         )}
-        <Tooltip title={t.insight.generatedBy(insight.model)}>
-          <Typography.Text type="secondary" style={{ fontSize: 12, marginInlineStart: 'auto' }}>
-            {insight.model}
-          </Typography.Text>
-        </Tooltip>
-        {reanalyze && (
-          <Tooltip title={t.insight.reanalyzeTip}>
-            <Button size="small" type="text" icon={<ReloadOutlined />} loading={reanalyze.running} onClick={reanalyze.start} style={{ fontSize: 12 }}>
-              {reanalyze.running ? t.insight.reanalyzing : t.insight.reanalyze}
-            </Button>
+        {!insight.needsReply && insight.replyDismissed && (
+          <Flex align="center" gap={4}>
+            <Tag style={{ marginInlineEnd: 0, color: token.colorTextSecondary }}>{t.insight.replyDismissed}</Tag>
+            {needsReplyAction && (
+              <Tooltip title={t.insight.restoreNeedsReplyTip}>
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<UndoOutlined />}
+                  loading={needsReplyAction.loading}
+                  onClick={() => needsReplyAction.setDismissed(false)}
+                  style={{ fontSize: 12, paddingInline: 6 }}
+                >
+                  {t.insight.restoreNeedsReply}
+                </Button>
+              </Tooltip>
+            )}
+          </Flex>
+        )}
+        <Flex align="center" gap={6} style={{ marginInlineStart: 'auto', flex: 'none' }}>
+          <Tooltip title={t.insight.generatedBy(insight.model)}>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {insight.model}
+            </Typography.Text>
           </Tooltip>
-        )}
+          {reanalyze && (
+            <Tooltip title={t.insight.reanalyzeTip}>
+              <Button size="small" type="text" icon={<ReloadOutlined />} loading={reanalyze.running} onClick={reanalyze.start} style={{ fontSize: 12 }}>
+                {reanalyze.running ? t.insight.reanalyzing : t.insight.reanalyze}
+              </Button>
+            </Tooltip>
+          )}
+        </Flex>
       </Flex>
       {insight.summary && <Typography.Paragraph style={{ marginBottom: rows.length ? 6 : 0 }}>{insight.summary}</Typography.Paragraph>}
       {rows.map(([label, value]) => (

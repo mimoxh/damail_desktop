@@ -69,9 +69,18 @@ class SyncEngine {
   }
 
   syncNow(accountId: number) {
+    if (!config.syncEnabled) return;
     const worker = this.workers.get(accountId);
     if (worker) worker.requestSync('all');
     else this.startAccount(accountId);
+  }
+
+  /** 触发所有已启用邮箱立即同步，返回触发的邮箱数 */
+  async syncAll() {
+    if (!config.syncEnabled) return { count: 0, disabled: true };
+    const list = await db.select({ id: accounts.id }).from(accounts).where(eq(accounts.enabled, true));
+    for (const { id } of list) this.syncNow(id);
+    return { count: list.length, disabled: false };
   }
 
   async stopAll() {

@@ -150,6 +150,17 @@ export function AccountsPage() {
                           OAuth
                         </Tag>
                       )}
+                      {a.aliases?.length > 0 && (
+                        <Tooltip
+                          title={
+                            <span style={{ whiteSpace: 'pre-line' }}>
+                              {a.aliases.map((x) => (x.name ? `${x.name} <${x.email}>` : x.email)).join('\n')}
+                            </span>
+                          }
+                        >
+                          <Tag style={{ marginInlineStart: 6, fontSize: 11 }}>{t.accounts.aliasCount(a.aliases.length)}</Tag>
+                        </Tooltip>
+                      )}
                     </Typography.Text>
                   </Flex>
                 ),

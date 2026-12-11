@@ -1,4 +1,5 @@
 import {
+  CheckOutlined,
   ColumnHeightOutlined,
   ContainerOutlined,
   InboxOutlined,
@@ -13,6 +14,7 @@ import {
   StarFilled,
   StarOutlined,
   TeamOutlined,
+  UndoOutlined,
   VerticalAlignMiddleOutlined,
 } from '@ant-design/icons';
 import { App, theme, type MenuProps } from 'antd';
@@ -67,6 +69,11 @@ export function MessageContextMenu({
     m.flagged
       ? { key: 'unstar', label: t.threads.unstar, icon: <StarFilled style={{ color: token.colorWarning }} /> }
       : { key: 'star', label: t.threads.star, icon: <StarOutlined /> },
+    ...(m.insight?.needsReply
+      ? [{ key: 'dismiss_needs_reply', label: t.threads.ctx.dismissNeedsReply, icon: <CheckOutlined /> }]
+      : m.insight?.replyDismissed
+        ? [{ key: 'restore_needs_reply', label: t.threads.ctx.restoreNeedsReply, icon: <UndoOutlined /> }]
+        : []),
     ...(count > 1
       ? [
           allExpanded
@@ -106,6 +113,8 @@ export function MessageContextMenu({
     if (key === 'unread') return void quiet('unread', t.reader.markedUnread);
     if (key === 'star') return void quiet('star', t.reader.ctx.starred);
     if (key === 'unstar') return void quiet('unstar', t.reader.ctx.unstarred);
+    if (key === 'dismiss_needs_reply') return void quiet('dismiss_needs_reply', t.insight.markedNoReplyNeeded);
+    if (key === 'restore_needs_reply') return void quiet('restore_needs_reply', t.insight.restoredNeedsReply);
     if (key === 'expandAll' || key === 'collapseAll') return onExpandAll(key === 'expandAll');
     if (key === 'archive') return void remove('archive', t.reader.archived);
     if (key === 'inbox') return void remove('inbox', t.reader.movedToInbox);

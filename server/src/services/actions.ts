@@ -1,6 +1,6 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
-import { accounts, folders, messages, type Folder } from '../db/schema.js';
+import { accounts, folders, messageInsights, messages, type Folder } from '../db/schema.js';
 import { bus } from '../lib/events.js';
 import { graphBatch, type BatchItem } from '../sync/graph.js';
 import { withImapWriter } from '../sync/imap-writer.js';
@@ -267,11 +267,77 @@ export async function deleteMessages(scope: Scope, ids: number[]) {
   return { deleted };
 }
 
-export type ThreadAction = 'read' | 'unread' | 'star' | 'unstar' | 'archive' | 'inbox' | 'trash' | 'delete';
+/**
+ * 手动将 AI 标为「需要回复」的邮件标记为无需回复（dismissed=true），或撤销该标记（dismissed=false）。
+ * 只改本地 message_insights.reply_dismissed_at，不触碰邮箱服务器，幂等，且重新分析不会覆盖。
+ * 同一封邮件在当前权限范围内其他邮箱（或文件夹）的精确副本会同步更新，不会波及对方会话里的其他邮件。
+ */
+export async function setReplyDismissed(scope: Scope, ids: number[], dismissed: boolean) {
+  const uniqueIds = [...new Set(ids)];
+  if (!uniqueIds.length) return { updated: 0, ids: [] as number[] };
+  const groups = await loadGroups(scope, uniqueIds);
+  const scopeCond = scope.accountIds
+    ? scope.accountIds.length
+      ? sql`AND c.account_id = ANY(${sql.param(scope.accountIds)}::int[])`
+      : sql`AND false`
+    : sql``;
+  const copyRows = await db.execute<{ id: string; account_id: number; folder_id: number }>(sql`
+    SELECT DISTINCT c.id, c.account_id, c.folder_id
+    FROM messages src
+    JOIN messages c
+      ON c.message_id = src.message_id
+     AND c.id <> src.id
+     AND lower(coalesce(c.from_address, '')) = lower(coalesce(src.from_address, ''))
+     AND c.subject = src.subject
+    WHERE src.id = ANY(${sql.param(uniqueIds)}::bigint[])
+      AND src.message_id IS NOT NULL
+      ${scopeCond}
+  `);
+  const locations = new Map<number, { accountId: number; folderId: number }>();
+  for (const g of groups) for (const r of g.rows) locations.set(r.id, { accountId: g.accountId, folderId: g.folderId });
+  for (const r of copyRows.rows) locations.set(Number(r.id), { accountId: r.account_id, folderId: r.folder_id });
+
+  const allIds = [...locations.keys()];
+  const updated = await db
+    .update(messageInsights)
+    .set({ replyDismissedAt: dismissed ? new Date() : null })
+    .where(
+      and(
+        inArray(messageInsights.messageId, allIds),
+        eq(messageInsights.needsReply, true),
+        dismissed ? isNull(messageInsights.replyDismissedAt) : isNotNull(messageInsights.replyDismissedAt),
+      ),
+    )
+    .returning({ messageId: messageInsights.messageId });
+  const updatedIds = updated.map((r) => r.messageId);
+  if (updatedIds.length) {
+    const notifiedFolders = new Set<number>();
+    for (const id of updatedIds) {
+      const loc = locations.get(id);
+      if (!loc || notifiedFolders.has(loc.folderId)) continue;
+      notifiedFolders.add(loc.folderId);
+      bus.publish({ type: 'messages.updated', accountId: loc.accountId, folderId: loc.folderId });
+    }
+  }
+  return { updated: updatedIds.length, ids: updatedIds };
+}
+
+export type ThreadAction =
+  | 'read'
+  | 'unread'
+  | 'star'
+  | 'unstar'
+  | 'archive'
+  | 'inbox'
+  | 'trash'
+  | 'delete'
+  | 'dismiss_needs_reply'
+  | 'restore_needs_reply';
 
 /**
  * 按会话批量操作时，每个会话里实际要处理的邮件，和会话详情页按钮的语义一致：
- * 已读处理所有未读；标未读、加星标只处理最新一封；归档只移收件箱里的；移回收件箱只移垃圾邮件里的；删除跳过已在废纸篓的；彻底删除只删废纸篓里的。
+ * 已读处理所有未读；标未读、加星标只处理最新一封；归档只移收件箱里的；移回收件箱只移垃圾邮件里的；删除跳过已在废纸篓的；彻底删除只删废纸篓里的；
+ * 无需回复 / 恢复需要回复只处理对应状态的邮件。
  */
 export async function threadMessageIds(scope: Scope, threadIds: string[], action: ThreadAction): Promise<number[]> {
   if (!threadIds.length) return [];
@@ -284,9 +350,12 @@ export async function threadMessageIds(scope: Scope, threadIds: string[], action
       flagged: messages.flagged,
       specialUse: folders.specialUse,
       path: folders.path,
+      needsReply: messageInsights.needsReply,
+      replyDismissedAt: messageInsights.replyDismissedAt,
     })
     .from(messages)
     .innerJoin(folders, eq(folders.id, messages.folderId))
+    .leftJoin(messageInsights, eq(messageInsights.messageId, messages.id))
     .where(
       and(inArray(messages.threadId, threadIds), scope.accountIds ? inArray(messages.accountId, scope.accountIds.length ? scope.accountIds : [-1]) : undefined),
     );
@@ -326,6 +395,12 @@ export async function threadMessageIds(scope: Scope, threadIds: string[], action
         break;
       case 'delete':
         ids.push(...list.filter((r) => r.specialUse === '\\Trash').map((r) => r.id));
+        break;
+      case 'dismiss_needs_reply':
+        ids.push(...list.filter((r) => r.needsReply && !r.replyDismissedAt).map((r) => r.id));
+        break;
+      case 'restore_needs_reply':
+        ids.push(...list.filter((r) => r.needsReply && Boolean(r.replyDismissedAt)).map((r) => r.id));
         break;
     }
   }

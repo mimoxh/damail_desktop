@@ -5,7 +5,7 @@ import { requireSession, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
 import { toolCatalog } from '../mcp/server.js';
 import { db } from '../db/index.js';
-import { accounts, apiKeys, folders, proxies } from '../db/schema.js';
+import { accounts, apiKeys, folders, proxies, type SendAlias } from '../db/schema.js';
 import { decryptSecret, encryptSecret, generateApiKey, sha256 } from '../lib/crypto.js';
 import { syncEngine } from '../sync/engine.js';
 import { describeGraphError, graphJson } from '../sync/graph.js';
@@ -18,6 +18,14 @@ import { iconDomain, senderIcon } from '../services/sender-icons.js';
 import { L } from '../i18n/index.js';
 import { removeAccountRaw } from '../services/raw-gc.js';
 
+const sendAliasInput = z.object({
+  email: z
+    .string()
+    .trim()
+    .email({ error: () => L('别名邮箱格式不正确', 'Invalid alias email address') }),
+  name: z.string().trim().max(100).nullish(),
+});
+
 const accountInput = z.object({
   name: z.string().trim().min(1).max(100),
   email: z
@@ -25,6 +33,7 @@ const accountInput = z.object({
     .trim()
     .email({ error: () => L('邮箱格式不正确', 'Invalid email address') }),
   displayName: z.string().trim().max(100).nullish(),
+  aliases: z.array(sendAliasInput).max(50).default([]),
   provider: z.string().default('custom'),
   color: z.string().nullish(),
   imapHost: z
@@ -55,11 +64,34 @@ const API_SCOPES = ['read', 'organize', 'draft', 'send', 'automation'] as const;
 
 const accountUpdate = accountInput.partial().extend({
   // Zod 4 的 optional 字段仍会应用内层 default；PATCH 缺失字段必须保持原值。
+  aliases: accountInput.shape.aliases.unwrap().optional(),
   provider: accountInput.shape.provider.unwrap().optional(),
   syncSinceDays: accountInput.shape.syncSinceDays.unwrap().optional(),
   enabled: accountInput.shape.enabled.unwrap().optional(),
   secret: z.string().optional(),
 });
+
+function normalizeAliases(
+  list: z.infer<typeof sendAliasInput>[],
+  primaryEmail: string,
+): { ok: true; aliases: SendAlias[] } | { ok: false; error: string } {
+  const primary = primaryEmail.toLowerCase();
+  const seen = new Set<string>();
+  const out: SendAlias[] = [];
+  for (const item of list) {
+    const email = item.email.trim().toLowerCase();
+    if (email === primary) {
+      return { ok: false, error: L(`发件别名不能与主邮箱相同：${email}`, `Sending alias cannot match the primary email: ${email}`) };
+    }
+    if (seen.has(email)) {
+      return { ok: false, error: L(`发件别名重复：${email}`, `Duplicate sending alias: ${email}`) };
+    }
+    seen.add(email);
+    const name = item.name?.trim();
+    out.push(name ? { email, name } : { email });
+  }
+  return { ok: true, aliases: out };
+}
 
 function publicAccount(a: typeof accounts.$inferSelect) {
   const { secretEnc: _secret, ...rest } = a;
@@ -145,10 +177,13 @@ export const adminRoutes = new Hono<AppEnv>()
   .post('/accounts', async (c) => {
     const parsed = accountInput.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json(badRequest(parsed.error), 400);
-    const { secret, ...data } = parsed.data;
+    const { secret, aliases, ...data } = parsed.data;
+    const primaryEmail = data.email.toLowerCase();
+    const normalized = normalizeAliases(aliases, primaryEmail);
+    if (!normalized.ok) return c.json({ error: normalized.error }, 400);
     const [row] = await db
       .insert(accounts)
-      .values({ ...data, email: data.email.toLowerCase(), secretEnc: encryptSecret(secret) })
+      .values({ ...data, email: primaryEmail, aliases: normalized.aliases, secretEnc: encryptSecret(secret) })
       .returning();
     if (row!.enabled) syncEngine.startAccount(row!.id);
     return c.json(publicAccount(row!), 201);
@@ -157,13 +192,21 @@ export const adminRoutes = new Hono<AppEnv>()
     const id = Number(c.req.param('id'));
     const parsed = accountUpdate.safeParse(await c.req.json().catch(() => ({})));
     if (!parsed.success) return c.json(badRequest(parsed.error), 400);
-    const { secret, ...data } = parsed.data;
-    const patch: Partial<typeof accounts.$inferInsert> = { ...data };
-    if (data.email) patch.email = data.email.toLowerCase();
-    // 填了新密码就改回密码认证和 IMAP 收信（OAuth 账户重新授权走 /api/oauth）
-    if (secret) Object.assign(patch, { secretEnc: encryptSecret(secret), authType: 'password', protocol: 'imap' });
     const existing = await db.query.accounts.findFirst({ where: eq(accounts.id, id) });
     if (!existing) return c.json({ error: 'not found' }, 404);
+    const { secret, aliases, ...data } = parsed.data;
+    const patch: Partial<typeof accounts.$inferInsert> = { ...data };
+    const effectiveEmail = (data.email ?? existing.email).toLowerCase();
+    if (data.email) patch.email = effectiveEmail;
+    if (aliases !== undefined) {
+      const normalized = normalizeAliases(aliases, effectiveEmail);
+      if (!normalized.ok) return c.json({ error: normalized.error }, 400);
+      patch.aliases = normalized.aliases;
+    } else if (data.email && existing.aliases.some((a) => a.email.toLowerCase() === effectiveEmail)) {
+      patch.aliases = existing.aliases.filter((a) => a.email.toLowerCase() !== effectiveEmail);
+    }
+    // 填了新密码就改回密码认证和 IMAP 收信（OAuth 账户重新授权走 /api/oauth）
+    if (secret) Object.assign(patch, { secretEnc: encryptSecret(secret), authType: 'password', protocol: 'imap' });
     const backfill =
       data.syncSinceDays !== undefined && existing.syncSinceDays !== 0 &&
       (data.syncSinceDays === 0 || data.syncSinceDays > existing.syncSinceDays);
@@ -203,7 +246,17 @@ export const adminRoutes = new Hono<AppEnv>()
     await removeAccountRaw(id).catch((err) => console.warn(`[raw] 删除邮箱 ${id} 的原始邮件失败`, err));
     return c.json({ ok: true });
   })
+  .post('/accounts/sync', async (c) => {
+    if (!config.syncEnabled) {
+      return c.json({ error: L('同步已关闭（SYNC_ENABLED=false）', 'Sync is disabled (SYNC_ENABLED=false)') }, 409);
+    }
+    const { count } = await syncEngine.syncAll();
+    return c.json({ ok: true, count });
+  })
   .post('/accounts/:id/sync', (c) => {
+    if (!config.syncEnabled) {
+      return c.json({ error: L('同步已关闭（SYNC_ENABLED=false）', 'Sync is disabled (SYNC_ENABLED=false)') }, 409);
+    }
     syncEngine.syncNow(Number(c.req.param('id')));
     return c.json({ ok: true });
   })

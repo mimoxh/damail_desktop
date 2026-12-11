@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { accounts, settings, type Extracted, type Message } from '../db/schema.js';
 import type { AiPhishing } from '../lib/phishing.js';
-import { decryptSecret, encryptSecret } from '../lib/crypto.js';
+import { decryptSecret, encryptSecret, stableUuid } from '../lib/crypto.js';
 import { truncateCodePoints } from '../lib/strip-nul.js';
 import { setAnthropicUsage, setOpenAIResponsesUsage, setOpenAIUsage, trackAi, type AiPurpose } from './ai-usage.js';
 import { RetryableError } from './jobs.js';
@@ -28,13 +28,15 @@ export type AiProvider = (typeof AI_PROVIDERS)[number];
 /** 模型单价，美元 / 百万 tokens；缓存单价为空时按输入单价算 */
 export type ModelPrice = { input: number; output: number; cacheRead?: number | null; cacheWrite?: number | null };
 
-/** 一个模型服务渠道：服务商 + 接口地址 + Key + 这个渠道上可用的模型 */
+/** 一个模型服务渠道：服务商 + 接口地址 + Key + 自定义请求头 + 这个渠道上可用的模型 */
 export type AiChannel = {
   id: string;
   name: string;
   provider: AiProvider;
   baseUrl: string | null;
   apiKey: string | null;
+  // 发往上游模型接口时附带的自定义 HTTP 请求头；数据库里整体加密保存
+  headers: Record<string, string>;
   // 可选的模型列表，来自上游同步或手动添加
   models: string[];
   modelsSyncedAt: string | null;
@@ -74,6 +76,7 @@ export type AiConfig = {
   model: string;
   baseUrl: string | null;
   apiKey: string | null;
+  headers: Record<string, string>;
   effort: Effort;
   analysisEnabled: boolean;
   accountIds: number[] | null;
@@ -101,9 +104,57 @@ const DEFAULT_SETTINGS: AiSettings = {
   accountIds: null,
 };
 
-// 早期的渠道没有价格字段
-type StoredChannel = Omit<AiChannel, 'apiKey' | 'prices' | 'priceRate' | 'concurrency'> &
-  Partial<Pick<AiChannel, 'prices' | 'priceRate' | 'concurrency'>> & { apiKeyEnc?: string };
+/** HTTP 请求头校验与脱敏：拒绝逐跳 / 破坏传输的头，敏感头在界面脱敏显示 */
+export const AI_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+export const FORBIDDEN_AI_HEADERS = new Set([
+  'host',
+  'content-length',
+  'content-type',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'proxy-authorization',
+  'proxy-connection',
+]);
+const SENSITIVE_HEADER_RE = /(?:auth|token|key|secret|cookie|password|credential|signature)/i;
+
+export const isSensitiveHeader = (name: string) => SENSITIVE_HEADER_RE.test(name);
+
+export const maskHeaderValue = (value: string) => (value.length > 12 ? `${value.slice(0, 4)}${'*'.repeat(8)}${value.slice(-4)}` : '*'.repeat(8));
+
+export function maskChannelHeaders(headers: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, isSensitiveHeader(k) ? maskHeaderValue(v) : v]));
+}
+
+/** 合并前端提交的自定义请求头：敏感头的值如果还是遮盖后的占位值，保留数据库里原来的明文 */
+export function mergeChannelHeaders(next: Record<string, string> | undefined, prev: Record<string, string>): Record<string, string> {
+  if (next === undefined) return { ...prev };
+  const prevByLower = new Map(Object.entries(prev).map(([k, v]) => [k.toLowerCase(), v]));
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(next)) {
+    const saved = prevByLower.get(k.toLowerCase());
+    out[k] = saved !== undefined && isSensitiveHeader(k) && v === maskHeaderValue(saved) ? saved : v;
+  }
+  return out;
+}
+
+function decryptHeaders(enc?: string): Record<string, string> {
+  if (!enc) return {};
+  try {
+    const parsed = JSON.parse(decryptSecret(enc)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter((e): e is [string, string] => typeof e[1] === 'string'));
+  } catch {
+    return {};
+  }
+}
+
+// 早期的渠道没有价格和请求头字段
+type StoredChannel = Omit<AiChannel, 'apiKey' | 'headers' | 'prices' | 'priceRate' | 'concurrency'> &
+  Partial<Pick<AiChannel, 'prices' | 'priceRate' | 'concurrency'>> & { apiKeyEnc?: string; headersEnc?: string };
 // 旧版本只有一组连接信息，平铺在顶层
 type LegacyFields = { provider?: AiProvider; baseUrl?: string | null; apiKeyEnc?: string; models?: string[]; modelsSyncedAt?: string | null };
 
@@ -134,25 +185,34 @@ export async function getAiSettings(): Promise<AiSettings> {
     ...v,
     // 没选过目标语言时按系统语言（管理员的界面语言）
     translateLanguage: v.translateLanguage || t(getSystemLocale()).ai.defaultTranslateLanguage,
-    channels: (stored ?? []).map(({ apiKeyEnc: enc, ...ch }) => ({
+    channels: (stored ?? []).map(({ apiKeyEnc: enc, headersEnc, ...ch }) => ({
       ...ch,
       prices: ch.prices ?? {},
       priceRate: ch.priceRate ?? 1,
       concurrency: ch.concurrency ?? null,
       apiKey: enc ? decryptSecret(enc) : null,
+      headers: decryptHeaders(headersEnc),
     })),
   };
   return cached;
 }
 
-/** 渠道的 apiKey 传 undefined 表示保持不变（按 id 对应已保存的渠道），传空字符串表示清除 */
+/** 渠道的 apiKey 传 undefined 表示保持不变（按 id 对应已保存的渠道），传空字符串表示清除；headers 传 undefined 表示保持不变 */
 export async function saveAiSettings(
-  next: Omit<AiSettings, 'channels'> & { channels: Array<Omit<AiChannel, 'apiKey' | 'concurrency'> & { apiKey?: string; concurrency?: number | null }> },
+  next: Omit<AiSettings, 'channels'> & {
+    channels: Array<Omit<AiChannel, 'apiKey' | 'headers' | 'concurrency'> & { apiKey?: string; headers?: Record<string, string>; concurrency?: number | null }>;
+  },
 ) {
   const current = await getAiSettings();
-  const channels: StoredChannel[] = next.channels.map(({ apiKey, ...ch }) => {
-    const key = apiKey === undefined ? (current.channels.find((c) => c.id === ch.id)?.apiKey ?? null) : apiKey || null;
-    return { ...ch, ...(key ? { apiKeyEnc: encryptSecret(key) } : {}) };
+  const channels: StoredChannel[] = next.channels.map(({ apiKey, headers, ...ch }) => {
+    const existing = current.channels.find((c) => c.id === ch.id);
+    const key = apiKey === undefined ? (existing?.apiKey ?? null) : apiKey || null;
+    const mergedHeaders = mergeChannelHeaders(headers, existing?.headers ?? {});
+    return {
+      ...ch,
+      ...(key ? { apiKeyEnc: encryptSecret(key) } : {}),
+      ...(Object.keys(mergedHeaders).length ? { headersEnc: encryptSecret(JSON.stringify(mergedHeaders)) } : {}),
+    };
   });
   const value = { ...next, channels };
   await db
@@ -166,7 +226,7 @@ export async function saveAiSettings(
 /** 只改自动分析的开关和范围，渠道、模型和 Key 保持不变 */
 export async function saveAnalysisSettings(next: Pick<AiSettings, 'analysisEnabled' | 'accountIds'>) {
   const cur = await getAiSettings();
-  return saveAiSettings({ ...cur, ...next, channels: cur.channels.map(({ apiKey: _k, ...ch }) => ch) });
+  return saveAiSettings({ ...cur, ...next, channels: cur.channels.map(({ apiKey: _k, headers: _h, ...ch }) => ch) });
 }
 
 function resolve(s: AiSettings, channelId: string | null, model: string, effort: Effort): AiConfig {
@@ -178,6 +238,7 @@ function resolve(s: AiSettings, channelId: string | null, model: string, effort:
     provider: ch?.provider ?? 'anthropic',
     baseUrl: ch?.baseUrl ?? null,
     apiKey: ch?.apiKey ?? null,
+    headers: ch?.headers ?? {},
     model,
     effort,
     analysisEnabled: s.analysisEnabled,
@@ -232,8 +293,9 @@ export function publicAiSettings(s: AiSettings) {
   const def = s.channels.find((c) => c.id === s.channelId);
   return {
     ...s,
-    channels: s.channels.map(({ apiKey, ...ch }) => ({
+    channels: s.channels.map(({ apiKey, headers, ...ch }) => ({
       ...ch,
+      headers: maskChannelHeaders(headers),
       hasApiKey: Boolean(apiKey),
       // 只给前端看首尾几位，中间用星号
       apiKeyHint: apiKey ? (apiKey.length > 12 ? `${apiKey.slice(0, 4)}${'*'.repeat(8)}${apiKey.slice(-4)}` : '*'.repeat(8)) : null,
@@ -244,17 +306,17 @@ export function publicAiSettings(s: AiSettings) {
 }
 
 /** 从上游拉取可用模型：Anthropic 用 Models API，OpenAI 兼容接口用 GET {baseUrl}/models */
-export async function fetchUpstreamModels(c: Pick<AiChannel, 'provider' | 'baseUrl' | 'apiKey'>): Promise<string[]> {
+export async function fetchUpstreamModels(c: Pick<AiChannel, 'provider' | 'baseUrl' | 'apiKey'> & { headers?: Record<string, string> }): Promise<string[]> {
   let ids: string[] = [];
   if (c.provider === 'anthropic') {
-    const client = anthropicClient(c);
+    const client = anthropicClient(c, { session: 'models' });
     try {
       for await (const m of client.models.list({ limit: 100 })) ids.push(m.id);
     } catch (err) {
       mapAnthropicError(err);
     }
   } else {
-    const client = openaiClient(c, { timeout: 30_000, maxRetries: 0 });
+    const client = openaiClient(c, { timeout: 30_000, maxRetries: 0, session: 'models' });
     try {
       const page = await client.models.list();
       const body = (page as unknown as { body?: { models?: Array<{ id?: unknown; name?: unknown }> } | string | null }).body;
@@ -393,20 +455,56 @@ export class AiError extends Error {}
 // 服务端 refusal fallback 只在 Claude API 上、且这些模型支持 "default" 形式
 const FALLBACK_MODELS = new Set(['claude-opus-5-5', 'claude-opus-5', 'claude-fable-5-1', 'claude-sonnet-5-5']);
 
-function anthropicClient(c: Pick<AiConfig, 'apiKey' | 'baseUrl'>) {
-  if (!c.apiKey) throw new AiError(t().ai.errors.noApiKey);
-  return new Anthropic({ apiKey: c.apiKey, baseURL: c.baseUrl || undefined, timeout: 120_000, maxRetries: 2 });
+type ClientTarget = Pick<AiConfig, 'apiKey' | 'baseUrl'> & { headers?: Record<string, string> };
+// session：同一会话的请求用同一个值（助手按对话，后台任务按用途），供需要按会话路由的网关使用
+type ClientOpts = { timeout?: number; maxRetries?: number; session?: string };
+
+/** OpenCode Go（opencode.ai）按会话路由和缓存 prompt，要求请求带 x-opencode-session，并希望客户端用自己的 User-Agent */
+export function isOpencodeGateway(baseUrl: string | null | undefined): boolean {
+  if (!baseUrl) return false;
+  try {
+    return /(^|\.)opencode\.ai$/i.test(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
 }
 
-export function openaiClient(c: Pick<AiConfig, 'apiKey' | 'baseUrl'>, opts?: { timeout?: number; maxRetries?: number }) {
+/** 按 Base URL 自动补的请求头，再叠加渠道的自定义请求头（同名时自定义的优先） */
+export function channelHeaders(c: ClientTarget, session = 'default'): Record<string, string> {
+  const custom = c.headers ?? {};
+  if (!isOpencodeGateway(c.baseUrl)) return { ...custom };
+  const set = new Set(Object.keys(custom).map((k) => k.toLowerCase()));
+  return {
+    ...(set.has('x-opencode-session') ? {} : { 'x-opencode-session': stableUuid(`opencode:${session}`) }),
+    ...(set.has('user-agent') ? {} : { 'User-Agent': 'DaMail' }),
+    ...custom,
+  };
+}
+
+export function anthropicClient(c: ClientTarget, opts: Pick<ClientOpts, 'session'> = {}) {
+  if (!c.apiKey) throw new AiError(t().ai.errors.noApiKey);
+  const headers = channelHeaders(c, opts.session);
+  return new Anthropic({
+    apiKey: c.apiKey,
+    baseURL: c.baseUrl || undefined,
+    timeout: 120_000,
+    maxRetries: 2,
+    ...(Object.keys(headers).length ? { defaultHeaders: headers } : {}),
+  });
+}
+
+export function openaiClient(c: ClientTarget, opts: ClientOpts = {}) {
   if (!c.baseUrl) throw new AiError(t().ai.errors.baseUrlRequired);
+  const custom = channelHeaders(c, opts.session);
+  const hasCustomAuth = Object.keys(custom).some((k) => k.toLowerCase() === 'authorization');
+  // 无 apiKey（如本地 Ollama）且未在自定义头里显式传 Authorization 时，不发伪造的 Authorization 头
+  const defaultHeaders: Record<string, string | null> = { ...(!c.apiKey && !hasCustomAuth ? { Authorization: null } : {}), ...custom };
   return new OpenAI({
     apiKey: c.apiKey || 'none',
     baseURL: c.baseUrl.replace(/\/+$/, ''),
-    timeout: opts?.timeout ?? 120_000,
-    maxRetries: opts?.maxRetries ?? 2,
-    // 无 apiKey（如本地 Ollama）时不发伪造的 Authorization 头
-    ...(!c.apiKey ? { defaultHeaders: { Authorization: null } } : {}),
+    timeout: opts.timeout ?? 120_000,
+    maxRetries: opts.maxRetries ?? 2,
+    ...(Object.keys(defaultHeaders).length ? { defaultHeaders } : {}),
   });
 }
 
@@ -448,7 +546,7 @@ async function classifyWithAnthropic(c: AiConfig, content: string, purpose: AiPu
   const withLabels = keys.length ? InsightSchema.extend({ labels: z.array(z.enum(keys as [string, ...string[]])) }) : InsightSchema;
   const schema = phishing ? withLabels.extend({ phishing: PhishingSchema }) : withLabels;
   return trackAi(c, purpose, async (usage) => {
-    const client = anthropicClient(c);
+    const client = anthropicClient(c, { session: purpose });
     let res;
     try {
       res = await client.beta.messages.parse({
@@ -476,7 +574,7 @@ async function classifyWithAnthropic(c: AiConfig, content: string, purpose: AiPu
 
 /** OpenAI 兼容接口（DeepSeek、通义千问、Kimi、本地 Ollama 等）：用 JSON 模式输出，再用同一个 schema 校验 */
 async function chatCompletions(c: AiConfig, system: string, user: string, json: boolean, purpose: AiPurpose): Promise<string> {
-  const client = openaiClient(c);
+  const client = openaiClient(c, { session: purpose });
   return trackAi(c, purpose, async (usage) => {
     let res: OpenAI.Chat.Completions.ChatCompletion;
     try {
@@ -500,7 +598,7 @@ async function chatCompletions(c: AiConfig, system: string, user: string, json: 
 
 /** OpenAI Responses API（POST {baseUrl}/responses）：非流式单轮文本或 JSON 输出 */
 async function openaiResponses(c: AiConfig, system: string, user: string, json: boolean, purpose: AiPurpose): Promise<string> {
-  const client = openaiClient(c);
+  const client = openaiClient(c, { session: purpose });
   return trackAi(c, purpose, async (usage) => {
     let res: OpenAI.Responses.Response;
     try {
@@ -609,7 +707,7 @@ export async function generateText(system: string, user: string, opts: { purpose
   if (c.provider !== 'anthropic') return (await openaiText(c, system, user, false, opts.purpose)).trim();
 
   return trackAi(c, opts.purpose, async (usage) => {
-    const client = anthropicClient(c);
+    const client = anthropicClient(c, { session: opts.purpose });
     let res;
     try {
       res = await client.beta.messages.create({
@@ -696,7 +794,7 @@ export async function generateJson<T>(
   }
 
   return trackAi(c, opts.purpose, async (usage) => {
-    const client = anthropicClient(c);
+    const client = anthropicClient(c, { session: opts.purpose });
     let res;
     try {
       res = await client.beta.messages.parse({

@@ -145,7 +145,7 @@ export const assistantRoutes = new Hono<AppEnv>()
 
       const history = messages.filter((m) => m.content.trim() && !m.error).map((m) => ({ role: m.role, content: withContext(m) }));
       try {
-        await runAssistant(auth, history, emit, ac.signal, { channelId, model, effort });
+        await runAssistant(auth, history, emit, ac.signal, { channelId, model, effort }, { conversationId: conv.id });
       } catch (err) {
         if (!ac.signal.aborted) {
           reply.error = (err as Error).message;

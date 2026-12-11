@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { accounts, followUps, messages, type Address, type FollowUp } from '../db/schema.js';
 import { bus } from '../lib/events.js';
 import { ActionError } from './actions.js';
+import { ownAddresses } from './drafts.js';
 import { inScope, type Scope } from './mail.js';
 import { appUrl, emitEvent } from './notify.js';
 import { dateTimeFormat, L } from '../i18n/index.js';
@@ -49,8 +50,8 @@ export type WaitingRow = { threadId: string; latestId: number; lastDate: Date; w
 const brief = (f: Pick<FollowUp, 'id' | 'status' | 'dueAt'>): FollowUpBrief => ({ id: f.id, status: f.status, dueAt: f.dueAt?.toISOString() ?? null });
 
 async function selfAddresses() {
-  const rows = await db.select({ email: accounts.email }).from(accounts);
-  return rows.map((r) => r.email.toLowerCase());
+  const rows = await db.select({ email: accounts.email, aliases: accounts.aliases }).from(accounts);
+  return [...new Set(rows.flatMap((r) => ownAddresses(r)))];
 }
 
 function scopeSql(scope: Scope, accountId?: number, alias = sql`m`) {
@@ -250,14 +251,16 @@ const names = (to: Address[]) => {
 };
 
 async function tick() {
-  // 先结束已经收到回复的（自己账户发的不算回复）
+  // 先结束已经收到回复的（自己账户及其发件别名发的不算回复）
+  const self = await selfAddresses();
+  const notSelfSql = self.length ? sql`AND NOT (lower(coalesce(m.from_address, '')) = ANY(${sql.param(self)}::text[]))` : sql``;
   const replied = await db.execute<{ account_id: number }>(sql`
     UPDATE follow_ups fu SET status = 'replied', replied_at = now(), updated_at = now()
     WHERE fu.status IN ('open', 'due') AND EXISTS (
       SELECT 1 FROM messages m
       WHERE m.account_id = fu.account_id
         AND (m.in_reply_to = fu.message_id OR m.references @> ARRAY[fu.message_id])
-        AND lower(coalesce(m.from_address, '')) NOT IN (SELECT lower(email) FROM accounts)
+        ${notSelfSql}
     )
     RETURNING fu.account_id
   `);

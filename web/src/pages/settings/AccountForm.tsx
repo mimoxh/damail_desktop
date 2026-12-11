@@ -1,4 +1,4 @@
-import { ApiOutlined, CheckCircleFilled, InfoCircleOutlined, KeyOutlined, LinkOutlined, MailOutlined, RightOutlined } from '@ant-design/icons';
+import { ApiOutlined, CheckCircleFilled, DeleteOutlined, InfoCircleOutlined, KeyOutlined, LinkOutlined, MailOutlined, PlusOutlined, RightOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Alert, App, Button, Checkbox, Flex, Form, Input, InputNumber, Modal, Select, Space, Switch, Typography } from 'antd';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -7,7 +7,7 @@ import { ProxyField } from '../../components/ProxyField';
 import { SenderAvatar } from '../../components/SenderAvatar';
 import { providerIconDomain } from '../../lib/format';
 import { tip } from '../../lib/form';
-import { api, type Account, type OAuthProvider, type Provider } from '../../api';
+import { api, type Account, type OAuthProvider, type Provider, type SendAlias } from '../../api';
 import { OAUTH_META, OAUTH_PROVIDERS, oauthProviderOf, startOAuth, useOAuthConfig } from './OAuth';
 import { t } from '../../i18n';
 
@@ -15,6 +15,7 @@ type Values = {
   name: string;
   email: string;
   displayName?: string;
+  aliases?: SendAlias[];
   provider: string;
   username: string;
   secret?: string;
@@ -200,6 +201,7 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
       form.setFieldsValue({
         ...account,
         displayName: account.displayName ?? undefined,
+        aliases: account.aliases ?? [],
         smtpHost: account.smtpHost ?? undefined,
         smtpPort: account.smtpPort ?? undefined,
         smtpSecure: account.smtpSecure ?? undefined,
@@ -268,7 +270,10 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
     const values = { ...(form.getFieldsValue(true) as Values), ...validated };
     setSaving(true);
     try {
-      const body = { ...values, secret: values.secret || undefined, pollIntervalSec: values.pollIntervalSec || null };
+      const aliases = (values.aliases ?? [])
+        .filter((a) => a?.email?.trim())
+        .map((a) => ({ email: a.email.trim(), ...(a.name?.trim() ? { name: a.name.trim() } : {}) }));
+      const body = { ...values, aliases, secret: values.secret || undefined, pollIntervalSec: values.pollIntervalSec || null };
       if (account) await api(`/api/admin/accounts/${account.id}`, { method: 'PATCH', body });
       else await api('/api/admin/accounts', { method: 'POST', body });
       message.success(account ? t.accountForm.savedReconnecting : t.accountForm.addedSyncing);
@@ -353,6 +358,7 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
             syncSinceDays: 90,
             pollIntervalSec: 0,
             proxyId: null,
+            aliases: [],
           }}
         >
           <Form.Item name="provider" hidden>
@@ -445,6 +451,50 @@ export function AccountForm({ open, account, onClose }: { open: boolean; account
               <Input placeholder={t.accountForm.senderNamePlaceholder} />
             </Form.Item>
           </div>
+
+          <Form.Item label={t.accountForm.aliases} tooltip={tip(t.accountForm.aliasesTip)} extra={t.accountForm.aliasesHint}>
+            <Form.List name="aliases">
+              {(fields, { add, remove }) => (
+                <Flex vertical gap={8}>
+                  {fields.map((field) => (
+                    <Flex key={field.key} gap={8} align="start">
+                      <Form.Item
+                        name={[field.name, 'email']}
+                        dependencies={['email', ...fields.filter((f) => f.name !== field.name).map((f) => ['aliases', f.name, 'email'])]}
+                        style={{ flex: 1, marginBottom: 0 }}
+                        rules={[
+                          { required: true, type: 'email', message: t.accountForm.emailInvalid },
+                          ({ getFieldValue }) => ({
+                            validator(_, val) {
+                              const v = String(val ?? '').trim().toLowerCase();
+                              if (!v) return Promise.resolve();
+                              const primary = String(getFieldValue('email') ?? '').trim().toLowerCase();
+                              if (primary && v === primary) return Promise.reject(new Error(t.accountForm.aliasSameAsPrimary));
+                              const all: Array<{ email?: string } | undefined> = getFieldValue('aliases') ?? [];
+                              const dup = all.some((item, idx) => idx !== field.name && item?.email?.trim().toLowerCase() === v);
+                              if (dup) return Promise.reject(new Error(t.accountForm.aliasDuplicate));
+                              return Promise.resolve();
+                            },
+                          }),
+                        ]}
+                      >
+                        <Input placeholder={t.accountForm.aliasEmailPlaceholder} autoComplete="off" />
+                      </Form.Item>
+                      <Form.Item name={[field.name, 'name']} style={{ flex: 1, marginBottom: 0 }}>
+                        <Input placeholder={t.accountForm.aliasNamePlaceholder} maxLength={100} autoComplete="off" />
+                      </Form.Item>
+                      <Button type="text" danger icon={<DeleteOutlined />} aria-label={t.common.delete} onClick={() => remove(field.name)} />
+                    </Flex>
+                  ))}
+                  <div>
+                    <Button type="dashed" size="small" icon={<PlusOutlined />} onClick={() => add({ email: '', name: '' })}>
+                      {t.accountForm.addAlias}
+                    </Button>
+                  </div>
+                </Flex>
+              )}
+            </Form.List>
+          </Form.Item>
 
           <ProxyField help={t.accountForm.proxyHelp} />
 

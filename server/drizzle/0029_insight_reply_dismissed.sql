@@ -1,0 +1,1 @@
+ALTER TABLE "message_insights" ADD COLUMN "reply_dismissed_at" timestamp with time zone;
