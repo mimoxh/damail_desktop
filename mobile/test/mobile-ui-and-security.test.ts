@@ -316,11 +316,25 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     assert.match(css, /\.mobile-canvas \.overview-row-action\.ant-btn\s*\{[^}]*opacity:\s*1\s*!important/);
     // 3. InsightCard header flex wrap & long model ID wrapping
     assert.ok(css.includes('.mobile-canvas .insight-card > .ant-flex > .ant-flex'));
-    // 4. Compose sender alias selector & portaled AntD 6 dropdown (virtual=false + .ant-select-dropdown-list-holder)
+    // 4. Compose sender alias selector & portaled AntD 6 dropdown:
+    //    - XProvider keeps default Select virtualization enabled globally (2,000+ model lists stay virtualized)
+    //    - MobileAppLayout scopes virtual={false} only while .compose-modal is open
+    //    - Email suffix wraps cleanly (no ellipsis truncation) and dropdown uses unified min(100dvh, --mobile-vvh) math
     const mainTsx = readSrc('main.tsx');
-    assert.ok(mainTsx.includes('virtual={false}'), 'XProvider must set virtual={false} so mobile Select scrolls natively');
+    assert.equal(
+      mainTsx.includes('virtual={false}'),
+      false,
+      'XProvider must not globally disable Select virtualization',
+    );
+    const layoutTsx = readSrc('components/MobileAppLayout.tsx');
+    assert.ok(layoutTsx.includes('MobileComposeVirtualGuard'));
+    assert.ok(layoutTsx.includes('<ConfigProvider virtual={!composeOpen}>'));
     assert.match(css, /(?:^|\n)\.compose-from-option\s*\{[^}]*display:\s*block\s*!important/);
     assert.match(css, /(?:^|\n)\.compose-from-option\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    assert.match(
+      css,
+      /\.compose-from-option\s+\.compose-from-email\s*\{[^}]*white-space:\s*normal[^}]*overflow-wrap:\s*anywhere[^}]*text-overflow:\s*clip/,
+    );
     assert.equal(
       css.includes('.compose-modal.is-narrow .compose-from-option'),
       false,
@@ -328,7 +342,7 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     );
     assert.match(
       css,
-      /\.ant-select-dropdown:has\(\.compose-from-option\)\s*\{[^}]*left:\s*8px\s*!important[^}]*right:\s*8px\s*!important[^}]*max-height:\s*none\s*!important/,
+      /\.ant-select-dropdown:has\(\.compose-from-option\)\s*\{[^}]*--dm-avail-h:\s*min\(100dvh,\s*var\(--mobile-vvh,\s*100dvh\)\)[^}]*--dm-dd-top:[^}]*--dm-dd-max-h:[^}]*left:\s*8px\s*!important[^}]*right:\s*8px\s*!important[^}]*display:\s*flex\s*!important/,
     );
     assert.match(
       css,
@@ -336,7 +350,7 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     );
     assert.match(
       css,
-      /\.ant-select-dropdown:has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?max-height:\s*min\([\s\S]*?256px,[\s\S]*?calc\(var\(--mobile-vvh/,
+      /\.ant-select-dropdown:has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?max-height:\s*min\(256px,\s*max\(40px,\s*calc\(var\(--dm-dd-max-h\)\s*-\s*8px\)\)\)\s*!important/,
     );
     assert.match(css, /(?:^|\n)\.ant-select-dropdown\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)\s*!important/);
     assert.doesNotMatch(

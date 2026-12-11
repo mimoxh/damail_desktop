@@ -679,14 +679,25 @@ impl NotificationTracker {
                     {
                         let notif = build_account_error_notification(acc, zh, notif_locale.clone());
                         self.record_notification(&notif, now_ms, !can_popup);
-                        if can_popup {
-                            baseline_reauth_notifications.push(notif);
-                        }
+                        baseline_reauth_notifications.push(notif);
                     }
                 }
             }
+            let baseline_other_count = baseline_reauth_notifications.len();
+            let notifications = if can_popup {
+                fold_burst_notifications(
+                    baseline_reauth_notifications,
+                    0,
+                    0,
+                    baseline_other_count,
+                    zh,
+                    notif_locale,
+                )
+            } else {
+                Vec::new()
+            };
             return SnapshotDiffOutcome {
-                notifications: baseline_reauth_notifications,
+                notifications,
                 auto_copy_code: None,
                 baseline_seeded: true,
             };
@@ -1107,70 +1118,94 @@ impl NotificationTracker {
         }
 
         // 6. Burst folding: > 3 notifications in one sync -> 1 concise summary
-        if raw_notifications.len() > MAX_NOTIFICATIONS_PER_SYNC {
-            let mut parts: Vec<String> = Vec::new();
-            if new_pending_count > 0 {
-                parts.push(if zh {
-                    format!("{new_pending_count} 封待审批发信")
-                } else {
-                    format!("{new_pending_count} pending approval(s)")
-                });
-            }
-            if new_mail_count > 0 {
-                parts.push(if zh {
-                    format!("{new_mail_count} 封新邮件")
-                } else {
-                    format!("{new_mail_count} new message(s)")
-                });
-            }
-            if new_other_count > 0 {
-                parts.push(if zh {
-                    format!("{new_other_count} 条系统与协同提醒")
-                } else {
-                    format!("{new_other_count} other alert(s)")
-                });
-            }
-            let summary_title = if zh {
-                format!("DaMail 收到 {} 条新动态", raw_notifications.len())
-            } else {
-                format!("{} new updates in DaMail", raw_notifications.len())
-            };
-            let summary_body = if zh {
-                format!("包含 {}，点击打开 DaMail 查看详情。", parts.join("、"))
-            } else {
-                format!("Includes {}. Click to open DaMail.", parts.join(", "))
-            };
-            outcome.notifications.push(OutgoingNotification {
-                kind: if new_pending_count > 0 {
-                    NotificationKind::PendingApproval
-                } else {
-                    NotificationKind::Summary
-                },
-                title: summary_title,
-                body: summary_body,
-                attribution: Some(if zh {
-                    "DaMail 汇总通知".to_string()
-                } else {
-                    "DaMail Summary".to_string()
-                }),
-                otp_code: None,
-                thread_id: None,
-                copy_thread_ids: Vec::new(),
-                draft_id: None,
-                route: Some(if new_pending_count > 0 {
-                    "/outbox?tab=pending".to_string()
-                } else {
-                    "/mail?view=unread".to_string()
-                }),
-                is_test: false,
-                locale: notif_locale,
-            });
-        } else {
-            outcome.notifications = raw_notifications;
-        }
+        outcome.notifications = fold_burst_notifications(
+            raw_notifications,
+            new_pending_count,
+            new_mail_count,
+            new_other_count,
+            zh,
+            notif_locale,
+        );
 
         outcome
     }
+}
+
+fn fold_burst_notifications(
+    raw_notifications: Vec<OutgoingNotification>,
+    new_pending_count: usize,
+    new_mail_count: usize,
+    new_other_count: usize,
+    zh: bool,
+    notif_locale: Option<String>,
+) -> Vec<OutgoingNotification> {
+    if raw_notifications.len() <= MAX_NOTIFICATIONS_PER_SYNC {
+        return raw_notifications;
+    }
+    let total = raw_notifications.len();
+    let all_account_errors = raw_notifications
+        .iter()
+        .all(|n| n.kind == NotificationKind::AccountError);
+    let mut parts: Vec<String> = Vec::new();
+    if new_pending_count > 0 {
+        parts.push(if zh {
+            format!("{new_pending_count} 封待审批发信")
+        } else {
+            format!("{new_pending_count} pending approval(s)")
+        });
+    }
+    if new_mail_count > 0 {
+        parts.push(if zh {
+            format!("{new_mail_count} 封新邮件")
+        } else {
+            format!("{new_mail_count} new message(s)")
+        });
+    }
+    if new_other_count > 0 {
+        parts.push(if zh {
+            format!("{new_other_count} 条系统与协同提醒")
+        } else {
+            format!("{new_other_count} other alert(s)")
+        });
+    }
+    let summary_title = if zh {
+        format!("DaMail 收到 {total} 条新动态")
+    } else {
+        format!("{total} new updates in DaMail")
+    };
+    let summary_body = if zh {
+        format!("包含 {}，点击打开 DaMail 查看详情。", parts.join("、"))
+    } else {
+        format!("Includes {}. Click to open DaMail.", parts.join(", "))
+    };
+    let route = if new_pending_count > 0 {
+        "/outbox?tab=pending".to_string()
+    } else if all_account_errors {
+        "/settings/accounts".to_string()
+    } else {
+        "/mail?view=unread".to_string()
+    };
+    vec![OutgoingNotification {
+        kind: if new_pending_count > 0 {
+            NotificationKind::PendingApproval
+        } else {
+            NotificationKind::Summary
+        },
+        title: summary_title,
+        body: summary_body,
+        attribution: Some(if zh {
+            "DaMail 汇总通知".to_string()
+        } else {
+            "DaMail Summary".to_string()
+        }),
+        otp_code: None,
+        thread_id: None,
+        copy_thread_ids: Vec::new(),
+        draft_id: None,
+        route: Some(route),
+        is_test: false,
+        locale: notif_locale,
+    }]
 }
 
 fn failed_draft_key(d: &FailedDraftItem) -> String {
@@ -1224,57 +1259,90 @@ fn build_account_error_notification(
     }
 }
 
-/// Detect permanent OAuth authorization expiry/revocation terminal states where upstream
-/// workers stop retrying and require manual user re-authorization.
-pub fn is_permanent_oauth_reauth_error(raw: Option<&str>) -> bool {
-    let lower = raw.unwrap_or("").trim().to_ascii_lowercase();
-    if lower.is_empty() {
-        return false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountErrorClass {
+    OAuthPermanentReauth,
+    OAuthClientConfig,
+    OAuthTransient,
+    Other,
+}
+
+/// Extract the authoritative server-generated prefix before the first `:` or `：` so
+/// free-text provider `error_description` tails cannot hijack fault classification.
+fn structured_error_prefix(trimmed: &str) -> &str {
+    match trimmed.find(|c| c == ':' || c == '：') {
+        Some(idx) => trimmed[..idx].trim(),
+        None => trimmed,
     }
-    // Upstream transient refresh errors explicitly state automatic retry; never misclassify them.
-    if lower.contains("will retry automatically") || lower.contains("稍后会自动重试") {
-        return false;
+}
+
+/// Classify an account error by prioritizing structured server prefixes from
+/// `server/src/services/oauth.ts`, `server/src/sync/graph.ts`, and `server/src/sync/imap.ts`,
+/// falling back to unprefixed OAuth error codes only when no structured prefix matches.
+pub fn classify_account_error(raw: Option<&str>) -> AccountErrorClass {
+    let trimmed = raw.unwrap_or("").trim();
+    if trimmed.is_empty() {
+        return AccountErrorClass::Other;
+    }
+    let prefix = structured_error_prefix(trimmed).to_ascii_lowercase();
+
+    // 1. Authoritative structured server prefixes (never overridden by provider tails)
+    if prefix.contains("authorization has expired")
+        || prefix.contains("authorization was rejected")
+        || prefix.contains("no permission to access the mailbox")
+        || prefix.contains("授权已失效")
+        || prefix.contains("授权被拒绝")
+        || prefix.contains("没有访问邮箱的权限")
+    {
+        return AccountErrorClass::OAuthPermanentReauth;
+    }
+
+    if prefix.contains("oauth app settings are invalid") || prefix.contains("应用配置有误") {
+        return AccountErrorClass::OAuthClientConfig;
+    }
+
+    if (prefix.starts_with("failed to refresh ") && prefix.contains("will retry automatically"))
+        || (prefix.starts_with("刷新") && prefix.contains("稍后会自动重试"))
+    {
+        return AccountErrorClass::OAuthTransient;
+    }
+
+    // 2. Conservative fallback for bare/unprefixed OAuth error codes only.
+    //    Non-OAuth errors (e.g. IMAP timeout/auth failure or "<Provider> app is not configured")
+    //    stay `Other` so distinct manual-intervention failures are never collapsed together.
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("invalid_client") || lower.contains("unauthorized_client") {
+        return AccountErrorClass::OAuthClientConfig;
     }
     if lower.contains("invalid_grant")
         || lower.contains("interaction_required")
         || lower.contains("consent_required")
         || lower.contains("re-authorize")
         || lower.contains("reauthorize")
-        || lower.contains("authorize again")
         || lower.contains("重新授权")
-        || lower.contains("授权已失效")
-        || lower.contains("授权被拒绝")
-        || lower.contains("authorization has expired")
-        || lower.contains("authorization was rejected")
     {
-        return true;
+        return AccountErrorClass::OAuthPermanentReauth;
     }
-    let has_oauth_subject = lower.contains("oauth")
-        || lower.contains("token")
-        || lower.contains("grant")
-        || lower.contains("authorization");
-    let has_terminal_state = lower.contains("revoked") || lower.contains("expired");
-    has_oauth_subject && has_terminal_state
+    AccountErrorClass::Other
 }
 
-fn is_oauth_client_config_error(raw: Option<&str>) -> bool {
-    let lower = raw.unwrap_or("").trim().to_ascii_lowercase();
-    lower.contains("invalid_client")
-        || lower.contains("unauthorized_client")
-        || lower.contains("oauth app settings are invalid")
-        || lower.contains("应用配置有误")
+/// Detect permanent OAuth authorization expiry/revocation terminal states where upstream
+/// workers stop retrying and require manual user re-authorization.
+pub fn is_permanent_oauth_reauth_error(raw: Option<&str>) -> bool {
+    classify_account_error(raw) == AccountErrorClass::OAuthPermanentReauth
 }
 
-/// Normalize account errors into coarse fault categories so alternating transient failure
-/// details (e.g. `ETIMEDOUT` <-> `HTTP 503`) do not spam repeated alerts, while escalation
-/// to a permanent OAuth re-authorization error immediately triggers a fresh alert.
+/// Normalize account errors into deduplication keys:
+/// - `OAuthTransient` collapses alternating transient OAuth refresh failures (`ETIMEDOUT` <-> `HTTP 503`)
+/// - `OAuthClientConfig` & `OAuthPermanentReauth` have distinct category keys so escalation always alerts
+/// - All other (non-OAuth) errors retain their exact normalized message so e.g. IMAP timeout -> IMAP auth
+///   failure or OAuth transient -> "Google app is not configured" are never swallowed.
 fn normalize_error_key(raw: Option<&str>) -> String {
-    if is_permanent_oauth_reauth_error(raw) {
-        "oauth_reauth".to_string()
-    } else if is_oauth_client_config_error(raw) {
-        "oauth_client_config".to_string()
-    } else {
-        "transient".to_string()
+    match classify_account_error(raw) {
+        AccountErrorClass::OAuthPermanentReauth => "oauth_reauth".to_string(),
+        AccountErrorClass::OAuthClientConfig => "oauth_client_config".to_string(),
+        AccountErrorClass::OAuthTransient => "oauth_transient".to_string(),
+        AccountErrorClass::Other => format!("exact:{}", raw.unwrap_or("").trim()),
     }
 }
 
@@ -2006,5 +2074,194 @@ mod tests {
         assert!(dnd_first.notifications.is_empty());
         assert_eq!(dnd_tracker.recent_notifications().len(), 1);
         assert!(dnd_tracker.recent_notifications()[0].silenced);
+    }
+
+    #[test]
+    fn oauth_prefix_classifier_resists_adversarial_provider_tails() {
+        let prefs = NotificationSettings::default();
+        let mk = |status: &str, last_error: Option<&str>| MailSnapshot {
+            server_key: "https://mail.test".into(),
+            locale: Some("en".into()),
+            account_statuses: vec![AccountStatusItem {
+                id: 11,
+                name: "Gmail".into(),
+                email: "dev@gmail.com".into(),
+                status: status.into(),
+                last_error: last_error.map(String::from),
+            }],
+            ..Default::default()
+        };
+
+        // 1. Client-config prefix + "client secret expired" must classify as OAuthClientConfig,
+        //    so transient -> client-config("client secret expired") -> true grant expiry emits [1, 1, 1].
+        let client_cfg_secret_expired =
+            "Google OAuth app settings are invalid; check the Client ID and secret under Settings → OAuth apps: AADSTS7000222 client secret expired";
+        assert_eq!(
+            classify_account_error(Some(client_cfg_secret_expired)),
+            AccountErrorClass::OAuthClientConfig
+        );
+        let transient =
+            "Failed to refresh Google authorization; will retry automatically: ETIMEDOUT";
+        let true_grant_expired =
+            "Google authorization has expired; re-authorize it under Mailboxes: invalid_grant";
+
+        let mut tracker = NotificationTracker::default();
+        assert!(tracker.process_snapshot(&mk("idle", None), &prefs, 1000, 600).baseline_seeded);
+        let escalation_counts = [
+            tracker
+                .process_snapshot(&mk("error", Some(transient)), &prefs, 2000, 600)
+                .notifications
+                .len(),
+            tracker
+                .process_snapshot(&mk("error", Some(client_cfg_secret_expired)), &prefs, 3000, 600)
+                .notifications
+                .len(),
+            tracker
+                .process_snapshot(&mk("error", Some(true_grant_expired)), &prefs, 4000, 600)
+                .notifications
+                .len(),
+        ];
+        assert_eq!(escalation_counts, [1, 1, 1]);
+
+        // 2. Transient prefix whose provider tail contains "invalid_client" must stay OAuthTransient -> [1, 0, 0]
+        let transient_with_invalid_client =
+            "Failed to refresh Google authorization; will retry automatically: HTTP 503 upstream body mentioned invalid_client";
+        assert_eq!(
+            classify_account_error(Some(transient_with_invalid_client)),
+            AccountErrorClass::OAuthTransient
+        );
+        let transient_502 =
+            "Failed to refresh Google authorization; will retry automatically: HTTP 502 Bad Gateway";
+        let mut t2 = NotificationTracker::default();
+        assert!(t2.process_snapshot(&mk("idle", None), &prefs, 1000, 600).baseline_seeded);
+        let transient_counts = [
+            t2.process_snapshot(&mk("error", Some(transient)), &prefs, 2000, 600)
+                .notifications
+                .len(),
+            t2.process_snapshot(&mk("error", Some(transient_with_invalid_client)), &prefs, 3000, 600)
+                .notifications
+                .len(),
+            t2.process_snapshot(&mk("error", Some(transient_502)), &prefs, 4000, 600)
+                .notifications
+                .len(),
+        ];
+        assert_eq!(transient_counts, [1, 0, 0]);
+
+        // 3. Permanent prefix whose provider tail contains "will retry automatically" / "稍后会自动重试"
+        //    must remain OAuthPermanentReauth (never downgraded).
+        let perm_en_with_retry_tail =
+            "Google authorization has expired; re-authorize it under Mailboxes: provider note will retry automatically";
+        let perm_zh_with_retry_tail =
+            "微软授权已失效，请在邮箱管理里重新授权：服务端提示稍后会自动重试";
+        assert_eq!(
+            classify_account_error(Some(perm_en_with_retry_tail)),
+            AccountErrorClass::OAuthPermanentReauth
+        );
+        assert_eq!(
+            classify_account_error(Some(perm_zh_with_retry_tail)),
+            AccountErrorClass::OAuthPermanentReauth
+        );
+        let mut t3 = NotificationTracker::default();
+        let cold = t3.process_snapshot(&mk("error", Some(perm_en_with_retry_tail)), &prefs, 1000, 600);
+        assert!(cold.baseline_seeded);
+        assert_eq!(cold.notifications.len(), 1);
+    }
+
+    #[test]
+    fn non_oauth_and_unconfigured_account_errors_are_never_swallowed_as_transient() {
+        let prefs = NotificationSettings::default();
+        let mk = |id: i64, status: &str, last_error: Option<&str>| MailSnapshot {
+            server_key: "https://mail.test".into(),
+            locale: Some("en".into()),
+            account_statuses: vec![AccountStatusItem {
+                id,
+                name: "Mailbox".into(),
+                email: "user@example.com".into(),
+                status: status.into(),
+                last_error: last_error.map(String::from),
+            }],
+            ..Default::default()
+        };
+
+        // 1. Regular password IMAP: timeout -> authentication failure must emit [1, 1]
+        let mut imap_tracker = NotificationTracker::default();
+        assert!(imap_tracker
+            .process_snapshot(&mk(1, "idle", None), &prefs, 1000, 600)
+            .baseline_seeded);
+        let imap_timeout =
+            "Connection timed out: the server is unreachable (network, firewall or regional restrictions)";
+        let imap_auth_failed =
+            "Authentication failed: check the username and make sure you are using an authorization code / app password, not your web sign-in password";
+        let imap_counts = [
+            imap_tracker
+                .process_snapshot(&mk(1, "error", Some(imap_timeout)), &prefs, 2000, 600)
+                .notifications
+                .len(),
+            imap_tracker
+                .process_snapshot(&mk(1, "error", Some(imap_auth_failed)), &prefs, 3000, 600)
+                .notifications
+                .len(),
+        ];
+        assert_eq!(imap_counts, [1, 1]);
+
+        // 2. OAuth transient -> "Google app is not configured" (oauth.ts:227) must emit [1, 1]
+        let mut oauth_tracker = NotificationTracker::default();
+        assert!(oauth_tracker
+            .process_snapshot(&mk(2, "idle", None), &prefs, 1000, 600)
+            .baseline_seeded);
+        let oauth_transient =
+            "Failed to refresh Google authorization; will retry automatically: ETIMEDOUT";
+        let app_unconfigured = "Google app is not configured";
+        let oauth_counts = [
+            oauth_tracker
+                .process_snapshot(&mk(2, "error", Some(oauth_transient)), &prefs, 2000, 600)
+                .notifications
+                .len(),
+            oauth_tracker
+                .process_snapshot(&mk(2, "error", Some(app_unconfigured)), &prefs, 3000, 600)
+                .notifications
+                .len(),
+        ];
+        assert_eq!(oauth_counts, [1, 1]);
+    }
+
+    #[test]
+    fn cold_start_folds_over_three_permanent_oauth_reauth_accounts_into_single_summary() {
+        let prefs = NotificationSettings::default();
+        let expired_accounts: Vec<AccountStatusItem> = (1..=8)
+            .map(|id| AccountStatusItem {
+                id,
+                name: format!("OAuth {id}"),
+                email: format!("user{id}@outlook.com"),
+                status: "error".into(),
+                last_error: Some(
+                    "Microsoft authorization has expired; re-authorize it under Mailboxes: invalid_grant"
+                        .into(),
+                ),
+            })
+            .collect();
+
+        let snap = MailSnapshot {
+            server_key: "https://mail.test".into(),
+            locale: Some("en".into()),
+            account_statuses: expired_accounts,
+            ..Default::default()
+        };
+
+        let mut tracker = NotificationTracker::default();
+        let first = tracker.process_snapshot(&snap, &prefs, 1000, 600);
+        assert!(first.baseline_seeded);
+        assert_eq!(first.notifications.len(), 1);
+        assert_eq!(first.notifications[0].kind, NotificationKind::Summary);
+        assert!(first.notifications[0].title.contains('8'));
+        assert_eq!(
+            first.notifications[0].route.as_deref(),
+            Some("/settings/accounts")
+        );
+        assert_eq!(tracker.recent_notifications().len(), 8);
+
+        // Next poll with same 8 expired accounts emits 0 duplicate alerts
+        let second = tracker.process_snapshot(&snap, &prefs, 2000, 600);
+        assert!(second.notifications.is_empty());
     }
 }

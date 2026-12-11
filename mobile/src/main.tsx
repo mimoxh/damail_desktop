@@ -67,7 +67,6 @@ function Root() {
   return (
     <XProvider
       locale={locale === 'zh-CN' ? { ...zhCN, ...zhCNX } : { ...enUS, ...enUSX }}
-      virtual={false}
       tag={{ variant: 'outlined' }}
       componentSize={componentSize}
       theme={{

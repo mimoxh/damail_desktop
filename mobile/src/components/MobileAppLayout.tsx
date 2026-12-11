@@ -44,6 +44,7 @@ import {
   Avatar,
   Badge,
   Button,
+  ConfigProvider,
   Drawer,
   Flex,
   Menu,
@@ -52,7 +53,7 @@ import {
   theme,
   type MenuProps,
 } from 'antd';
-import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type CurrentUser, type Folder } from '@web/api';
 import { AccountSettingsModal } from '@web/components/AccountSettings';
@@ -107,11 +108,62 @@ interface MobileAppLayoutProps {
   onSwitchServer: () => void;
 }
 
+/**
+ * Keep AntD Select virtualization enabled by default (so 2,000+ model lists stay virtualized),
+ * disabling it only while the Compose modal is mounted so the sender-alias dropdown scrolls
+ * natively inside narrow/soft-keyboard viewports without virtual-list height clamping.
+ */
+function MobileComposeVirtualGuard({ children }: { children: ReactNode }) {
+  const [composeOpen, setComposeOpen] = useState(false);
+
+  useEffect(() => {
+    const check = () => {
+      const open = Boolean(document.querySelector('.compose-modal'));
+      setComposeOpen((prev) => (prev === open ? prev : open));
+    };
+    const scheduleCheck = () => {
+      check();
+      queueMicrotask(check);
+    };
+    scheduleCheck();
+    const portalObservers = new Map<Node, MutationObserver>();
+    const syncPortalObservers = () => {
+      for (const child of Array.from(document.body.children)) {
+        if (child.id === 'root' || portalObservers.has(child)) continue;
+        const obs = new MutationObserver(scheduleCheck);
+        obs.observe(child, { childList: true });
+        portalObservers.set(child, obs);
+      }
+      for (const [node, obs] of portalObservers) {
+        if (!document.body.contains(node)) {
+          obs.disconnect();
+          portalObservers.delete(node);
+        }
+      }
+    };
+    syncPortalObservers();
+    const bodyObserver = new MutationObserver(() => {
+      syncPortalObservers();
+      scheduleCheck();
+    });
+    bodyObserver.observe(document.body, { childList: true });
+    return () => {
+      bodyObserver.disconnect();
+      for (const obs of portalObservers.values()) obs.disconnect();
+      portalObservers.clear();
+    };
+  }, []);
+
+  return <ConfigProvider virtual={!composeOpen}>{children}</ConfigProvider>;
+}
+
 export function MobileAppLayout(props: MobileAppLayoutProps) {
   return (
-    <ComposeProvider>
-      <MobileShell {...props} />
-    </ComposeProvider>
+    <MobileComposeVirtualGuard>
+      <ComposeProvider>
+        <MobileShell {...props} />
+      </ComposeProvider>
+    </MobileComposeVirtualGuard>
   );
 }
 

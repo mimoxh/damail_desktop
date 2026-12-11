@@ -531,7 +531,8 @@ html[data-keyboard-open='1'] .mobile-tabbar {
 }
 
 /* Compose sender alias selector & portaled dropdown: prevent display name from squeezing email to 0px,
-   keep horizontal bounds inside narrow viewport, and scroll cleanly above soft keyboard (--mobile-vvh) */
+   preserve full readable email domain without ellipsis, and mathematically guarantee the dropdown
+   never overflows min(100dvh, --mobile-vvh) even in 300px short viewports or 170px+44px safe-area */
 .compose-from-option {
   display: block !important;
   max-width: 100%;
@@ -547,13 +548,14 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   vertical-align: middle;
 }
 
-.compose-from-email {
-  display: inline-block;
+.compose-from-option .compose-from-email {
+  display: inline;
   max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  vertical-align: bottom;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .compose-from,
@@ -569,27 +571,38 @@ html[data-keyboard-open='1'] .mobile-tabbar {
 }
 
 .ant-select-dropdown:has(.compose-from-option) {
-  position: fixed !important;
-  top: clamp(
-    calc(var(--mobile-safe-top, 0px) + 52px),
-    calc(var(--mobile-vvh, 100dvh) - 186px),
+  --dm-avail-h: min(100dvh, var(--mobile-vvh, 100dvh));
+  --dm-dd-top: clamp(
+    calc(var(--mobile-safe-top, 0px) + 8px),
+    calc(var(--dm-avail-h) - 188px),
     calc(var(--mobile-safe-top, 0px) + 104px)
-  ) !important;
+  );
+  --dm-dd-max-h: max(48px, calc(var(--dm-avail-h) - var(--dm-dd-top) - 8px));
+  position: fixed !important;
+  top: var(--dm-dd-top) !important;
   left: 8px !important;
   right: 8px !important;
   width: auto !important;
   min-width: 0 !important;
   max-width: calc(100vw - 16px) !important;
-  max-height: none !important;
+  max-height: var(--dm-dd-max-h) !important;
+  display: flex !important;
+  flex-direction: column !important;
   box-sizing: border-box !important;
+}
+
+.ant-select-dropdown:has(.compose-from-option) .ant-select-dropdown-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .ant-select-dropdown:has(.compose-from-option) .ant-select-dropdown-list-holder,
 .ant-select-dropdown:has(.compose-from-option) .rc-virtual-list-holder {
-  max-height: min(
-    256px,
-    max(96px, calc(var(--mobile-vvh, 100dvh) - var(--mobile-safe-top, 0px) - 80px))
-  ) !important;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: min(256px, max(40px, calc(var(--dm-dd-max-h) - 8px))) !important;
   overflow-y: auto !important;
   -webkit-overflow-scrolling: touch;
 }
@@ -612,9 +625,12 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   max-width: calc(100vw - 16px) !important;
 }
 
-html[data-keyboard-open='1'] .ant-select-dropdown .ant-select-dropdown-list-holder,
-html[data-keyboard-open='1'] .ant-select-dropdown .rc-virtual-list-holder {
-  max-height: min(256px, max(88px, calc(var(--mobile-vvh, 100dvh) - 124px))) !important;
+html[data-keyboard-open='1'] .ant-select-dropdown:not(:has(.compose-from-option)) .ant-select-dropdown-list-holder,
+html[data-keyboard-open='1'] .ant-select-dropdown:not(:has(.compose-from-option)) .rc-virtual-list-holder {
+  max-height: min(
+    256px,
+    max(64px, calc(min(100dvh, var(--mobile-vvh, 100dvh)) - var(--mobile-safe-top, 0px) - 88px))
+  ) !important;
   overflow-y: auto !important;
   -webkit-overflow-scrolling: touch;
 }
