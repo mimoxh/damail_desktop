@@ -13,7 +13,7 @@
 [![Release](https://img.shields.io/badge/release-desktop--v0.1.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
 [![Tauri v2](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](desktop/README.md)
-[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail-6e5494)](https://github.com/gopkg-dev/damail)
+[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.6.0-6e5494)](https://github.com/gopkg-dev/damail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [下载安装包 (`desktop-v0.1.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0) · [桌面端架构说明](desktop/README.md) · [问题反馈](https://github.com/mimoxh/damail_desktop/issues) · [原版上游文档](https://damail.app/zh/docs/)
@@ -107,9 +107,9 @@ DaMail 是由 [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail) 维护�
 
 | | |
 |---|---|
-| **邮件** | IMAP IDLE 实时推送、Microsoft Graph、会话归并、跨文件夹去重、中文搜索、富文本写信、签名、延迟发送可撤销、定时发送 |
+| **邮件** | IMAP IDLE 实时推送、Microsoft Graph、列表快捷同步、会话归并、跨文件夹去重、中文搜索、富文本写信、按账号发件别名、签名、延迟发送可撤销、定时发送 |
 | **钓鱼邮件检测（测试版）** | 默认使用本地离线规则，可选 AI 辅助判断。风险邮件集中展示，打开风险链接前会要求确认。 |
-| **AI** | 邮件分析（分类、优先级、是否需回复、摘要、关键信息提取）、自定义标签推荐、自然语言搜索、带引用来源的站内助手、一键翻译、用量与费用统计 |
+| **AI** | 邮件分析（分类、优先级、是否需回复与「无需回复」标记/恢复、摘要、关键信息提取）、AI 渠道自定义请求头、自定义标签推荐、自然语言搜索、带引用来源的站内助手、一键翻译、用量与费用统计 |
 | **自动化** | 支持 AI 条件和试运行的收信规则，推送到 Bark / 企业微信 / 钉钉 / 飞书 / Telegram / Webhook，日报周报、邮件统计、等回复追踪与跟进提醒 |
 | **订阅管理** | 按打开率找出很少打开的订阅邮件，一键退订（RFC 8058），不用打开发件方网站 |
 | **开放接口** | MCP Server（Streamable HTTP）、REST API、按权限划分的 API Key、供 ChatGPT 等客户端使用的 MCP OAuth、HMAC 签名的 Webhook、审计日志 |

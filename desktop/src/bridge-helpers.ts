@@ -56,6 +56,7 @@ export interface UpstreamThreadSummary {
     category: string;
     priority: string;
     needsReply: boolean;
+    replyDismissed?: boolean;
     hasCode: boolean;
   } | null;
   waiting?: UpstreamWaitingInfo;
@@ -64,6 +65,7 @@ export interface UpstreamThreadSummary {
 export interface UpstreamDraftSummary {
   id: number;
   accountId?: number;
+  fromAddress?: string | null;
   accountEmail?: string;
   subject: string;
   status: string;
@@ -173,7 +175,7 @@ export function buildMailSnapshot(input: {
         snippet: t.snippet || '',
         category: t.insight?.category ?? null,
         priority: t.insight?.priority ?? null,
-        needsReply: Boolean(t.insight?.needsReply),
+        needsReply: Boolean(t.insight?.needsReply && !t.insight?.replyDismissed),
         risk,
         // Mirror upstream guardInsight: never pass OTP codes for dangerous phishing mail
         aiCodes: risk === 'dangerous' ? [] : (input.aiCodesByMessageId.get(t.latestMessageId) ?? []),
@@ -193,7 +195,8 @@ export function buildMailSnapshot(input: {
     .map((d) => ({
       id: d.id,
       accountId: d.accountId ?? null,
-      accountEmail: d.accountEmail ?? (d.accountId ? accountById.get(d.accountId)?.email ?? null : null),
+      accountEmail:
+        d.fromAddress || d.accountEmail || (d.accountId ? accountById.get(d.accountId)?.email ?? null : null),
       subject: d.subject || noSubject,
       toSummary: formatToSummary(d.to),
       source: d.source || 'api',
@@ -205,7 +208,8 @@ export function buildMailSnapshot(input: {
     .map((d) => ({
       id: d.id,
       accountId: d.accountId ?? null,
-      accountEmail: d.accountEmail ?? (d.accountId ? accountById.get(d.accountId)?.email ?? null : null),
+      accountEmail:
+        d.fromAddress || d.accountEmail || (d.accountId ? accountById.get(d.accountId)?.email ?? null : null),
       subject: d.subject || noSubject,
       toSummary: formatToSummary(d.to),
       error: d.error ?? null,

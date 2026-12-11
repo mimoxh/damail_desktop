@@ -45,6 +45,7 @@ export interface UpstreamThreadSummary {
     category?: string | null;
     priority?: 'high' | 'normal' | 'low' | null;
     needsReply?: boolean;
+    replyDismissed?: boolean;
     hasCode?: boolean;
   } | null;
 }
@@ -52,6 +53,8 @@ export interface UpstreamThreadSummary {
 export interface UpstreamDraftSummary {
   id: number;
   accountId?: number | null;
+  fromAddress?: string | null;
+  accountEmail?: string | null;
   subject: string;
   to: { name?: string | null; address?: string | null }[];
   source: string;
@@ -143,7 +146,7 @@ export function buildMailSnapshot(input: {
         snippet: t.snippet?.trim() || '',
         category: t.insight?.category ?? null,
         priority: isDangerous ? null : (t.insight?.priority ?? null),
-        needsReply: isDangerous ? false : Boolean(t.insight?.needsReply),
+        needsReply: isDangerous ? false : Boolean(t.insight?.needsReply && !t.insight?.replyDismissed),
         risk: t.risk ?? null,
         aiCodes: isDangerous ? [] : (input.aiCodesByMessageId.get(t.latestMessageId) ?? []),
         receivedAtMs: parseTimestampMs(t.lastDate),
@@ -155,7 +158,7 @@ export function buildMailSnapshot(input: {
     return {
       id: d.id,
       accountId: d.accountId ?? null,
-      accountEmail: acc?.email ?? null,
+      accountEmail: d.fromAddress || d.accountEmail || acc?.email || null,
       subject: d.subject?.trim() || '',
       toSummary: formatAddressList(d.to),
       source: d.source || 'mcp',
@@ -170,7 +173,7 @@ export function buildMailSnapshot(input: {
       return {
         id: d.id,
         accountId: d.accountId ?? null,
-        accountEmail: acc?.email ?? null,
+        accountEmail: d.fromAddress || d.accountEmail || acc?.email || null,
         subject: d.subject?.trim() || '',
         toSummary: formatAddressList(d.to),
         error: d.error ?? null,

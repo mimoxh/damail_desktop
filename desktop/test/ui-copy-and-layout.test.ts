@@ -248,6 +248,7 @@ describe('desktop UI copy & upstream layout alignment', () => {
       `Expected desktop version starting with v${pkg.version}, got ${info.version}`,
     );
     assert.equal(/v0\.5\./.test(info.version), false, `Must not expose upstream tag: ${info.version}`);
+    assert.equal(/v0\.6\./.test(info.version), false, `Must not expose upstream v0.6 tag: ${info.version}`);
   });
 
   it('enforces CSP, withGlobalTauri: false, 127.0.0.1 devUrl, NSIS guards, and strict SHA256 runtime preparation', () => {
@@ -280,6 +281,20 @@ describe('desktop UI copy & upstream layout alignment', () => {
     assert.ok(prepareScript.includes('nodeSha256'));
     assert.ok(prepareScript.includes('pgSha256'));
     assert.equal(prepareScript.includes("path.join(serverDir, 'dist'"), false, 'must never write into upstream server/dist');
+    assert.ok(
+      prepareScript.includes("cpSync(drizzleSrc, path.join(outServerDir, 'drizzle'), { recursive: true })"),
+      'prepare-standalone-runtime must dynamically copy full server/drizzle directory without hardcoded migration lists',
+    );
+
+    const drizzleDir = path.resolve(DESKTOP_DIR, '..', 'server', 'drizzle');
+    assert.ok(fs.existsSync(path.join(drizzleDir, '0028_sender_aliases.sql')));
+    assert.ok(fs.existsSync(path.join(drizzleDir, '0029_insight_reply_dismissed.sql')));
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(drizzleDir, 'meta', '_journal.json'), 'utf8'),
+    ) as { entries: Array<{ tag: string }> };
+    const tags = new Set(journal.entries.map((e) => e.tag));
+    assert.ok(tags.has('0028_sender_aliases'));
+    assert.ok(tags.has('0029_insight_reply_dismissed'));
 
     const hooks = fs.readFileSync(path.join(TAURI_DIR, 'nsis/hooks.nsh'), 'utf8');
     assert.match(hooks, /!macro NSIS_HOOK_PREINSTALL/);

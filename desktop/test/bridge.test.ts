@@ -293,4 +293,57 @@ describe('buildMailSnapshot', () => {
     assert.equal(snap.accountStatuses[0].status, 'error');
     assert.equal(snap.accountStatuses[0].lastError, 'IMAP authentication failed');
   });
+
+  it('respects v0.6.0 replyDismissed suppression and draft fromAddress sending alias', () => {
+    const snap = buildMailSnapshot({
+      serverKey: 'https://mail.example.com',
+      locale: 'en',
+      accounts: [{ id: 2, name: 'Work', email: 'work@example.com', enabled: true, inboxUnread: 1, messageCount: 10 }],
+      stats: { inboxUnreadTotal: 1 },
+      unreadThreads: [
+        {
+          threadId: 't-dismissed',
+          latestMessageId: 301,
+          subject: 'FYI only',
+          snippet: 'No reply needed',
+          from: { name: 'Team', address: 'team@example.com' },
+          unread: true,
+          accountIds: [2],
+          insight: { category: 'work', priority: 'normal', needsReply: true, replyDismissed: true, hasCode: false },
+        },
+      ],
+      pendingDrafts: [
+        {
+          id: 91,
+          accountId: 2,
+          fromAddress: 'support@example.com',
+          accountEmail: 'work@example.com',
+          subject: 'Reply via alias',
+          status: 'pending',
+          source: 'mcp',
+          note: null,
+          to: [{ address: 'user@customer.test' }],
+        },
+      ],
+      failedDrafts: [
+        {
+          id: 92,
+          accountId: 2,
+          fromAddress: 'billing@example.com',
+          accountEmail: 'work@example.com',
+          subject: 'Invoice',
+          status: 'failed',
+          source: 'web',
+          note: null,
+          error: 'SMTP 550',
+          to: [{ address: 'ap@customer.test' }],
+        },
+      ],
+      aiCodesByMessageId: new Map(),
+    });
+
+    assert.equal(snap.unreadItems[0].needsReply, false);
+    assert.equal(snap.pendingDrafts[0].accountEmail, 'support@example.com');
+    assert.equal(snap.failedDrafts[0].accountEmail, 'billing@example.com');
+  });
 });

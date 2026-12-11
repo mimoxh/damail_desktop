@@ -13,7 +13,7 @@ Run all your mailboxes natively on Windows — locally without Docker, or connec
 [![Release](https://img.shields.io/badge/release-desktop--v0.1.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
 [![Tauri v2](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](desktop/README.md)
-[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail-6e5494)](https://github.com/gopkg-dev/damail)
+[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.6.0-6e5494)](https://github.com/gopkg-dev/damail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 [Download (`desktop-v0.1.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0) · [Desktop Details](desktop/README.md) · [Report Desktop Issues](https://github.com/mimoxh/damail_desktop/issues) · [Upstream Docs](https://damail.app/docs/)
@@ -107,9 +107,9 @@ DaMail is an open-source, self-hosted mail hub created by [`gopkg-dev/damail`](h
 
 | | |
 |---|---|
-| **Mail** | IMAP IDLE push, Microsoft Graph, threading, cross-folder dedup, CJK-friendly search, rich-text compose, signatures, undo send, scheduled send |
+| **Mail** | IMAP IDLE push, Microsoft Graph, quick sync, threading, cross-folder dedup, CJK-friendly search, rich-text compose, per-account sending aliases, signatures, undo send, scheduled send |
 | **Phishing detection (Beta)** | Checks mail offline by default, with optional AI analysis. Review alerts in the Risky view and confirm before opening flagged links. |
-| **AI** | Mail analysis (category, priority, needs-reply, summary, extracted info), custom labels, natural-language search, a chat assistant that cites sources, one-click translation, token usage and cost tracking |
+| **AI** | Mail analysis (category, priority, needs-reply with dismiss/restore, summary, extracted info), custom AI channel headers, custom labels, natural-language search, a chat assistant that cites sources, one-click translation, token usage and cost tracking |
 | **Automation** | Inbox rules with AI conditions and dry runs, notifications to Bark, WeCom, DingTalk, Feishu, Telegram or a webhook, daily and weekly reports, mail stats, awaiting-reply tracking, follow-up reminders |
 | **Subscriptions** | Find newsletters you rarely open, sorted by open rate, and unsubscribe in one click (RFC 8058) without visiting the sender's site |
 | **Open API** | MCP server (Streamable HTTP), REST API, scoped API keys, MCP OAuth for ChatGPT and other clients, HMAC-signed webhooks, audit log |

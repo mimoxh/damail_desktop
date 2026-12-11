@@ -1793,4 +1793,47 @@ mod tests {
             assert!(!zh.body.is_empty());
         }
     }
+
+    #[test]
+    fn oauth_transient_refresh_retry_dedupes_then_alerts_on_expired_grant_escalation() {
+        let mut tracker = NotificationTracker::default();
+        let prefs = NotificationSettings::default();
+
+        let mk = |status: &str, last_error: Option<&str>| MailSnapshot {
+            server_key: "https://mail.test".into(),
+            locale: Some("en".into()),
+            account_statuses: vec![AccountStatusItem {
+                id: 3,
+                name: "Gmail".into(),
+                email: "me@gmail.com".into(),
+                status: status.into(),
+                last_error: last_error.map(String::from),
+            }],
+            ..Default::default()
+        };
+
+        // Seed baseline in healthy idle state
+        assert!(tracker.process_snapshot(&mk("idle", None), &prefs, 1000, 600).baseline_seeded);
+
+        // 1. Transient OAuth refresh failure notifies once
+        let transient = "Failed to refresh Google authorization; will retry automatically: ETIMEDOUT";
+        let o1 = tracker.process_snapshot(&mk("error", Some(transient)), &prefs, 2000, 600);
+        assert_eq!(o1.notifications.len(), 1);
+        assert_eq!(o1.notifications[0].kind, NotificationKind::AccountError);
+
+        // 2. Worker retries (connecting -> error with same transient message) -> zero spam
+        assert!(tracker.process_snapshot(&mk("connecting", None), &prefs, 3000, 600).notifications.is_empty());
+        assert!(tracker.process_snapshot(&mk("error", Some(transient)), &prefs, 4000, 600).notifications.is_empty());
+
+        // 3. Escalation to expired grant (needs re-auth) -> distinct error emits fresh alert
+        let expired = "Google authorization has expired; re-authorize it under Mailboxes: invalid_grant";
+        let o2 = tracker.process_snapshot(&mk("error", Some(expired)), &prefs, 5000, 600);
+        assert_eq!(o2.notifications.len(), 1);
+        assert_eq!(o2.notifications[0].kind, NotificationKind::AccountError);
+        assert!(o2.notifications[0].body.contains("invalid_grant"));
+
+        // 4. Stays deduped until user re-authorizes and account returns to idle
+        assert!(tracker.process_snapshot(&mk("error", Some(expired)), &prefs, 6000, 600).notifications.is_empty());
+        assert!(tracker.process_snapshot(&mk("idle", None), &prefs, 7000, 600).notifications.is_empty());
+    }
 }

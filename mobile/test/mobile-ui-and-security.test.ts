@@ -212,10 +212,12 @@ describe('mobile derivative compliance & upstream zero-intrusion', () => {
     };
     assert.ok(rel.version.startsWith(`v${pkg.version}`));
     assert.equal(/v0\.5\./.test(rel.version), false);
+    assert.equal(/v0\.6\./.test(rel.version), false);
 
     assert.equal(isMobileReleaseTag('mobile-v0.2.0'), true);
     assert.equal(isMobileReleaseTag('desktop-v0.1.0'), false);
     assert.equal(isMobileReleaseTag('v0.5.0'), false);
+    assert.equal(isMobileReleaseTag('v0.6.0'), false);
     assert.equal(isCommunityClientTag('mobile-v0.2.0'), true);
     assert.equal(isCommunityClientTag('desktop-v0.1.0'), false);
     assert.equal(isCommunityClientTag('v0.5.0'), false);
@@ -307,13 +309,31 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     // M-1 regression guard: Ant Design v6 uses .ant-modal-container and .compose-modal.is-narrow .ant-modal-body must override 100dvh
     assert.ok(css.includes('.compose-modal.is-narrow .ant-modal-container'));
     assert.match(css, /\.compose-modal\.is-narrow \.ant-modal-body\s*\{[^}]*height:\s*auto\s*!important/);
+    // v0.6.0 narrow-screen regression guards (360px - 430px):
+    // 1. ThreadList toolbar quick-sync button touch target >= 36px
+    assert.ok(css.includes('.mobile-canvas .ant-flex-vertical:has(> .thread-list) > .ant-flex-align-center'));
+    // 2. Overview needs-reply dismiss button always visible & touch-friendly
+    assert.match(css, /\.mobile-canvas \.overview-row-action\.ant-btn\s*\{[^}]*opacity:\s*1\s*!important/);
+    // 3. InsightCard header flex wrap & long model ID wrapping
+    assert.ok(css.includes('.mobile-canvas .insight-card > .ant-flex > .ant-flex'));
+    // 4. Compose sender alias dropdown clamped to viewport width & --mobile-vvh keyboard height
+    assert.ok(css.includes('.compose-modal.is-narrow .compose-from-option'));
+    assert.match(css, /\.ant-select-dropdown\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)\s*!important/);
+    assert.match(css, /\.ant-select-dropdown\s*\{[^}]*max-height:\s*calc\(var\(--mobile-vvh/);
+    // 5. AccountForm sender aliases & AiSettingsPage custom headers stack cleanly on narrow screens
+    assert.ok(
+      css.includes('.ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start'),
+    );
+    assert.ok(
+      css.includes('.account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start'),
+    );
   });
 
   it('enforces minimal loopback-only Android network_security_config.xml and idempotent manifest patching', () => {
     const templatePath = path.join(TAURI_DIR, 'resources', 'network_security_config.xml');
     assert.ok(fs.existsSync(templatePath));
     const nsc = fs.readFileSync(templatePath, 'utf8');
-    assert.equal(nsc.trim(), NETWORK_SECURITY_CONFIG_XML.trim());
+    assert.equal(nsc.replace(/\r\n/g, '\n').trim(), NETWORK_SECURITY_CONFIG_XML.trim());
     assert.ok(nsc.includes('<base-config cleartextTrafficPermitted="false" />'));
     assert.ok(nsc.includes('<domain includeSubdomains="false">127.0.0.1</domain>'));
     assert.ok(nsc.includes('<domain includeSubdomains="false">localhost</domain>'));
@@ -478,5 +498,53 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     assert.equal(evaluateSnapshotFetchResponses([{ ok: false, status: 401 }]), 'unauthorized');
     assert.equal(evaluateSnapshotFetchResponses([{ ok: false, status: 502 }]), 'network_error');
     assert.equal(evaluateSnapshotFetchResponses([{ ok: true, status: 200 }]), 'ok');
+  });
+
+  it('respects v0.6.0 replyDismissed suppression and draft fromAddress sending alias in mobile snapshot builder', () => {
+    const snap = buildMailSnapshot({
+      serverKey: 'https://mail.example',
+      locale: 'zh-CN',
+      accounts: [{ id: 1, name: 'Work', email: 'a@example.com', enabled: true, status: 'idle' }],
+      stats: { unreadTotal: 1 },
+      unreadThreads: [
+        {
+          id: 'th-2',
+          latestMessageId: 20,
+          subject: 'Notice',
+          snippet: 'FYI',
+          from: [{ address: 'ops@example.com' }],
+          unreadCount: 1,
+          accountIds: [1],
+          insight: { priority: 'normal', needsReply: true, replyDismissed: true, hasCode: false },
+        },
+      ],
+      pendingDrafts: [
+        {
+          id: 12,
+          accountId: 1,
+          fromAddress: 'alias@example.com',
+          subject: 'Alias reply',
+          to: [{ address: 'to@example.com' }],
+          source: 'mcp',
+          status: 'pending',
+        },
+      ],
+      failedDrafts: [
+        {
+          id: 13,
+          accountId: 1,
+          fromAddress: 'billing@example.com',
+          subject: 'Failed alias mail',
+          to: [{ address: 'to@example.com' }],
+          source: 'web',
+          status: 'failed',
+          error: 'SMTP 550',
+        },
+      ],
+      aiCodesByMessageId: new Map(),
+    });
+    assert.equal(snap.unreadItems[0]!.needsReply, false);
+    assert.equal(snap.pendingDrafts[0]!.accountEmail, 'alias@example.com');
+    assert.equal(snap.failedDrafts[0]!.accountEmail, 'billing@example.com');
   });
 });

@@ -492,3 +492,97 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   border-inline-start: none !important;
   box-shadow: none !important;
 }
+
+/* Upstream v0.6.0 narrow-screen (360px - 430px) touch & layout adaptations */
+
+/* ThreadList toolbar: keep quick-sync & batch icon buttons >=36px touch targets without crowding 360px */
+.mobile-canvas .ant-flex-vertical:has(> .thread-list) > .ant-flex-align-center {
+  min-height: 44px;
+  height: auto !important;
+  gap: 6px !important;
+  padding-inline: 10px 8px !important;
+}
+
+.mobile-canvas .ant-flex-vertical:has(> .thread-list) > .ant-flex-align-center .ant-btn-sm.ant-btn-icon-only {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+/* Overview needs-reply dismiss button: always visible with comfortable touch target on mobile WebViews */
+.mobile-canvas .overview-row-action.ant-btn {
+  opacity: 1 !important;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+/* InsightCard header: wrap needs-reply/restore controls & long model IDs without horizontal overflow */
+.mobile-canvas .insight-card > .ant-flex > .ant-flex {
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.mobile-canvas .insight-card > .ant-flex > .ant-flex .ant-typography {
+  overflow-wrap: anywhere;
+}
+
+.mobile-canvas .insight-card .ant-btn-sm {
+  min-height: 32px;
+}
+
+/* Compose sender alias selector & Select dropdown: clamp to narrow viewport and soft-keyboard height (--mobile-vvh) */
+.compose-modal.is-narrow .compose-from,
+.compose-modal.is-narrow .compose-from-option {
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.compose-modal.is-narrow .compose-from-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ant-select-dropdown {
+  max-width: calc(100vw - 16px) !important;
+  max-height: calc(var(--mobile-vvh, 100dvh) - 96px) !important;
+}
+
+.ant-select-dropdown .rc-virtual-list-holder {
+  max-height: calc(var(--mobile-vvh, 100dvh) - 112px) !important;
+}
+
+/* AccountForm sender aliases & AiSettingsPage custom channel headers: stack cleanly on 360px - 430px */
+@media (max-width: 600px) {
+  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start,
+  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start {
+    flex-wrap: wrap !important;
+    padding: 8px;
+    border: 1px solid var(--ant-color-border-secondary, rgba(0, 0, 0, 0.08));
+    border-radius: 8px;
+    background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.02));
+  }
+
+  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:first-child,
+  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:first-child {
+    width: auto !important;
+    flex: 1 1 calc(100% - 48px) !important;
+    min-width: 0 !important;
+  }
+
+  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:nth-child(2),
+  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:nth-child(2) {
+    order: 3;
+    flex: 1 0 100% !important;
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-btn,
+  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-btn {
+    order: 2;
+    flex: none;
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
