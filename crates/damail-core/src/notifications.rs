@@ -665,14 +665,28 @@ impl NotificationTracker {
             for fu in &snapshot.due_followups {
                 self.remember_followup_due(followup_due_key(fu));
             }
+            let silenced = is_silenced_now(prefs, local_minute_of_day);
+            let can_popup = prefs.enabled && !silenced;
+            let can_record = prefs.enabled;
+            let mut baseline_reauth_notifications: Vec<OutgoingNotification> = Vec::new();
             for acc in &snapshot.account_statuses {
                 if acc.status == "error" {
-                    self.seen_account_errors
-                        .insert(acc.id, normalize_error_key(acc.last_error.as_deref()));
+                    let err_key = normalize_error_key(acc.last_error.as_deref());
+                    self.seen_account_errors.insert(acc.id, err_key);
+                    if is_permanent_oauth_reauth_error(acc.last_error.as_deref())
+                        && can_record
+                        && prefs.account_error
+                    {
+                        let notif = build_account_error_notification(acc, zh, notif_locale.clone());
+                        self.record_notification(&notif, now_ms, !can_popup);
+                        if can_popup {
+                            baseline_reauth_notifications.push(notif);
+                        }
+                    }
                 }
             }
             return SnapshotDiffOutcome {
-                notifications: Vec::new(),
+                notifications: baseline_reauth_notifications,
                 auto_copy_code: None,
                 baseline_seeded: true,
             };
@@ -1072,43 +1086,11 @@ impl NotificationTracker {
                     self.seen_account_errors.insert(acc.id, err_key);
                     if can_record && prefs.account_error {
                         new_other_count += 1;
-                        let detail = acc
-                            .last_error
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(|s| truncate_chars(s, 110))
-                            .unwrap_or_else(|| {
-                                if zh {
-                                    "邮箱同步连接出现异常，请检查账户配置。".to_string()
-                                } else {
-                                    "Mailbox sync encountered an error. Check account settings."
-                                        .to_string()
-                                }
-                            });
-                        let label = format_mailbox_label(Some(&acc.name), Some(&acc.email))
-                            .unwrap_or_else(|| acc.email.clone());
-                        raw_notifications.push(OutgoingNotification {
-                            kind: NotificationKind::AccountError,
-                            title: if zh {
-                                format!("邮箱连接异常 · {}", non_empty_or(&acc.name, &acc.email))
-                            } else {
-                                format!("Mailbox Error · {}", non_empty_or(&acc.name, &acc.email))
-                            },
-                            body: detail,
-                            attribution: Some(if zh {
-                                format!("账户状态 · {label}")
-                            } else {
-                                format!("Account Status · {label}")
-                            }),
-                            otp_code: None,
-                            thread_id: None,
-                            copy_thread_ids: Vec::new(),
-                            draft_id: None,
-                            route: Some("/settings/accounts".to_string()),
-                            is_test: false,
-                            locale: notif_locale.clone(),
-                        });
+                        raw_notifications.push(build_account_error_notification(
+                            acc,
+                            zh,
+                            notif_locale.clone(),
+                        ));
                     }
                 }
             } else if matches!(acc.status.as_str(), "idle" | "disabled") {
@@ -1199,8 +1181,101 @@ fn followup_due_key(f: &FollowupDueItem) -> String {
     format!("{}:{}", f.followup_id, f.due_at.as_deref().unwrap_or(""))
 }
 
+fn build_account_error_notification(
+    acc: &AccountStatusItem,
+    zh: bool,
+    notif_locale: Option<String>,
+) -> OutgoingNotification {
+    let detail = acc
+        .last_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 110))
+        .unwrap_or_else(|| {
+            if zh {
+                "邮箱同步连接出现异常，请检查账户配置。".to_string()
+            } else {
+                "Mailbox sync encountered an error. Check account settings.".to_string()
+            }
+        });
+    let label = format_mailbox_label(Some(&acc.name), Some(&acc.email))
+        .unwrap_or_else(|| acc.email.clone());
+    OutgoingNotification {
+        kind: NotificationKind::AccountError,
+        title: if zh {
+            format!("邮箱连接异常 · {}", non_empty_or(&acc.name, &acc.email))
+        } else {
+            format!("Mailbox Error · {}", non_empty_or(&acc.name, &acc.email))
+        },
+        body: detail,
+        attribution: Some(if zh {
+            format!("账户状态 · {label}")
+        } else {
+            format!("Account Status · {label}")
+        }),
+        otp_code: None,
+        thread_id: None,
+        copy_thread_ids: Vec::new(),
+        draft_id: None,
+        route: Some("/settings/accounts".to_string()),
+        is_test: false,
+        locale: notif_locale,
+    }
+}
+
+/// Detect permanent OAuth authorization expiry/revocation terminal states where upstream
+/// workers stop retrying and require manual user re-authorization.
+pub fn is_permanent_oauth_reauth_error(raw: Option<&str>) -> bool {
+    let lower = raw.unwrap_or("").trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    // Upstream transient refresh errors explicitly state automatic retry; never misclassify them.
+    if lower.contains("will retry automatically") || lower.contains("稍后会自动重试") {
+        return false;
+    }
+    if lower.contains("invalid_grant")
+        || lower.contains("interaction_required")
+        || lower.contains("consent_required")
+        || lower.contains("re-authorize")
+        || lower.contains("reauthorize")
+        || lower.contains("authorize again")
+        || lower.contains("重新授权")
+        || lower.contains("授权已失效")
+        || lower.contains("授权被拒绝")
+        || lower.contains("authorization has expired")
+        || lower.contains("authorization was rejected")
+    {
+        return true;
+    }
+    let has_oauth_subject = lower.contains("oauth")
+        || lower.contains("token")
+        || lower.contains("grant")
+        || lower.contains("authorization");
+    let has_terminal_state = lower.contains("revoked") || lower.contains("expired");
+    has_oauth_subject && has_terminal_state
+}
+
+fn is_oauth_client_config_error(raw: Option<&str>) -> bool {
+    let lower = raw.unwrap_or("").trim().to_ascii_lowercase();
+    lower.contains("invalid_client")
+        || lower.contains("unauthorized_client")
+        || lower.contains("oauth app settings are invalid")
+        || lower.contains("应用配置有误")
+}
+
+/// Normalize account errors into coarse fault categories so alternating transient failure
+/// details (e.g. `ETIMEDOUT` <-> `HTTP 503`) do not spam repeated alerts, while escalation
+/// to a permanent OAuth re-authorization error immediately triggers a fresh alert.
 fn normalize_error_key(raw: Option<&str>) -> String {
-    raw.unwrap_or("").trim().to_string()
+    if is_permanent_oauth_reauth_error(raw) {
+        "oauth_reauth".to_string()
+    } else if is_oauth_client_config_error(raw) {
+        "oauth_client_config".to_string()
+    } else {
+        "transient".to_string()
+    }
 }
 
 fn non_empty_or(s: &str, fallback: &str) -> String {
@@ -1815,25 +1890,121 @@ mod tests {
         // Seed baseline in healthy idle state
         assert!(tracker.process_snapshot(&mk("idle", None), &prefs, 1000, 600).baseline_seeded);
 
-        // 1. Transient OAuth refresh failure notifies once
-        let transient = "Failed to refresh Google authorization; will retry automatically: ETIMEDOUT";
-        let o1 = tracker.process_snapshot(&mk("error", Some(transient)), &prefs, 2000, 600);
-        assert_eq!(o1.notifications.len(), 1);
-        assert_eq!(o1.notifications[0].kind, NotificationKind::AccountError);
+        // 1. Alternating transient OAuth refresh failures (ETIMEDOUT <-> HTTP 503) with connecting retries
+        //    must produce [1, 0, 0, 0] instead of spamming on every raw tail change.
+        let transient_timeout =
+            "Failed to refresh Google authorization; will retry automatically: ETIMEDOUT";
+        let transient_503 =
+            "Failed to refresh Google authorization; will retry automatically: HTTP 503";
+        let transient_counts = [
+            tracker
+                .process_snapshot(&mk("error", Some(transient_timeout)), &prefs, 2000, 600)
+                .notifications
+                .len(),
+            tracker
+                .process_snapshot(&mk("error", Some(transient_503)), &prefs, 2500, 600)
+                .notifications
+                .len(),
+            {
+                assert!(tracker
+                    .process_snapshot(&mk("connecting", None), &prefs, 3000, 600)
+                    .notifications
+                    .is_empty());
+                tracker
+                    .process_snapshot(&mk("error", Some(transient_timeout)), &prefs, 3500, 600)
+                    .notifications
+                    .len()
+            },
+            tracker
+                .process_snapshot(&mk("error", Some(transient_503)), &prefs, 4000, 600)
+                .notifications
+                .len(),
+        ];
+        assert_eq!(transient_counts, [1, 0, 0, 0]);
 
-        // 2. Worker retries (connecting -> error with same transient message) -> zero spam
-        assert!(tracker.process_snapshot(&mk("connecting", None), &prefs, 3000, 600).notifications.is_empty());
-        assert!(tracker.process_snapshot(&mk("error", Some(transient)), &prefs, 4000, 600).notifications.is_empty());
-
-        // 3. Escalation to expired grant (needs re-auth) -> distinct error emits fresh alert
-        let expired = "Google authorization has expired; re-authorize it under Mailboxes: invalid_grant";
+        // 2. Escalation to permanent expired/revoked grant -> distinct fault category emits fresh alert immediately
+        let expired =
+            "Google authorization has expired; re-authorize it under Mailboxes: invalid_grant";
         let o2 = tracker.process_snapshot(&mk("error", Some(expired)), &prefs, 5000, 600);
         assert_eq!(o2.notifications.len(), 1);
         assert_eq!(o2.notifications[0].kind, NotificationKind::AccountError);
         assert!(o2.notifications[0].body.contains("invalid_grant"));
 
-        // 4. Stays deduped until user re-authorizes and account returns to idle
-        assert!(tracker.process_snapshot(&mk("error", Some(expired)), &prefs, 6000, 600).notifications.is_empty());
-        assert!(tracker.process_snapshot(&mk("idle", None), &prefs, 7000, 600).notifications.is_empty());
+        // 3. Stays deduped while expired, then re-alerts after recovery to idle and a new failure
+        assert!(tracker
+            .process_snapshot(&mk("error", Some(expired)), &prefs, 6000, 600)
+            .notifications
+            .is_empty());
+        assert!(tracker
+            .process_snapshot(&mk("idle", None), &prefs, 7000, 600)
+            .notifications
+            .is_empty());
+        let o3 = tracker.process_snapshot(&mk("error", Some(transient_503)), &prefs, 8000, 600);
+        assert_eq!(o3.notifications.len(), 1);
+    }
+
+    #[test]
+    fn cold_start_baseline_alerts_once_for_terminal_oauth_reauth_but_keeps_transient_silent() {
+        let prefs = NotificationSettings::default();
+        let mk_snap = |status: &str, last_error: Option<&str>| MailSnapshot {
+            server_key: "https://mail.test".into(),
+            locale: Some("zh-CN".into()),
+            account_statuses: vec![AccountStatusItem {
+                id: 9,
+                name: "Outlook".into(),
+                email: "user@outlook.com".into(),
+                status: status.into(),
+                last_error: last_error.map(String::from),
+            }],
+            ..Default::default()
+        };
+
+        // 1. Cold start with account already stuck in permanent OAuth reauth terminal state -> immediate 1 alert
+        let mut tracker = NotificationTracker::default();
+        let expired_zh = "微软授权已失效，请在邮箱管理里重新授权：invalid_grant";
+        let first = tracker.process_snapshot(&mk_snap("error", Some(expired_zh)), &prefs, 1000, 600);
+        assert!(first.baseline_seeded);
+        assert_eq!(first.notifications.len(), 1);
+        assert_eq!(first.notifications[0].kind, NotificationKind::AccountError);
+        assert_eq!(
+            first.notifications[0].route.as_deref(),
+            Some("/settings/accounts")
+        );
+
+        // 2. Identical follow-up snapshot -> 0 duplicates
+        let second =
+            tracker.process_snapshot(&mk_snap("error", Some(expired_zh)), &prefs, 2000, 600);
+        assert_eq!(second.notifications.len(), 0);
+
+        // 3. Re-authorized -> idle -> later expires again -> 1 alert
+        assert!(tracker
+            .process_snapshot(&mk_snap("idle", None), &prefs, 3000, 600)
+            .notifications
+            .is_empty());
+        let third = tracker.process_snapshot(&mk_snap("error", Some(expired_zh)), &prefs, 4000, 600);
+        assert_eq!(third.notifications.len(), 1);
+
+        // 4. Cold start with transient error stays silent on baseline (no startup flood)
+        let mut transient_tracker = NotificationTracker::default();
+        let transient_zh = "刷新微软授权失败，稍后会自动重试：ETIMEDOUT";
+        let base_transient = transient_tracker.process_snapshot(
+            &mk_snap("error", Some(transient_zh)),
+            &prefs,
+            1000,
+            600,
+        );
+        assert!(base_transient.baseline_seeded);
+        assert!(base_transient.notifications.is_empty());
+
+        // 5. Cold start with DND enabled silences popup while recording history & deduplicating
+        let mut dnd_prefs = NotificationSettings::default();
+        dnd_prefs.do_not_disturb = true;
+        let mut dnd_tracker = NotificationTracker::default();
+        let dnd_first =
+            dnd_tracker.process_snapshot(&mk_snap("error", Some(expired_zh)), &dnd_prefs, 1000, 600);
+        assert!(dnd_first.baseline_seeded);
+        assert!(dnd_first.notifications.is_empty());
+        assert_eq!(dnd_tracker.recent_notifications().len(), 1);
+        assert!(dnd_tracker.recent_notifications()[0].silenced);
     }
 }

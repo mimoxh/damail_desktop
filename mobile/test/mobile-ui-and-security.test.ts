@@ -316,10 +316,34 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     assert.match(css, /\.mobile-canvas \.overview-row-action\.ant-btn\s*\{[^}]*opacity:\s*1\s*!important/);
     // 3. InsightCard header flex wrap & long model ID wrapping
     assert.ok(css.includes('.mobile-canvas .insight-card > .ant-flex > .ant-flex'));
-    // 4. Compose sender alias dropdown clamped to viewport width & --mobile-vvh keyboard height
-    assert.ok(css.includes('.compose-modal.is-narrow .compose-from-option'));
-    assert.match(css, /\.ant-select-dropdown\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)\s*!important/);
-    assert.match(css, /\.ant-select-dropdown\s*\{[^}]*max-height:\s*calc\(var\(--mobile-vvh/);
+    // 4. Compose sender alias selector & portaled AntD 6 dropdown (virtual=false + .ant-select-dropdown-list-holder)
+    const mainTsx = readSrc('main.tsx');
+    assert.ok(mainTsx.includes('virtual={false}'), 'XProvider must set virtual={false} so mobile Select scrolls natively');
+    assert.match(css, /(?:^|\n)\.compose-from-option\s*\{[^}]*display:\s*block\s*!important/);
+    assert.match(css, /(?:^|\n)\.compose-from-option\s*\{[^}]*overflow-wrap:\s*anywhere/);
+    assert.equal(
+      css.includes('.compose-modal.is-narrow .compose-from-option'),
+      false,
+      '.compose-from-option must not be restricted to .compose-modal.is-narrow because AntD Select portals options to body',
+    );
+    assert.match(
+      css,
+      /\.ant-select-dropdown:has\(\.compose-from-option\)\s*\{[^}]*left:\s*8px\s*!important[^}]*right:\s*8px\s*!important[^}]*max-height:\s*none\s*!important/,
+    );
+    assert.match(
+      css,
+      /\.ant-select-dropdown:has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?overflow-y:\s*auto\s*!important/,
+    );
+    assert.match(
+      css,
+      /\.ant-select-dropdown:has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?max-height:\s*min\([\s\S]*?256px,[\s\S]*?calc\(var\(--mobile-vvh/,
+    );
+    assert.match(css, /(?:^|\n)\.ant-select-dropdown\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)\s*!important/);
+    assert.doesNotMatch(
+      css,
+      /(?:^|\n)\.ant-select-dropdown\s*\{[^}]*max-height:/,
+      'Global .ant-select-dropdown must not clip scrolled list holders with outer max-height',
+    );
     // 5. AccountForm sender aliases & AiSettingsPage custom headers stack cleanly on narrow screens
     assert.ok(
       css.includes('.ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start'),

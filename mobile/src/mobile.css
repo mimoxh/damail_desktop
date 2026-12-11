@@ -530,26 +530,93 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   min-height: 32px;
 }
 
-/* Compose sender alias selector & Select dropdown: clamp to narrow viewport and soft-keyboard height (--mobile-vvh) */
-.compose-modal.is-narrow .compose-from,
-.compose-modal.is-narrow .compose-from-option {
+/* Compose sender alias selector & portaled dropdown: prevent display name from squeezing email to 0px,
+   keep horizontal bounds inside narrow viewport, and scroll cleanly above soft keyboard (--mobile-vvh) */
+.compose-from-option {
+  display: block !important;
   max-width: 100%;
-  overflow: hidden;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
 }
 
-.compose-modal.is-narrow .compose-from-email {
+.compose-from-dot {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.compose-from-email {
+  display: inline-block;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  vertical-align: bottom;
 }
 
+.compose-from,
+.compose-from .ant-select-content,
+.compose-from .ant-select-content-value,
+.compose-from .ant-select-selection-item {
+  height: auto !important;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+}
+
+.ant-select-dropdown:has(.compose-from-option) {
+  position: fixed !important;
+  top: clamp(
+    calc(var(--mobile-safe-top, 0px) + 52px),
+    calc(var(--mobile-vvh, 100dvh) - 186px),
+    calc(var(--mobile-safe-top, 0px) + 104px)
+  ) !important;
+  left: 8px !important;
+  right: 8px !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: calc(100vw - 16px) !important;
+  max-height: none !important;
+  box-sizing: border-box !important;
+}
+
+.ant-select-dropdown:has(.compose-from-option) .ant-select-dropdown-list-holder,
+.ant-select-dropdown:has(.compose-from-option) .rc-virtual-list-holder {
+  max-height: min(
+    256px,
+    max(96px, calc(var(--mobile-vvh, 100dvh) - var(--mobile-safe-top, 0px) - 80px))
+  ) !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+.ant-select-dropdown:has(.compose-from-option) .ant-select-item-option {
+  align-items: flex-start;
+  min-height: 36px;
+  padding-block: 6px;
+}
+
+.ant-select-dropdown:has(.compose-from-option) .ant-select-item-option-content {
+  white-space: normal !important;
+  overflow: visible !important;
+  text-overflow: clip !important;
+  min-width: 0;
+}
+
+/* Keep non-Compose Select dropdowns within horizontal viewport and scrollable when keyboard is open */
 .ant-select-dropdown {
   max-width: calc(100vw - 16px) !important;
-  max-height: calc(var(--mobile-vvh, 100dvh) - 96px) !important;
 }
 
-.ant-select-dropdown .rc-virtual-list-holder {
-  max-height: calc(var(--mobile-vvh, 100dvh) - 112px) !important;
+html[data-keyboard-open='1'] .ant-select-dropdown .ant-select-dropdown-list-holder,
+html[data-keyboard-open='1'] .ant-select-dropdown .rc-virtual-list-holder {
+  max-height: min(256px, max(88px, calc(var(--mobile-vvh, 100dvh) - 124px))) !important;
+  overflow-y: auto !important;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* AccountForm sender aliases & AiSettingsPage custom channel headers: stack cleanly on 360px - 430px */

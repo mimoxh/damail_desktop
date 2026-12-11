@@ -48,7 +48,7 @@ To upgrade later, simply run the newer installer over your existing installation
    - Integrated `32px` frameless title bar, close-to-system-tray behavior, silent launch at startup, and configurable global wake-up shortcut.
    - Native Windows 11 interactive notifications with background one-click **Copy verification code** and **Mark as read** (without stealing window focus), scheduled Do Not Disturb, per-mailbox and AI important-mail filtering, plus dynamic taskbar unread count badges.
 3. **Zero-Invasive Upstream Architecture**
-   - All desktop client code lives strictly inside [`desktop/`](desktop/README.md). Both `server/` and `web/` remain at **0 lines modified**, enabling clean, conflict-free syncing with upstream updates at any time.
+   - All derivative client code lives strictly inside `crates/damail-core/`, [`desktop/`](desktop/README.md), and `mobile/`. Both upstream `server/` and `web/` remain at **0 lines modified**, enabling clean, conflict-free syncing with upstream updates at any time.
 
 See [`desktop/README.md`](desktop/README.md) for full architecture, security design, and release details.
 
