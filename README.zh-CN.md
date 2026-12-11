@@ -4,40 +4,40 @@
 
 # DaMail Desktop
 
-**[DaMail](https://github.com/gopkg-dev/damail) 非官方社区 Windows 桌面端**
+**[DaMail](https://github.com/gopkg-dev/damail) 非官方社区客户端**
 
-在 Windows 上原生管理你的所有邮箱——免 Docker 本机开箱即用，也可随时连接自托管服务器，并安全接入 AI Agent。
+在 Windows、macOS 或 Android 上连接自托管 DaMail 服务器。Windows 版也可免 Docker 在本机运行 DaMail。
 
 [English](README.md) | **简体中文**
 
-[![Release](https://img.shields.io/badge/release-desktop--v0.1.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
+[![Release](https://img.shields.io/badge/release-desktop--v0.6.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078D6)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
 [![Tauri v2](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](desktop/README.md)
 [![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.6.0-6e5494)](https://github.com/gopkg-dev/damail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[下载安装包 (`desktop-v0.1.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0) · [桌面端架构说明](desktop/README.md) · [问题反馈](https://github.com/mimoxh/damail_desktop/issues) · [原版上游文档](https://damail.app/zh/docs/)
+[下载客户端 (`desktop-v0.6.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0) · [桌面端架构说明](desktop/README.md) · [问题反馈](https://github.com/mimoxh/damail_desktop/issues) · [原版上游文档](https://damail.app/zh/docs/)
 
 </div>
 
 > [!NOTE]
 > **致谢与定位声明**
 >
-> 本仓库（`mimoxh/damail_desktop`）基于上游开源项目 [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail)（MIT License，`Copyright (c) 2026 Karen`）构建，为**非官方社区 Windows 桌面端（Unofficial Community Windows Desktop Edition）**。
+> 本仓库（`mimoxh/damail_desktop`）维护基于上游开源项目 [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail)（MIT License，`Copyright (c) 2026 Karen`）的**非官方社区客户端**。
 >
-> 桌面端安装、窗口顶栏、系统托盘、原生通知、快捷键、本机服务或打包等相关问题，请统一提交至 [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues)，**请勿向原版上游仓库提交桌面端问题**。
+> 社区客户端相关问题请提交至 [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues)。
 
 ---
 
 ## 一键下载与环境要求
 
-前往 GitHub Releases 获取最新 Windows 离线安装包：
+各平台安装包见 [`desktop-v0.6.0` 发布页面](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)。
 
-- **最新版本：** [Releases (`desktop-v0.1.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
-- **安装包：** `DaMail Desktop_0.1.0_x64-setup.exe`（约 46 MB，免 Docker 开箱即用）
-- **系统要求：** Windows 10 / 11（64 位 x64），内置 Microsoft Edge WebView2
+- **Windows** — 使用内置本机服务的 NSIS 安装包 `DaMail Desktop_0.6.0_x64-setup.exe`，或运行独立程序 `damail-desktop.exe` 连接远程服务器。需要 Windows 10 或 11（x64）及 Microsoft Edge WebView2。
+- **macOS** — 通过 `.dmg` 安装桌面客户端并连接远程服务器。需要 macOS 13 或更新版本。
+- **Android** — 安装 `.apk` 后连接远程服务器。需要 Android 7.0 或更新版本。
 
-后续升级直接运行新版安装包覆盖安装即可，本机数据库、邮件存储、主密钥与偏好设置均会自动保留。
+Windows 后续升级可直接运行新版安装包覆盖安装，本机数据库、邮件存储、主密钥与偏好设置均会保留。
 
 ## 核心特性
 

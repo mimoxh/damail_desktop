@@ -56,7 +56,7 @@ export function MobileAboutPage({ mobileState }: MobileAboutPageProps) {
 
   const repoUrl = `https://github.com/${mobileState.repo || MOBILE_REPO}`;
   const issuesUrl = mobileState.issuesUrl || ISSUES_URL;
-  const version = mobileState.appVersion || '0.1.0';
+  const version = mobileState.appVersion || '0.6.0';
 
   const features = zh
     ? [

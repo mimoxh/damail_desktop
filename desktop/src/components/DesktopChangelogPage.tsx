@@ -37,7 +37,7 @@ export function DesktopChangelogPage({ desktopState }: DesktopChangelogPageProps
 
   const repo = desktopState.desktopRepo || DESKTOP_REPO;
   const releasesUrl = desktopState.desktopReleasesUrl || RELEASES_URL;
-  const currentVersion = desktopState.desktopVersion || '0.1.0';
+  const currentVersion = desktopState.desktopVersion || '0.6.0';
 
   const releasesQuery = useQuery<DesktopGithubRelease[]>({
     queryKey: ['desktop-github-releases', repo],

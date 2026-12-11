@@ -63,7 +63,7 @@ export function DesktopAboutPage({ desktopState }: DesktopAboutPageProps) {
 
   const repoUrl = `https://github.com/${desktopState.desktopRepo || DESKTOP_REPO}`;
   const issuesUrl = desktopState.desktopIssuesUrl || ISSUES_URL;
-  const version = desktopState.desktopVersion || '0.1.0';
+  const version = desktopState.desktopVersion || '0.6.0';
 
   const features = zh
     ? [

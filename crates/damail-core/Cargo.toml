@@ -1,6 +1,6 @@
 [package]
 name = "damail-core"
-version = "0.1.0"
+version = "0.6.0"
 description = "Shared pure-Rust security, loopback gateway, cookie jar, notification, and update core for DaMail clients"
 authors = ["mimoxh"]
 license = "MIT"

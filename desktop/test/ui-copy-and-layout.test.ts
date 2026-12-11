@@ -240,15 +240,10 @@ describe('desktop UI copy & upstream layout alignment', () => {
     assert.equal(app.includes("from '@web/pages/settings/AboutPage'"), false);
     assert.equal(app.includes("from '@web/pages/settings/ChangelogPage'"), false);
 
-    // Desktop release metadata uses desktop/package.json version, never inherited upstream v0.5.0+N
+    // The desktop version comes from package.json, with the commit appended when available.
     const info = desktopReleaseInfo();
     const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../package.json'), 'utf8')) as { version: string };
-    assert.ok(
-      info.version.startsWith(`v${pkg.version}`),
-      `Expected desktop version starting with v${pkg.version}, got ${info.version}`,
-    );
-    assert.equal(/v0\.5\./.test(info.version), false, `Must not expose upstream tag: ${info.version}`);
-    assert.equal(/v0\.6\./.test(info.version), false, `Must not expose upstream v0.6 tag: ${info.version}`);
+    assert.equal(info.version, info.commit ? `v${pkg.version} (${info.commit})` : `v${pkg.version}`);
   });
 
   it('enforces CSP, withGlobalTauri: false, 127.0.0.1 devUrl, NSIS guards, and strict SHA256 runtime preparation', () => {

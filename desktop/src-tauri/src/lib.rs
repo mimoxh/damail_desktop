@@ -3508,7 +3508,7 @@ mod tests {
         // 1. DesktopStateResponse <-> DesktopState
         let sample_state = DesktopStateResponse {
             config: DesktopConfig::default(),
-            desktop_version: "0.1.0".into(),
+            desktop_version: env!("CARGO_PKG_VERSION").into(),
             desktop_repo: DESKTOP_REPO.into(),
             desktop_issues_url: DESKTOP_ISSUES_URL.into(),
             desktop_releases_url: DESKTOP_RELEASES_URL.into(),
@@ -3571,7 +3571,7 @@ mod tests {
 
         // 5. DesktopUpdateInfo <-> DesktopUpdateInfo
         let sample_update = DesktopUpdateInfo {
-            current_version: "0.1.0".into(),
+            current_version: env!("CARGO_PKG_VERSION").into(),
             repo: DESKTOP_REPO.into(),
             latest_version: None,
             has_update: false,

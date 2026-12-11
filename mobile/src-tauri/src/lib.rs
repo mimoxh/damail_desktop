@@ -771,7 +771,7 @@ mod tests {
     fn mobile_state_json_fields_match_camel_case_contract() {
         let resp = MobileStateResponse {
             config: MobileConfig::default(),
-            app_version: "0.1.0".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
             repo: DESKTOP_REPO.into(),
             issues_url: DESKTOP_ISSUES_URL.into(),
             releases_url: DESKTOP_RELEASES_URL.into(),

@@ -210,9 +210,7 @@ describe('mobile derivative compliance & upstream zero-intrusion', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(MOBILE_DIR, 'package.json'), 'utf8')) as {
       version: string;
     };
-    assert.ok(rel.version.startsWith(`v${pkg.version}`));
-    assert.equal(/v0\.5\./.test(rel.version), false);
-    assert.equal(/v0\.6\./.test(rel.version), false);
+    assert.equal(rel.version, `v${pkg.version}`);
 
     assert.equal(isMobileReleaseTag('mobile-v0.2.0'), true);
     assert.equal(isMobileReleaseTag('desktop-v0.1.0'), false);
@@ -238,7 +236,7 @@ describe('mobile derivative compliance & upstream zero-intrusion', () => {
         assets: [{ name: 'app.apk' }],
       },
       {
-        tag_name: 'desktop-v0.3.0',
+        tag_name: 'desktop-v0.6.0',
         html_url: 'https://example.com',
         assets: [{ name: 'DaMail.dmg' }, { name: 'DaMail-iOS.ipa' }],
       },
@@ -251,7 +249,7 @@ describe('mobile derivative compliance & upstream zero-intrusion', () => {
     ]);
     assert.deepEqual(
       filtered.map((r) => r.tag_name),
-      ['mobile-v0.2.0', 'desktop-v0.3.0'],
+      ['mobile-v0.2.0', 'desktop-v0.6.0'],
     );
 
     // Bilingual release note extraction: English mode gets pure English, never leaks Chinese

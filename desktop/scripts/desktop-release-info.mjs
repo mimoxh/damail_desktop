@@ -2,7 +2,7 @@
  * Desktop-only release & version metadata injected into Vite as `__APP_RELEASE__`.
  *
  * Strictly decoupled from inherited upstream `v*` git tags (e.g. `v0.5.0`):
- * - Version is read from `desktop/package.json` (e.g. `0.1.0`) plus current short commit hash.
+ * - Version is read from `desktop/package.json` (e.g. `0.6.0`) plus current short commit hash.
  * - Git release history only includes `desktop-v*` tags and desktop branch commits.
  */
 import { execFileSync } from 'node:child_process';
@@ -23,7 +23,7 @@ function git(...args) {
 
 function readDesktopVersion() {
   const pkg = JSON.parse(readFileSync(DESKTOP_PKG, 'utf8'));
-  return String(pkg.version || '0.1.0').trim();
+  return String(pkg.version || '0.6.0').trim();
 }
 
 function readCommits(range, maxCount = 30) {

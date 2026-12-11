@@ -1,6 +1,6 @@
 # DaMail Desktop (Windows · 非官方社区桌面端)
 
-[English README](../README.md) · [简体中文 README](../README.zh-CN.md) · [下载 `desktop-v0.1.0`](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0) · [问题反馈](https://github.com/mimoxh/damail_desktop/issues)
+[English README](../README.md) · [简体中文 README](../README.zh-CN.md) · [下载 `desktop-v0.6.0`](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0) · [问题反馈](https://github.com/mimoxh/damail_desktop/issues)
 
 > [!NOTE]
 > **社区非官方衍生声明**：本桌面客户端由 [`mimoxh/damail_desktop`](https://github.com/mimoxh/damail_desktop) 独立维护，基于上游开源项目 [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail)（MIT License，`Copyright (c) 2026 Karen`）构建。  
@@ -10,7 +10,7 @@
 
 ## 下载与环境要求
 
-- **正式版下载**：前往 [Releases (`desktop-v0.1.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0) 下载 `DaMail Desktop_0.1.0_x64-setup.exe`（约 46 MB，免 Docker 开箱即用）。
+- **正式版下载**：前往 [Releases (`desktop-v0.6.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0) 下载包含本机服务的 `DaMail Desktop_0.6.0_x64-setup.exe`，或下载独立程序 `damail-desktop.exe` 连接远程服务器。
 - **适用系统**：Windows 10 / 11（64 位 x64），依赖系统内置 Microsoft Edge WebView2。
 
 ## 架构概览
@@ -95,7 +95,7 @@ pnpm run desktop:build
 2. **供应链强校验**：`prepare-standalone-runtime.mjs` 强制校核 Node 与 PostgreSQL 安装包的 64 位 SHA256，并在 `resources/standalone/manifest.json` 记录 `nodeSha256`、`pgSha256`、`serverBundleSha256` 与 `bootstrapSha256`，随包附带 `node/LICENSE`、`pgsql/COPYRIGHT` 与 `THIRD_PARTY_NOTICES.md`。
 3. **纯净正式包构建**：禁止开启 `smoke-test` feature，使用 `pnpm run desktop:build` 构建正式产物。
 4. **GitHub Release 约定**：
-   - Tag 格式严格使用 `desktop-vX.Y.Z`（例如 `desktop-v0.1.0`），与 `desktop/package.json`、`desktop/src-tauri/Cargo.toml` 及 `tauri.conf.json` 版本号保持一致，并避开上游 `v*` Docker workflow；
+   - Tag 格式严格使用 `desktop-vX.Y.Z`（例如 `desktop-v0.6.0`），与 `desktop/package.json`、`desktop/src-tauri/Cargo.toml` 及 `tauri.conf.json` 版本号保持一致，并避开上游 `v*` Docker workflow；
    - Release 必须上传 `*_x64-setup.exe` 安装包资产，客户端内置更新检测与更新日志页面据此识别桌面端正式版本；
    - 如需在本地隔离数据目录验收正式包，可通过环境变量 `DAMAIL_DESKTOP_DATA_DIR=<本地绝对路径>` 指定临时目录（自动拒绝远程 UNC 网络路径）。
 

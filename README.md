@@ -4,40 +4,40 @@
 
 # DaMail Desktop
 
-**Unofficial Community Windows Desktop Edition for [DaMail](https://github.com/gopkg-dev/damail)**
+**Unofficial community clients for [DaMail](https://github.com/gopkg-dev/damail)**
 
-Run all your mailboxes natively on Windows — locally without Docker, or connected to your self-hosted DaMail server — ready for AI agents.
+Connect to your self-hosted DaMail server from Windows, macOS, or Android. On Windows, you can also run DaMail locally without Docker.
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Release](https://img.shields.io/badge/release-desktop--v0.1.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0078D6?logo=windows&logoColor=white)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
+[![Release](https://img.shields.io/badge/release-desktop--v0.6.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078D6)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
 [![Tauri v2](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](desktop/README.md)
 [![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.6.0-6e5494)](https://github.com/gopkg-dev/damail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[Download (`desktop-v0.1.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0) · [Desktop Details](desktop/README.md) · [Report Desktop Issues](https://github.com/mimoxh/damail_desktop/issues) · [Upstream Docs](https://damail.app/docs/)
+[Download (`desktop-v0.6.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0) · [Desktop Details](desktop/README.md) · [Report Desktop Issues](https://github.com/mimoxh/damail_desktop/issues) · [Upstream Docs](https://damail.app/docs/)
 
 </div>
 
 > [!NOTE]
 > **Attribution & Scope Notice**
 >
-> This repository (`mimoxh/damail_desktop`) is an **Unofficial Community Windows Desktop Edition** built on top of the open-source upstream project [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail) (MIT License, `Copyright (c) 2026 Karen`).
+> This repository (`mimoxh/damail_desktop`) maintains **unofficial community clients** built on top of the open-source upstream project [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail) (MIT License, `Copyright (c) 2026 Karen`).
 >
-> All Windows desktop client issues — including installation, window title bar, system tray, native notifications, global shortcuts, bundled local service, or packaging — should be reported to [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues). Please do **not** open desktop-client issues on the upstream `gopkg-dev/damail` repository.
+> Report community client issues to [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues).
 
 ---
 
-## Download (Windows)
+## Downloads
 
-Get the latest offline Windows installer from GitHub Releases:
+Find the platform downloads on the [`desktop-v0.6.0` release page](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0).
 
-- **Latest Release:** [Releases (`desktop-v0.1.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.1.0)
-- **Installer:** `DaMail Desktop_0.1.0_x64-setup.exe` (~46 MB, no Docker required, ready out of the box)
-- **System Requirements:** Windows 10 / 11 (x64) with Microsoft Edge WebView2 (pre-installed on Windows 11 and updated Windows 10)
+- **Windows** — Use the NSIS installer `DaMail Desktop_0.6.0_x64-setup.exe` for the bundled local service, or the standalone `damail-desktop.exe` to connect to a remote server. Requires Windows 10 or 11 (x64) with Microsoft Edge WebView2.
+- **macOS** — Use the `.dmg` to install the desktop client and connect to a remote server. Requires macOS 13 or later.
+- **Android** — Install the `.apk` to connect to a remote server. Requires Android 7.0 or later.
 
-To upgrade later, simply run the newer installer over your existing installation. Your local database, mail storage, encrypted master key, and preferences are preserved.
+To upgrade on Windows, run the newer installer over your existing installation. Your local database, mail storage, encrypted master key, and preferences are preserved.
 
 ## Desktop Highlights
 

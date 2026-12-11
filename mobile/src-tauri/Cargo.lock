@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "damail-core"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -777,7 +777,7 @@ dependencies = [
 
 [[package]]
 name = "damail-mobile"
-version = "0.1.0"
+version = "0.6.0"
 dependencies = [
  "core-foundation-sys",
  "damail-core",

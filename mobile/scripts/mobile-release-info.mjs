@@ -16,7 +16,7 @@ function readMobilePackageVersion() {
   } catch {
     // ignore
   }
-  return '0.1.0';
+  return '0.6.0';
 }
 
 function readGitCommit() {

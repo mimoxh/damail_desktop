@@ -22,7 +22,7 @@ export const AUTHOR = {
 };
 
 export const APP_VERSION =
-  typeof __APP_RELEASE__ !== 'undefined' ? __APP_RELEASE__.version : 'v0.1.0';
+  typeof __APP_RELEASE__ !== 'undefined' ? __APP_RELEASE__.version : 'v0.6.0';
 export const APP_COMMIT =
   typeof __APP_RELEASE__ !== 'undefined' ? __APP_RELEASE__.commit : null;
 

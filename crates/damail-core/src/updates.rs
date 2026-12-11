@@ -136,7 +136,7 @@ pub fn select_latest_mobile_release<'a>(releases: &'a [GithubRelease]) -> Option
         .max_by_key(|r| parse_desktop_semver(&r.tag_name).unwrap_or((0, 0, 0)))
 }
 
-/// Compare two SemVer strings (`desktop-v0.2.0` / `mobile-v0.2.0` / `v0.2.0` vs `0.1.0`).
+/// Compare two SemVer strings (`desktop-v0.7.0` / `mobile-v0.7.0` / `v0.7.0` vs `0.6.0`).
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     match (parse_desktop_semver(current), parse_desktop_semver(latest)) {
         (Some(c), Some(l)) => l > c,
@@ -282,9 +282,9 @@ mod tests {
 
     #[test]
     fn semver_and_release_selection_work_for_desktop_and_mobile() {
-        assert!(is_newer_version("0.1.0", "desktop-v0.2.0"));
-        assert!(is_newer_version("0.1.0", "mobile-v0.2.0"));
-        assert!(!is_newer_version("0.1.0", "mobile-v0.1.0"));
+        assert!(is_newer_version("0.6.0", "desktop-v0.7.0"));
+        assert!(is_newer_version("0.6.0", "mobile-v0.7.0"));
+        assert!(!is_newer_version("0.6.0", "mobile-v0.6.0"));
 
         let mk = |tag: &str, assets: &[&str]| GithubRelease {
             tag_name: tag.into(),
@@ -320,8 +320,8 @@ mod tests {
         assert!(has_mobile_installer_asset(&mob.assets));
 
         // Unified cross-platform release with mobile asset is also picked up for mobile
-        let unified = vec![mk("desktop-v0.3.0", &["DaMail.dmg", "damail-mobile.apk"])];
+        let unified = vec![mk("desktop-v0.6.0", &["DaMail.dmg", "damail-mobile.apk"])];
         let mob_unified = select_latest_mobile_release(&unified).expect("unified mobile release");
-        assert_eq!(mob_unified.tag_name, "desktop-v0.3.0");
+        assert_eq!(mob_unified.tag_name, "desktop-v0.6.0");
     }
 }
