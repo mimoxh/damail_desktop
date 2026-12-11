@@ -342,15 +342,20 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     );
     assert.match(
       css,
-      /\.ant-select-dropdown:has\(\.compose-from-option\)\s*\{[^}]*--dm-avail-h:\s*min\(100dvh,\s*var\(--mobile-vvh,\s*100dvh\)\)[^}]*--dm-dd-top:[^}]*--dm-dd-max-h:[^}]*left:\s*8px\s*!important[^}]*right:\s*8px\s*!important[^}]*display:\s*flex\s*!important/,
+      /\.ant-select-dropdown:not\(\.ant-select-dropdown-hidden\):has\(\.compose-from-option\)\s*\{[^}]*--dm-avail-h:\s*min\(100dvh,\s*var\(--mobile-vvh,\s*100dvh\)\)[^}]*--dm-dd-top:[^}]*--dm-dd-max-h:[^}]*left:\s*8px\s*!important[^}]*right:\s*8px\s*!important[^}]*display:\s*flex\s*!important/,
+    );
+    assert.equal(
+      /\.ant-select-dropdown:has\(\.compose-from-option\)\s*\{[^}]*display:\s*flex/.test(css),
+      false,
+      'Must guard display: flex !important with :not(.ant-select-dropdown-hidden) so closing the Select hides the popup',
     );
     assert.match(
       css,
-      /\.ant-select-dropdown:has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?overflow-y:\s*auto\s*!important/,
+      /\.ant-select-dropdown:not\(\.ant-select-dropdown-hidden\):has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?overflow-y:\s*auto\s*!important/,
     );
     assert.match(
       css,
-      /\.ant-select-dropdown:has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?max-height:\s*min\(256px,\s*max\(40px,\s*calc\(var\(--dm-dd-max-h\)\s*-\s*8px\)\)\)\s*!important/,
+      /\.ant-select-dropdown:not\(\.ant-select-dropdown-hidden\):has\(\.compose-from-option\)\s+\.ant-select-dropdown-list-holder[\s\S]*?max-height:\s*min\(256px,\s*max\(40px,\s*calc\(var\(--dm-dd-max-h\)\s*-\s*8px\)\)\)\s*!important/,
     );
     assert.match(css, /(?:^|\n)\.ant-select-dropdown\s*\{[^}]*max-width:\s*calc\(100vw - 16px\)\s*!important/);
     assert.doesNotMatch(

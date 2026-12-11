@@ -570,7 +570,7 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   text-overflow: clip !important;
 }
 
-.ant-select-dropdown:has(.compose-from-option) {
+.ant-select-dropdown:not(.ant-select-dropdown-hidden):has(.compose-from-option) {
   --dm-avail-h: min(100dvh, var(--mobile-vvh, 100dvh));
   --dm-dd-top: clamp(
     calc(var(--mobile-safe-top, 0px) + 8px),
@@ -591,15 +591,15 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   box-sizing: border-box !important;
 }
 
-.ant-select-dropdown:has(.compose-from-option) .ant-select-dropdown-list {
+.ant-select-dropdown:not(.ant-select-dropdown-hidden):has(.compose-from-option) .ant-select-dropdown-list {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
 }
 
-.ant-select-dropdown:has(.compose-from-option) .ant-select-dropdown-list-holder,
-.ant-select-dropdown:has(.compose-from-option) .rc-virtual-list-holder {
+.ant-select-dropdown:not(.ant-select-dropdown-hidden):has(.compose-from-option) .ant-select-dropdown-list-holder,
+.ant-select-dropdown:not(.ant-select-dropdown-hidden):has(.compose-from-option) .rc-virtual-list-holder {
   flex: 1 1 auto;
   min-height: 0;
   max-height: min(256px, max(40px, calc(var(--dm-dd-max-h) - 8px))) !important;
@@ -607,13 +607,13 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   -webkit-overflow-scrolling: touch;
 }
 
-.ant-select-dropdown:has(.compose-from-option) .ant-select-item-option {
+.ant-select-dropdown:not(.ant-select-dropdown-hidden):has(.compose-from-option) .ant-select-item-option {
   align-items: flex-start;
   min-height: 36px;
   padding-block: 6px;
 }
 
-.ant-select-dropdown:has(.compose-from-option) .ant-select-item-option-content {
+.ant-select-dropdown:not(.ant-select-dropdown-hidden):has(.compose-from-option) .ant-select-item-option-content {
   white-space: normal !important;
   overflow: visible !important;
   text-overflow: clip !important;

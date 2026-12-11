@@ -1276,28 +1276,36 @@ fn structured_error_prefix(trimmed: &str) -> &str {
     }
 }
 
-/// Classify an account error by prioritizing structured server prefixes from
+/// Classify an account error strictly by authoritative structured prefixes emitted by
 /// `server/src/services/oauth.ts`, `server/src/sync/graph.ts`, and `server/src/sync/imap.ts`,
-/// falling back to unprefixed OAuth error codes only when no structured prefix matches.
+/// plus exact unprefixed OAuth error codes. Never scan the free-text detail tail after `:`/`：`
+/// of unrecognized error prefixes (e.g. TLS/Graph/IMAP proxy errors).
 pub fn classify_account_error(raw: Option<&str>) -> AccountErrorClass {
     let trimmed = raw.unwrap_or("").trim();
     if trimmed.is_empty() {
         return AccountErrorClass::Other;
     }
+    let has_colon = trimmed.contains(':') || trimmed.contains('：');
     let prefix = structured_error_prefix(trimmed).to_ascii_lowercase();
 
     // 1. Authoritative structured server prefixes (never overridden by provider tails)
-    if prefix.contains("authorization has expired")
-        || prefix.contains("authorization was rejected")
-        || prefix.contains("no permission to access the mailbox")
-        || prefix.contains("授权已失效")
-        || prefix.contains("授权被拒绝")
-        || prefix.contains("没有访问邮箱的权限")
+    if prefix.ends_with("authorization has expired; re-authorize it under mailboxes")
+        || prefix.ends_with("authorization has expired")
+        || prefix == "oauth authorization was rejected"
+        || prefix == "no permission to access the mailbox"
+        || prefix.ends_with("授权已失效，请在邮箱管理里重新授权")
+        || prefix.ends_with("授权已失效")
+        || prefix == "oauth 授权被拒绝"
+        || prefix == "没有访问邮箱的权限"
     {
         return AccountErrorClass::OAuthPermanentReauth;
     }
 
-    if prefix.contains("oauth app settings are invalid") || prefix.contains("应用配置有误") {
+    if prefix.ends_with("oauth app settings are invalid; check the client id and secret under settings → oauth apps")
+        || prefix.ends_with("应用配置有误，请在设置 → 授权应用里检查 client id 和密钥")
+        || prefix.contains("oauth app settings are invalid")
+        || prefix.contains("应用配置有误")
+    {
         return AccountErrorClass::OAuthClientConfig;
     }
 
@@ -1307,23 +1315,20 @@ pub fn classify_account_error(raw: Option<&str>) -> AccountErrorClass {
         return AccountErrorClass::OAuthTransient;
     }
 
-    // 2. Conservative fallback for bare/unprefixed OAuth error codes only.
-    //    Non-OAuth errors (e.g. IMAP timeout/auth failure or "<Provider> app is not configured")
-    //    stay `Other` so distinct manual-intervention failures are never collapsed together.
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("invalid_client") || lower.contains("unauthorized_client") {
-        return AccountErrorClass::OAuthClientConfig;
+    // 2. Any unrecognized structured prefix (`TLS handshake failed: ...`, `Microsoft Graph error: ...`,
+    //    `IMAP proxy ...: ...`) must NEVER have its free-text tail scanned for OAuth keywords.
+    if has_colon {
+        return AccountErrorClass::Other;
     }
-    if lower.contains("invalid_grant")
-        || lower.contains("interaction_required")
-        || lower.contains("consent_required")
-        || lower.contains("re-authorize")
-        || lower.contains("reauthorize")
-        || lower.contains("重新授权")
-    {
-        return AccountErrorClass::OAuthPermanentReauth;
+
+    // 3. Exact bare OAuth token error codes only (when no prefix/colon is present).
+    match prefix.as_str() {
+        "invalid_grant" | "interaction_required" | "consent_required" => {
+            AccountErrorClass::OAuthPermanentReauth
+        }
+        "invalid_client" | "unauthorized_client" => AccountErrorClass::OAuthClientConfig,
+        _ => AccountErrorClass::Other,
     }
-    AccountErrorClass::Other
 }
 
 /// Detect permanent OAuth authorization expiry/revocation terminal states where upstream
@@ -2263,5 +2268,45 @@ mod tests {
         // Next poll with same 8 expired accounts emits 0 duplicate alerts
         let second = tracker.process_snapshot(&snap, &prefs, 2000, 600);
         assert!(second.notifications.is_empty());
+    }
+
+    #[test]
+    fn unrecognized_prefixed_errors_never_trigger_oauth_classification_or_cold_start_alerts() {
+        let prefs = NotificationSettings::default();
+        let samples = [
+            "TLS handshake failed: proxy says re-authorize access to its TLS tunnel",
+            "Microsoft Graph error: backend resource says interaction_required",
+            "IMAP proxy transient session error: invalid_client in response metadata",
+        ];
+
+        for (idx, err_text) in samples.iter().enumerate() {
+            assert_eq!(
+                classify_account_error(Some(err_text)),
+                AccountErrorClass::Other,
+                "unrecognized prefix must stay Other: {err_text}"
+            );
+            assert!(!is_permanent_oauth_reauth_error(Some(err_text)));
+
+            let mut tracker = NotificationTracker::default();
+            let snap = MailSnapshot {
+                server_key: "https://mail.test".into(),
+                locale: Some("en".into()),
+                account_statuses: vec![AccountStatusItem {
+                    id: (idx as i64) + 100,
+                    name: "Corp".into(),
+                    email: "corp@example.com".into(),
+                    status: "error".into(),
+                    last_error: Some((*err_text).to_string()),
+                }],
+                ..Default::default()
+            };
+            let cold = tracker.process_snapshot(&snap, &prefs, 1000, 600);
+            assert!(cold.baseline_seeded);
+            assert_eq!(
+                cold.notifications.len(),
+                0,
+                "cold start must not alert for unrecognized non-OAuth error: {err_text}"
+            );
+        }
     }
 }
