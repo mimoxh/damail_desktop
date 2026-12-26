@@ -2,18 +2,23 @@ import dayjs from 'dayjs';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import type { Address } from '../api';
 import { intlLocale, t } from '../i18n';
+import { buildFolderTree, type FolderSource } from './folderTree';
 
 // dayjs 的语言跟着界面语言切换（见 i18n/index.ts）
 dayjs.extend(relativeTime);
 
-/** 列表时间：今天显示时分，今年显示月日，更早显示年月日 */
+/** 列表时间：今天显示时分，昨天保留时分，其余显示日期。 */
 export function shortDate(iso: string) {
+  return listDate(iso).label;
+}
+
+export function listDate(iso: string) {
   const d = dayjs(iso);
   const now = dayjs();
-  if (d.isSame(now, 'day')) return d.format('HH:mm');
-  if (d.isSame(now.subtract(1, 'day'), 'day')) return t.common.date.yesterdayAt(d.format('HH:mm'));
-  if (d.isSame(now, 'year')) return d.format(t.common.date.monthDay);
-  return d.format(t.common.date.short);
+  if (d.isSame(now, 'day')) return { label: d.format('HH:mm') };
+  if (d.isSame(now.subtract(1, 'day'), 'day')) return { label: t.common.date.yesterdayAt(d.format('HH:mm')), compact: d.format(t.common.date.monthDay) };
+  if (d.isSame(now, 'year')) return { label: d.format(t.common.date.monthDay) };
+  return { label: d.format(t.common.date.short), compact: d.format('YY/M/D') };
 }
 
 export function fullDate(iso: string) {
@@ -87,6 +92,9 @@ const folderRank = (f: FolderLike) => {
 export function sortFolders<T extends FolderLike>(list: T[]): T[] {
   return [...list].sort((a, b) => folderRank(a) - folderRank(b) || folderLabel(a).localeCompare(folderLabel(b), intlLocale()));
 }
+
+/** 按服务器上的层级排成树，每一层的顺序和 sortFolders 一致 */
+export const folderTree = <T extends FolderSource>(list: T[]) => buildFolderTree(list, { label: folderLabel, rank: folderRank, locale: intlLocale() });
 
 /** 定时发送时间：今天 / 明天 / 日期 + 时刻 */
 export function formatSendAt(at: string | Date) {

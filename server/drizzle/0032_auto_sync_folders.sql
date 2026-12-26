@@ -1,0 +1,1 @@
+ALTER TABLE "accounts" ADD COLUMN "auto_sync_folders" boolean DEFAULT false NOT NULL;

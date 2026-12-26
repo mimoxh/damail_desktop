@@ -1,0 +1,591 @@
+/*
+ * Wave 2 (`settings-ai`) — 设置 / AI / 通知 / 安全页面移动端与窄屏适配样式。
+ * Desktop (>= 1024px) 保持与 styles.css 100% 一致；所有覆盖规则限定在 <768px 或移动端专属类内。
+ */
+
+/* ---- 通用 Flex 页面容器（配合 mobile-foundation.css 的 .page-pad） ---- */
+
+.settings-flex-page {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-flex-page-gap {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.analysis-page {
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ai-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+/* 可滚弹窗主体（使用 100dvh 避免移动端地址栏/软键盘裁切） */
+.modal-body-bleed {
+  max-height: calc(100dvh - 240px);
+  overflow-y: auto;
+  margin-inline: -24px;
+  padding-inline: 24px;
+}
+
+/* ---- 移动端账户与代理卡片列表（仅 <768px 渲染） ---- */
+
+.mobile-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 4px;
+}
+
+.mobile-entity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: calc(12px * var(--mh-r));
+  background: var(--ant-color-bg-container);
+  transition: border-color 0.15s;
+}
+
+:root[data-theme='dark'] .mobile-entity-card {
+  background: var(--ant-color-bg-elevated);
+}
+
+:root[data-glass='off'] .mobile-entity-card {
+  box-shadow: none;
+}
+
+.mobile-entity-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mobile-entity-identity {
+  flex: 1;
+  min-width: 0;
+}
+
+.mobile-entity-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ant-color-text);
+  word-break: break-word;
+}
+
+.mobile-entity-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ant-color-text-secondary);
+  word-break: break-all;
+}
+
+.mobile-entity-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobile-entity-error {
+  padding: 8px 10px;
+  border: 1px solid var(--ant-color-error-border);
+  border-radius: calc(8px * var(--mh-r));
+  background: var(--ant-color-error-bg);
+  color: var(--ant-color-error-text);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.mobile-entity-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: calc(8px * var(--mh-r));
+  background: var(--ant-color-fill-quaternary);
+}
+
+.mobile-entity-meta-item {
+  min-width: 0;
+}
+
+.mobile-entity-meta-item.is-full {
+  grid-column: 1 / -1;
+}
+
+.mobile-entity-meta-label {
+  display: block;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--ant-color-text-tertiary);
+}
+
+.mobile-entity-meta-value {
+  display: block;
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--ant-color-text);
+  word-break: break-word;
+}
+
+.mobile-entity-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ant-color-split);
+}
+
+.mobile-entity-actions .ant-btn {
+  min-height: 36px;
+  padding-inline: 10px;
+  font-size: 13px;
+}
+
+/* ---- 窄屏通用响应式覆盖 (< 768px) ---- */
+
+@media (max-width: 767px) {
+  .settings-flex-page,
+  .settings-flex-page-gap {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .modal-body-bleed {
+    max-height: calc(100dvh - 228px - var(--sat) - var(--sab));
+    margin-inline: -16px;
+    padding-inline: 16px;
+  }
+
+  /* AccountForm */
+  .choice-cards {
+    grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  }
+
+  .oauth-provider {
+    padding: 12px;
+  }
+
+  .oauth-provider-head {
+    flex-wrap: wrap;
+  }
+
+  .oauth-provider-head > .ant-btn {
+    width: 100%;
+  }
+
+  .oauth-provider-status {
+    margin: 10px 0 0 0;
+    flex-wrap: wrap;
+  }
+
+  .form-advanced-toggle {
+    flex-wrap: wrap;
+  }
+
+  /* AppearancePage */
+  .appearance-row {
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  .appearance-row > span:first-child {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+
+  .appearance-page .pref-hint {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+
+  .accent-swatch {
+    width: 34px;
+    height: 34px;
+  }
+
+  /* AboutPage */
+  .about-hero {
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+  }
+
+  .about-features {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .about-author {
+    max-width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+  }
+
+  .about-author-links {
+    flex: 1 0 100%;
+    justify-content: flex-start !important;
+  }
+
+  /* McpConnectPage */
+  .mcp-connect-desc .ant-descriptions-view > table,
+  .audit-detail-desc .ant-descriptions-view > table {
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  .mcp-connect-desc .ant-descriptions-item-content,
+  .audit-detail-desc .ant-descriptions-item-content {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .mcp-oauth-form .ant-form-item-control-input-content,
+  .ai-channel-form .ant-form-item-control-input-content {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .channel-steps,
+  .provider-help {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .auth-methods {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .auth-method {
+    min-width: 0;
+  }
+
+  .mcp-tool-group {
+    flex-direction: column;
+    gap: 4px !important;
+  }
+
+  .mcp-tool-scope {
+    width: auto !important;
+  }
+
+  /* AiUsage / AnalysisPage */
+  .ai-stats-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+    gap: 10px;
+  }
+
+  .ai-usage-page .dash-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ai-usage-page .dash-grid > * {
+    grid-column: auto !important;
+    min-width: 0;
+  }
+
+  .ai-unpriced-alert.ant-alert {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+
+  .ai-unpriced-alert .ant-alert-section {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+
+  .ai-unpriced-alert .ant-alert-actions {
+    flex: 1 0 100%;
+    margin-inline-start: 0;
+  }
+
+  .ai-unpriced-alert .ant-alert-actions .ant-btn {
+    min-height: 36px;
+    padding-inline: 12px;
+  }
+
+  .analysis-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .analysis-metrics > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .analysis-metric {
+    min-width: 0;
+  }
+
+  /* ChannelsPage */
+  .channel-types {
+    grid-template-columns: repeat(auto-fill, minmax(min(160px, 100%), 1fr));
+  }
+
+  .event-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .channel-deliveries-table table {
+    table-layout: fixed;
+    width: 100%;
+  }
+
+  /* LabelsPage */
+  .label-suggestions {
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  }
+
+  .label-suggestion-actions .ant-btn {
+    min-height: 36px;
+    padding-inline: 12px;
+  }
+
+  .label-color-field [role='radiogroup'] {
+    gap: 12px !important;
+  }
+
+  .label-color {
+    width: 36px;
+    height: 36px;
+    font-size: 14px;
+  }
+
+  /* RulesPage action rows: delete icon sits beside action type on row 1, param wraps cleanly to row 2 */
+  .rule-action-row {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px dashed var(--ant-color-split);
+  }
+
+  .rule-action-row > .rule-action-type {
+    order: 1;
+    flex: 1 1 calc(100% - 44px);
+    width: auto !important;
+    min-width: 0;
+  }
+
+  .rule-action-row > .rule-action-remove {
+    order: 2;
+    flex: none;
+  }
+
+  .rule-action-row > .rule-action-param {
+    order: 3;
+    flex: 1 1 100% !important;
+    min-width: 0 !important;
+  }
+
+  .rule-action-row > .rule-action-spacer {
+    display: none;
+  }
+
+  /* AuditLogsPage */
+  .audit-code pre {
+    height: 220px;
+  }
+
+  .audit-range-picker.ant-picker {
+    flex: 1 1 100% !important;
+    width: 100% !important;
+  }
+}
+
+/* ---- 小屏手机表单与行内组合控件折行 (< 640px) ---- */
+
+@media (max-width: 639px) {
+  .account-alias-row {
+    flex-wrap: wrap;
+    padding: 8px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: calc(8px * var(--mh-r));
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .account-alias-row > .ant-form-item {
+    flex: 1 1 100% !important;
+    min-width: 0;
+  }
+
+  .account-server-row {
+    flex-wrap: wrap;
+  }
+
+  .account-server-row > .account-server-host {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .account-server-row > .account-server-port {
+    flex: 1 1 100px !important;
+    width: auto !important;
+  }
+
+  /* AiSettingsPage headersList & models & SyncModelsModal */
+  .ai-header-row {
+    flex-wrap: wrap;
+    padding: 8px;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: calc(8px * var(--mh-r));
+    background: var(--ant-color-fill-quaternary);
+  }
+
+  .ai-header-row > .ai-header-key {
+    width: 100% !important;
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .ai-header-row > .ai-header-val {
+    flex: 1 1 160px !important;
+    min-width: 0;
+  }
+
+  .ai-models-row {
+    flex-wrap: wrap;
+  }
+
+  .ai-models-row > .ant-select {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .sync-models-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .sync-models-toolbar > .ant-input-search {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  /* RulesPage builder rows */
+  .rule-builder-row {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px dashed var(--ant-color-split);
+  }
+
+  .rule-builder-row > .rule-field-item,
+  .rule-builder-row > .rule-op-item {
+    flex: 1 1 120px;
+    width: auto !important;
+    min-width: 0;
+  }
+
+  .rule-builder-row > .rule-val-item {
+    flex: 1 1 calc(100% - 44px) !important;
+    min-width: 0 !important;
+  }
+
+  /* SecurityRulesPage signal rows */
+  .signal-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 12px;
+    padding: 10px 0;
+  }
+
+  .signal-row > :first-child {
+    grid-column: 1 / -1;
+  }
+
+  .signal-row .signal-default {
+    justify-self: start;
+  }
+
+  /* McpOAuth CIMD input row & SecurityTrustedPage add row */
+  .mobile-input-action-row {
+    flex-wrap: wrap;
+  }
+
+  .mobile-input-action-row > .ant-input,
+  .mobile-input-action-row > .ant-input-affix-wrapper {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+
+  .mobile-radio-wrap.ant-radio-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+}
+
+@media (max-width: 479px) {
+  .appearance-mode {
+    padding: 6px 6px 8px;
+    gap: 6px;
+    font-size: 12px;
+  }
+
+  .mode-thumb {
+    height: 52px;
+  }
+}
+
+@media (max-width: 339px) {
+  .mobile-entity-meta {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
+
+/* ---- 减弱动态效果与关闭动画设置 ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-entity-card,
+  .accent-swatch,
+  .appearance-mode,
+  .channel-type,
+  .option-card,
+  .choice-card,
+  .provider-tile,
+  .form-advanced-caret {
+    transition: none;
+  }
+
+  .accent-swatch:hover {
+    transform: none;
+  }
+}
+
+:root[data-motion='off'] .mobile-entity-card,
+:root[data-motion='off'] .accent-swatch,
+:root[data-motion='off'] .appearance-mode,
+:root[data-motion='off'] .channel-type,
+:root[data-motion='off'] .option-card,
+:root[data-motion='off'] .choice-card,
+:root[data-motion='off'] .provider-tile,
+:root[data-motion='off'] .form-advanced-caret {
+  transition: none !important;
+}
+
+:root[data-motion='off'] .accent-swatch:hover {
+  transform: none !important;
+}

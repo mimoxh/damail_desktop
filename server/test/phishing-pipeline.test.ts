@@ -105,7 +105,7 @@ async function processMessage(id: number) {
 }
 
 const notifyJobs = async () =>
-  (await env.db.select().from(env.schema.jobs).where(eq(env.schema.jobs.type, 'notify')))
+  (await env.db.select().from(env.schema.jobs).where(eq(env.schema.jobs.type, 'notify')).orderBy(env.schema.jobs.id))
     .filter((j) => Number(j.payload.channelId) === channelId)
     .map((j) => j.payload.notice as { event: string; body: string });
 

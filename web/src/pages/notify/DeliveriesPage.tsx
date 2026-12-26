@@ -64,7 +64,7 @@ export function DeliveriesPage() {
 
   return (
     <SettingsPage fill title={d.title} description={d.desc}>
-      <Flex gap={8} wrap align="center" style={{ marginBottom: 12 }}>
+      <div className="filter-bar" style={{ marginBottom: 12 }}>
         <Select
           allowClear
           placeholder={d.allChannels}
@@ -93,7 +93,7 @@ export function DeliveriesPage() {
         <Button icon={<ReloadOutlined />} loading={q.isFetching && !q.isFetchingNextPage} onClick={() => void q.refetch()}>
           {t.common.refresh}
         </Button>
-      </Flex>
+      </div>
 
       {q.isError && <Alert type="error" showIcon title={q.error.message} style={{ marginBottom: 12 }} />}
 
@@ -182,7 +182,7 @@ export function DeliveriesPage() {
       </TableFill>
 
       {items.length > 0 && (
-        <Flex justify="space-between" align="center" style={{ paddingTop: 12, flex: 'none' }}>
+        <Flex justify="space-between" align="center" wrap gap={8} style={{ paddingTop: 12, flex: 'none' }}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
             {d.loadedCount(items.length)}
           </Typography.Text>

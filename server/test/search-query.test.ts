@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { parseSearchQuery } from '../src/lib/search-query.js';
+import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, parseSearchQuery } from '../src/lib/search-query.js';
 
 // 固定「现在」：2026-11-12 15:30（本地时区）
 const NOW = new Date(2026, 10, 12, 15, 30);
@@ -43,5 +43,45 @@ describe('parseSearchQuery', () => {
   test('认不出的日期忽略', () => {
     const q = parseSearchQuery('after:7x after:someday', NOW);
     assert.equal(q.after, undefined);
+  });
+});
+
+describe('搜索上限', () => {
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
+  const tooLong = { name: 'Error', status: 400, message: /过长/ };
+  const tooMany = { name: 'Error', status: 400, message: /条件过多/ };
+
+  test('长度：刚好到上限可以，超出报错', () => {
+    assert.equal(parseSearchQuery('a'.repeat(MAX_QUERY_LENGTH)).terms[0]!.length, MAX_QUERY_LENGTH);
+    assert.throws(() => parseSearchQuery('a'.repeat(MAX_QUERY_LENGTH + 1)), tooLong);
+    assert.throws(() => parseSearchQuery(' '.repeat(MAX_QUERY_LENGTH + 1)), tooLong);
+  });
+
+  test('条件数：刚好到上限可以，超出报错', () => {
+    assert.equal(parseSearchQuery(words(MAX_QUERY_CONDITIONS)).terms.length, MAX_QUERY_CONDITIONS);
+    assert.throws(() => parseSearchQuery(words(MAX_QUERY_CONDITIONS + 1)), tooMany);
+  });
+
+  test('每种前缀都计数', () => {
+    const full = words(MAX_QUERY_CONDITIONS);
+    for (const extra of [
+      '-x', 'from:x', 'to:x', 'subject:x', 'account:x', 'folder:x', 'category:x', 'priority:x', 'label:x', '-label:x',
+      'is:unread', '-is:unread', 'is:risky', 'has:code', 'after:7d', 'since:7d', 'before:today', '10:30', '"a b"',
+    ])
+      assert.throws(() => parseSearchQuery(`${full} ${extra}`), tooMany, extra);
+  });
+
+  test('重复的条件只算一次、只留一个，不区分大小写', () => {
+    const q = parseSearchQuery('Invoice invoice "INVOICE" -invoice -Invoice from:Bob from:bob label:a -label:a '.repeat(10));
+    assert.deepEqual(q.terms, ['Invoice']);
+    assert.deepEqual(q.excludes, ['invoice']);
+    assert.deepEqual(q.from, ['Bob']);
+    assert.deepEqual([q.label, q.notLabel], [['a'], ['a']]);
+    assert.equal(parseSearchQuery('a '.repeat(MAX_QUERY_LENGTH / 2)).terms.length, 1);
+  });
+
+  test('同类条件重复出现时仍以最后一个为准', () => {
+    assert.equal(parseSearchQuery('is:unread is:read is:unread').isUnread, true);
+    assert.equal(parseSearchQuery('after:7d after:today after:7d', NOW).after?.getTime(), day(2026, 11, 6));
   });
 });

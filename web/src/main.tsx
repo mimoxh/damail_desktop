@@ -10,8 +10,15 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router';
 import { App } from './App';
 import { useLocale } from './i18n';
+import { reloadOnPreloadError } from './lib/preloadError';
+import { addStartupImages } from './lib/splash';
 import { BORDER_TOKENS, RADIUS, useAccent, useBorder, useComponentSize, useDarkMode, useMotion, useRadius } from './lib/theme';
 import './styles.css';
+import './styles/mobile-foundation.css';
+import './styles/mobile-mail.css';
+import './styles/mobile-compose.css';
+import './styles/mobile-core-pages.css';
+import './styles/mobile-settings.css';
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 } },
@@ -79,6 +86,9 @@ function Root() {
     </XProvider>
   );
 }
+
+reloadOnPreloadError();
+addStartupImages();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

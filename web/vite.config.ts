@@ -8,6 +8,19 @@ const release = releaseInfo();
 export default defineConfig({
   plugins: [react()],
   define: { __APP_RELEASE__: JSON.stringify(release) },
+  build: {
+    rolldownOptions: {
+      output: {
+        // 首屏用到的第三方库合成两个长期缓存的分包；只被按需页面用到的依旧随页面拆分（'$initial' 只匹配首屏静态依赖）
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /node_modules[\\/](react|react-dom|react-router|scheduler)[\\/]/, tags: ['$initial'], priority: 2 },
+            { name: 'vendor', test: /node_modules[\\/]/, tags: ['$initial'], priority: 1 },
+          ],
+        },
+      },
+    },
+  },
   server: {
     port: Number(process.env.PORT ?? 5180),
     strictPort: true,

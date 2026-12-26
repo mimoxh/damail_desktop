@@ -7,6 +7,7 @@ import { config } from '../config.js';
 import { proxyAgent, proxyUrlById } from '../services/proxy.js';
 import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { PgAdapter } from './adapter.js';
 import { RESOURCE_SCOPES } from './scopes.js';
 import { errorPage } from './pages.js';
@@ -292,7 +293,7 @@ export function createOAuthProvider(opts: ProviderOptions = {}) {
     }
   });
 
-  p.on('server_error', (_ctx, err) => console.error('[oauth] server_error', err.message));
+  p.on('server_error', (_ctx, err) => console.error('[oauth] server_error', errorMessage(err)));
   return p;
 }
 

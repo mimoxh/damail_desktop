@@ -1,8 +1,43 @@
+@import './scrollbars.css';
+
 html,
 body,
 #root {
   height: 100%;
   margin: 0;
+}
+
+/* 这些组件自带的标准属性会让 Chromium 忽略 ::-webkit-scrollbar。 */
+@supports selector(::-webkit-scrollbar) {
+  .ant-table,
+  .ant-splitter-panel,
+  .ant-bubble-list-scroll-box,
+  .ant-picker-time-panel-column {
+    scrollbar-width: auto !important;
+    scrollbar-color: auto !important;
+  }
+}
+
+/* 虚拟列表自己画滚动条，尺寸由组件写在行内。保留组件的定位、拖动和自动隐藏。 */
+.ant-listy-scrollbar-vertical,
+.ant-table-tbody-virtual-scrollbar-vertical,
+.ant-select-dropdown-list-scrollbar-vertical {
+  right: var(--mh-scroll-gap) !important;
+  width: var(--mh-scroll-size) !important;
+}
+.ant-table-tbody-virtual-scrollbar-horizontal {
+  bottom: var(--mh-scroll-gap) !important;
+  height: var(--mh-scroll-size) !important;
+}
+:is(.ant-listy-scrollbar, .ant-table-tbody-virtual-scrollbar, .ant-select-dropdown-list-scrollbar) {
+  --rc-virtual-list-scrollbar-bg: var(--ant-color-split);
+  background: transparent !important;
+}
+:is(.ant-listy-scrollbar, .ant-table-tbody-virtual-scrollbar, .ant-select-dropdown-list-scrollbar):hover {
+  --rc-virtual-list-scrollbar-bg: var(--ant-color-fill);
+}
+:is(.ant-listy-scrollbar-thumb-moving, .ant-table-tbody-virtual-scrollbar-thumb-moving, .ant-select-dropdown-list-scrollbar-thumb-moving) {
+  --rc-virtual-list-scrollbar-bg: var(--ant-color-text-quaternary);
 }
 
 /* 行的内边距、分隔线和悬停背景都由 .thread-item 自己画，去掉 Listy 自带的 */
@@ -32,6 +67,21 @@ body,
 .thread-list .thread-item {
   margin-right: 14px;
 }
+.thread-panel {
+  container-type: inline-size;
+}
+.thread-selected-count,
+.thread-date-compact {
+  display: none;
+}
+@container (max-width: 280px) {
+  .thread-selected-label {
+    display: none;
+  }
+  .thread-selected-count {
+    display: inline;
+  }
+}
 /* 拖选时不选中文字、头像图片不能被拖走 */
 .thread-list.dragging {
   user-select: none;
@@ -49,10 +99,6 @@ body,
 }
 .thread-item.last {
   margin-bottom: 4px;
-}
-.thread-list .ant-listy-scrollbar-vertical {
-  right: 3px !important;
-  width: 6px !important;
 }
 /* 右键菜单打开时，被右键的那一行 */
 .thread-item.context {
@@ -147,27 +193,78 @@ body,
   white-space: nowrap;
   min-width: 0;
 }
+.thread-content {
+  padding-left: 14px;
+}
+.thread-content .line + .line {
+  margin-top: 2px;
+}
+.thread-header {
+  position: relative;
+  white-space: nowrap;
+}
+.thread-header time {
+  flex: none;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+.thread-header .unread-dot {
+  position: absolute;
+  left: -14px;
+}
+.thread-sender,
+.thread-preview > .thread-snippet,
+.thread-preview > .waiting-line {
+  flex: 1;
+}
+.thread-item .thread-snippet {
+  font-size: 13px;
+}
 .thread-item .thread-subject {
   flex: 1 1 0;
-  /* 标签多、列表窄时主题至少保留这么宽，标签被截掉 */
-  min-width: 40%;
+  min-width: 50%;
 }
 .thread-item .waiting-line {
+  container-type: inline-size;
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+/* 按扣除邮箱后的剩余宽度收起提醒文案，优先保留到期提示。 */
+@container (max-width: 260px) {
+  .waiting-scheduled .waiting-reminder-text {
+    display: none;
+  }
+}
+@container (max-width: 180px) {
+  .waiting-due .waiting-reminder-text {
+    display: none;
+  }
 }
 .thread-tags {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex: 0 1 auto;
   min-width: 0;
+  /* 只展示第一排能完整放下的标签，避免右边露出半个标签。 */
+  max-height: 22px;
   overflow: hidden;
 }
+.thread-tags:empty {
+  display: none;
+}
+.thread-tags .ant-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 /* 所属邮箱：色点 + 灰字，不和分类标签抢视线 */
-.thread-account {
+.thread-account,
+.thread-source {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -182,11 +279,71 @@ body,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.thread-account i {
+.thread-account i,
+.thread-source i {
   flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
+}
+.thread-source {
+  max-width: min(42%, 120px);
+  min-width: 0;
+}
+.thread-info {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  font-family: inherit;
+  border: none;
+  border-radius: 4px;
+  padding: 0;
+  background: none;
+  cursor: pointer;
+}
+.thread-source:hover,
+.thread-source:focus-visible {
+  color: var(--ant-color-text-secondary);
+}
+.thread-info:focus-visible {
+  outline: 2px solid var(--ant-color-primary-border);
+  outline-offset: 2px;
+}
+.thread-source-more {
+  flex: none;
+}
+/* 手机和拖窄后的分栏使用同一套规则，始终给摘要留出空间。 */
+@container (max-width: 340px) {
+  .thread-drag-hint,
+  .thread-date-full {
+    display: none;
+  }
+  .thread-date-compact {
+    display: inline;
+  }
+  .thread-header .thread-count {
+    font-size: 12px;
+  }
+  .thread-list .thread-item {
+    margin-inline: 3px 10px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .thread-content .line {
+    gap: 4px;
+  }
+  .thread-source {
+    gap: 3px;
+  }
+}
+@media (pointer: coarse) {
+  .thread-drag-hint {
+    display: none;
+  }
+  .thread-info {
+    min-height: 28px;
+    margin-block: -3px;
+  }
 }
 .thread-item .unread-dot {
   width: 8px;
@@ -528,7 +685,6 @@ body,
   .search-conditions {
     flex-wrap: nowrap;
     overflow-x: auto;
-    scrollbar-width: none;
   }
   .search-conditions > * {
     flex: none;
@@ -1984,6 +2140,27 @@ button.assistant-context:hover {
   line-height: 1.4;
   font-variant-numeric: tabular-nums;
 }
+.account-order {
+  max-height: 48vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-border-radius-lg);
+}
+.account-order-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  cursor: grab;
+  user-select: none;
+}
+.account-order-row + .account-order-row {
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+.account-order-row:hover {
+  background: var(--ant-color-fill-quaternary);
+}
 /* 邮箱范围卡片：列数和最多显示行数由组件通过 CSS 变量传进来，超出的行在框内滚动 */
 .account-scope {
   --account-scope-item-height: 60px;
@@ -2000,26 +2177,17 @@ button.assistant-context:hover {
   border: 1px solid var(--ant-color-border);
   border-radius: var(--ant-border-radius-lg);
 }
-/* 自定义滚动条：macOS 默认的悬浮滚动条不滚动时是隐藏的，自定义后有内容溢出就一直显示 */
-.account-scope::-webkit-scrollbar {
-  width: 8px;
-}
-.account-scope::-webkit-scrollbar-track {
-  margin-block: 4px;
-  border-radius: 4px;
-  background: var(--ant-color-fill-quaternary);
-}
+/* 尺寸沿用全局滚动条，但滑块比全局默认态深一档，不悬停也能看出框里还能滚动 */
 .account-scope::-webkit-scrollbar-thumb {
-  border-radius: 4px;
-  background: var(--ant-color-text-quaternary);
+  background-color: var(--ant-color-text-quaternary) !important;
 }
-.account-scope::-webkit-scrollbar-thumb:hover {
-  background: var(--ant-color-text-tertiary);
+.account-scope::-webkit-scrollbar-thumb:hover,
+.account-scope::-webkit-scrollbar-thumb:active {
+  background-color: var(--ant-color-text-tertiary) !important;
 }
 @supports not selector(::-webkit-scrollbar) {
   .account-scope {
-    scrollbar-width: thin;
-    scrollbar-color: var(--ant-color-text-quaternary) var(--ant-color-fill-quaternary);
+    scrollbar-color: var(--ant-color-text-quaternary) transparent !important;
   }
 }
 @media (max-width: 575px) {
@@ -3276,12 +3444,15 @@ a.app-logo:focus-visible {
   height: 40px;
 }
 
-/* 菜单面板右边缘的拖动条：可拖的范围 8px，看得见的只是一条 2px 的细线，悬停稍等一下才出现 */
+/* 收起时只裁剪菜单内容。调宽手柄相对外层 Sider 定位，放在面板间隙里，避开菜单滚动条。 */
+.app-sider > .ant-layout-sider-children {
+  overflow: hidden;
+}
 .sider-resize {
   position: absolute;
   top: 0;
   bottom: 0;
-  right: 0;
+  left: 100%;
   width: 8px;
   cursor: col-resize;
   z-index: 10;
@@ -3292,7 +3463,7 @@ a.app-logo:focus-visible {
   position: absolute;
   top: 12px;
   bottom: 12px;
-  right: 1px;
+  left: 0;
   width: 2px;
   border-radius: 1px;
   background: var(--ant-color-primary);
@@ -3672,6 +3843,55 @@ a.app-logo:focus-visible {
 .app-nav.ant-menu .ant-menu-item-selected .ant-menu-item-icon {
   color: var(--ant-color-primary);
 }
+.nav-folder-icon {
+  position: relative;
+}
+/* 箭头放在图标左边的缩进里，不占名称的宽度 */
+.nav-folder-toggle {
+  position: absolute;
+  inset-inline-end: calc(100% + 2px);
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--mh-nav-icon);
+  cursor: pointer;
+}
+.app-nav.ant-menu .nav-folder-toggle .anticon {
+  font-size: 10px;
+}
+.nav-folder-toggle:hover {
+  background: var(--mh-nav-active);
+}
+@media (pointer: coarse) {
+  .nav-folder-toggle {
+    width: 30px;
+    height: 30px;
+  }
+}
+.folder-heading-row > td.ant-table-cell {
+  background: var(--ant-color-fill-quaternary);
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+}
+.folder-heading-row .ant-table-row-indent,
+.folder-heading-row .ant-table-row-expand-icon {
+  display: none;
+}
+.folder-row-icon {
+  margin-inline-end: 8px;
+  color: var(--ant-color-text-secondary);
+}
+.app-nav.ant-menu .nav-folder-off.ant-menu-item {
+  color: var(--ant-color-text-tertiary);
+}
 .app-nav.ant-menu .ant-menu-item-group-title {
   padding-top: 14px;
   padding-bottom: 4px;
@@ -3760,11 +3980,9 @@ a.app-logo:focus-visible {
     grid-auto-rows: minmax(0, 1fr);
   }
 }
-.rail-scroll {
-  scrollbar-width: none;
-}
-.rail-scroll::-webkit-scrollbar {
-  display: none;
+/* 矮窗口下图标栏会滚动，左右对称留空，保持与底部按钮对齐。 */
+.rail-compact .rail-scroll {
+  scrollbar-gutter: stable both-edges;
 }
 
 /* 草稿页：主题可以点开全文 */

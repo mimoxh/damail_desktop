@@ -2167,8 +2167,26 @@ svg {
     flex-wrap: wrap;
     white-space: normal;
   }
+  /* 单列时图标放左边，卡片矮一些，少滚动 */
   .more {
     grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .m-card {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    column-gap: 14px;
+    padding: 16px;
+  }
+  .m-ico {
+    grid-row: span 2;
+    align-self: center;
+  }
+  .m-card b {
+    margin-top: 0;
+  }
+  .m-desc {
+    margin-top: 0;
   }
   .tw-body {
     height: 280px;

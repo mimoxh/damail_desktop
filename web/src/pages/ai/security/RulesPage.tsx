@@ -1,9 +1,10 @@
-import { Alert, App, Button, Card, Flex, InputNumber, Space, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Flex, InputNumber, Space, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import type { SecuritySettings, SecuritySettingsResponse, SecuritySignalCode } from '../../../api';
 import { SettingRow, SettingsPage } from '../../../components/SettingsPage';
 import { t } from '../../../i18n';
 import { SecurityLoader, useSecuritySettings } from './shared';
+import { Tooltip } from '../../../components/Tooltip';
 
 type SignalGroup = 'sender' | 'auth' | 'link' | 'attachment' | 'other';
 // 和检测说明里的分组一致；规则包以后新增的信号落到「其他」
@@ -106,9 +107,9 @@ function RulesForm({ data, save }: { data: SecuritySettingsResponse; save: Retur
           <div className="setting-rows">
             <SettingRow title={p.thresholds} desc={p.thresholdsDesc}>
               <Flex vertical gap={4}>
-                <Space wrap size={16}>
+                <Space wrap size={[16, 8]}>
                   {(['suspicious', 'dangerous'] as const).map((key) => (
-                    <Space key={key} size={8}>
+                    <Space key={key} size={8} wrap>
                       <Typography.Text>{p[key]}</Typography.Text>
                       <InputNumber
                         min={1}

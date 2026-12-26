@@ -9,6 +9,7 @@ import MailComposer from 'nodemailer/lib/mail-composer/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { accounts, drafts, folders, type Account, type Address, type Draft } from '../db/schema.js';
+import { describeDbError, errorMessage, loggableError } from '../lib/db-errors.js';
 import { audit } from '../lib/audit.js';
 import { accountCredentials, OAuthRefreshError } from './oauth.js';
 import { proxyUrlById } from './proxy.js';
@@ -51,6 +52,8 @@ type SmtpError = Error & { code?: string; responseCode?: number; response?: stri
 
 export function describeSmtpError(err: unknown): string {
   if (err instanceof OAuthRefreshError) return err.message;
+  const dbError = describeDbError(err);
+  if (dbError) return dbError;
   const e = err as SmtpError;
   const text = `${e?.response ?? ''} ${e?.message ?? ''}`;
   if (/STARTTLS/i.test(text))
@@ -247,7 +250,7 @@ async function deliver(d: Draft) {
       const note = await saveToSent(account, mail);
       if (note) notes.push(note);
     } catch (err) {
-      notes.push(L(`保存到「已发送」失败：${(err as Error).message}`, `Failed to save to Sent: ${(err as Error).message}`));
+      notes.push(L(`保存到「已发送」失败：${errorMessage(err)}`, `Failed to save to Sent: ${errorMessage(err)}`));
     }
   }
   if (d.sourceMessageId && (d.mode === 'reply' || d.mode === 'replyAll')) {
@@ -261,7 +264,7 @@ async function deliver(d: Draft) {
     try {
       await createFollowUpForSent({ accountId: d.accountId, messageId: String(mail.messageId), subject: d.subject, to: d.to, days: d.followUpDays });
     } catch (err) {
-      notes.push(L(`创建跟进提醒失败：${(err as Error).message}`, `Failed to create the follow-up reminder: ${(err as Error).message}`));
+      notes.push(L(`创建跟进提醒失败：${errorMessage(err)}`, `Failed to create the follow-up reminder: ${errorMessage(err)}`));
     }
   }
   if (notes.length)
@@ -305,7 +308,7 @@ async function tick() {
       await deliver(d).catch((err) => finish(d, 'failed', describeSmtpError(err)));
     }
   } catch (err) {
-    console.warn('[send] 发件队列出错', err);
+    console.warn('[send] 发件队列出错', loggableError(err));
   } finally {
     running = false;
   }

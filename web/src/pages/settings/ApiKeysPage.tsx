@@ -1,6 +1,6 @@
 import { CheckOutlined, CopyOutlined, DeleteOutlined, PlusOutlined, SyncOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Checkbox, Flex, Form, Input, Modal, Popconfirm, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Checkbox, Flex, Form, Input, Modal, Popconfirm, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { api, type ApiKey } from '../../api';
 import { useAccounts } from '../../hooks/data';
@@ -12,6 +12,7 @@ import { TagList } from '../../components/TagList';
 import { TableFill } from '../../components/TableFill';
 import { SCOPE_COLOR, scopeLabel, Snippet, snippets } from './McpConnectPage';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 // 列表只显示前缀，复制时才向服务器取完整密钥
 function KeyCell({ apiKey }: { apiKey: ApiKey }) {

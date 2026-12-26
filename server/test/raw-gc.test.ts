@@ -3,6 +3,7 @@
  * 正在使用的保留；已删除邮箱的目录整个删掉；不跟随符号链接。
  */
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,6 +46,15 @@ describe('collectRawGarbage', () => {
     const orphan = rawFile(acc, 2);
     const fresh = rawFile(acc, 3, { fresh: true });
     const marked = rawFile(acc, 4);
+    // 写到一半时进程退出留下的临时文件：旧的删掉，可能还在写的保留
+    const tmpOf = (rel: string, time?: Date) => {
+      const tmp = `${rel}.${randomUUID()}.tmp`;
+      writeFileSync(path.join(config.rawDir, tmp), 'par');
+      if (time) utimesSync(path.join(config.rawDir, tmp), time, time);
+      return tmp;
+    };
+    const staleTmp = tmpOf(referenced, old);
+    const writing = tmpOf(referenced);
     gc.markRawInUse(marked);
     await env.db.update(env.schema.messages).set({ rawPath: referenced }).where(eq(env.schema.messages.id, env.messages.work.id));
 
@@ -68,7 +78,9 @@ describe('collectRawGarbage', () => {
     assert.equal(existsSync(path.join(config.rawDir, link)), true, '符号链接不处理');
     assert.equal(existsSync(outside), true);
     assert.equal(exists(gone), false, '已删除邮箱的目录整个删掉');
-    assert.deepEqual([r.files, r.accounts], [1, 1]);
+    assert.equal(exists(staleTmp), false, '残留的临时文件删掉');
+    assert.equal(exists(writing), true, '正在写的临时文件保留');
+    assert.deepEqual([r.files, r.accounts], [2, 1]);
   });
 
   test('复用已有的旧文件后不会被清理（内存标记和刷新修改时间）', async () => {

@@ -36,11 +36,11 @@ Start with read-only access and grant drafting later if you need it.
 | Scope | Allows |
 |---|---|
 | `mail:read` | Read mail, threads, attachments, drafts, stats, reports and contacts |
-| `mail:organize` | Mark, move and follow-up reminders |
+| `mail:organize` | Mark, dismiss needs-reply, move and follow-up reminders |
 | `mail:draft` | Write drafts, submit for approval in the web app, cancel |
 | `mail:send` | Send drafts created by this grant without approval (must be ticked separately) |
 
-- Clients request only `mail:read` by default and are prompted to re-authorize when they need more
+- Clients request only `mail:read` by default; all OAuth-scoped tools are listed for step-up authorization, and calling a tool without its scope triggers re-authorization (enforced server-side on every call)
 - Each grant is bound to one user and the mailboxes chosen on the consent page; mail, drafts and attachments outside that scope are unreachable
 - OAuth can only handle drafts created by its own grant; direct sending is capped at `MCP_OAUTH_SEND_LIMIT_PER_HOUR` per hour (default 10, 0 disables it)
 - Inbox rules, notification channels, unsubscribe and the ignore list are **not available over OAuth**

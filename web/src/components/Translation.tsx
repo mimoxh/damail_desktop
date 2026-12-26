@@ -4,6 +4,7 @@ import { App, Flex, Space, Typography, theme } from 'antd';
 import { useMemo, useState } from 'react';
 import { api, type MessageDetail, type Translation } from '../api';
 import { fullDate } from '../lib/format';
+import { cacheTranslation } from '../lib/readerCache';
 import { EmailBody } from './EmailBody';
 import { t } from '../i18n';
 
@@ -19,9 +20,7 @@ export function useMessageTranslation(message: MessageDetail) {
     setLoading(true);
     try {
       const result = await api<Translation>(`/api/v1/messages/${message.id}/translate`, { method: 'POST', body: { force } });
-      qc.setQueryData<{ messages: MessageDetail[] }>(['thread', message.threadId], (old) =>
-        old ? { ...old, messages: old.messages.map((m) => (m.id === message.id ? { ...m, translation: result } : m)) } : old,
-      );
+      cacheTranslation(qc, message, result);
       setShowOriginal(false);
     } catch (e) {
       toast.error((e as Error).message);

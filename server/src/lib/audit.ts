@@ -5,10 +5,26 @@ import { routePath } from 'hono/route';
 import type { AppEnv, AuthContext } from '../auth/index.js';
 import { db } from '../db/index.js';
 import { auditLogs } from '../db/schema.js';
+import { loggableError } from './db-errors.js';
 
 export type AuditSource = 'web' | 'api' | 'mcp' | 'oauth' | 'system';
 type Info = { accountId?: number; target?: string; detail?: Record<string, unknown> };
 type Entry = { actor: string; action: string } & Info;
+type RpcId = string | number;
+
+/** 一次 MCP 工具调用（批量请求里有多个，同时执行） */
+type ToolCall = {
+  id?: RpcId;
+  name: string;
+  args: unknown;
+  // 工具层是否执行过：工具没注册、参数校验失败时不会执行，由中间件补记
+  started: boolean;
+  finished: boolean;
+  error?: string;
+  status?: number;
+  // 这次调用产生的业务记录
+  entries: Entry[];
+};
 
 /**
  * 一个请求的审计上下文：请求内调用的 audit() 先暂存，请求结束时补上状态码、耗时、IP 后统一写入；
@@ -23,19 +39,22 @@ type RequestAudit = {
   done?: boolean;
   // 网页上的高频小操作（标记已读、星标）不记录通用请求
   skip?: boolean;
-  // MCP 工具调用：工具名、参数和结果
-  tool?: { name: string; args: unknown; error?: string; status?: number };
-  // MCP 请求里的 tools/call（工具没注册、参数校验失败时工具层不会执行，由中间件补记）
-  rpcCall?: { name: string; args: unknown };
+  // MCP 工具调用，按请求里的顺序
+  calls: ToolCall[];
+  // 请求的记录已经写入：之后才跑完的工具调用（批量里 id 重复时 SDK 会提前返回响应）用它单独写入
+  writeLate?: (call: ToolCall) => void;
 };
 
 const store = new AsyncLocalStorage<RequestAudit>();
+// 当前所在的工具调用：批量请求里的调用同时执行，靠它区分业务记录和结果属于哪一次
+const callStore = new AsyncLocalStorage<ToolCall>();
 
 /** 记录写操作（发信、审批、移动等），失败不影响主流程 */
 export function audit(actor: string, action: string, info: Info = {}) {
   const ctx = store.getStore();
-  if (ctx && !ctx.done) {
-    ctx.entries.push({ actor, action, ...info });
+  const call = callStore.getStore();
+  if (ctx && (!ctx.done || (call && !call.finished))) {
+    (call ?? ctx).entries.push({ actor, action, ...info });
     return;
   }
   write([{ actor, action, ...info, source: ctx ? ctx.source : 'system', ip: ctx?.ip, userAgent: ctx?.userAgent }]);
@@ -47,10 +66,26 @@ export function skipRequestAudit() {
   if (ctx) ctx.skip = true;
 }
 
-/** MCP 工具包装层调用：记下本次调用的工具、参数和结果 */
-export function auditToolCall(name: string, args: unknown, result?: { error?: string; status?: number }) {
+type ToolOutcome = { error?: string; status: number };
+
+/** MCP 工具包装层调用：执行一次工具调用，期间的业务记录和用 record 报告的结果都算在这次调用上 */
+export async function auditToolCall<T>(name: string, args: unknown, id: RpcId | undefined, run: (record: (outcome: ToolOutcome) => void) => Promise<T>): Promise<T> {
   const ctx = store.getStore();
-  if (ctx) ctx.tool = { name, args, ...result };
+  if (!ctx) return run(() => {});
+  let call = ctx.calls.find((x) => !x.started && x.id === id && x.name === name);
+  if (!call) {
+    call = { id, name, args, started: true, finished: false, entries: [] };
+    ctx.calls.push(call);
+  }
+  const current = call;
+  current.started = true;
+  current.args = args;
+  try {
+    return await callStore.run(current, () => run((outcome) => Object.assign(current, outcome)));
+  } finally {
+    current.finished = true;
+    ctx.writeLate?.(current);
+  }
 }
 
 type Row = typeof auditLogs.$inferInsert;
@@ -60,14 +95,14 @@ function write(rows: Row[]) {
   void db
     .insert(auditLogs)
     .values(rows)
-    .catch((err) => console.warn('[audit] 写入失败', err));
+    .catch((err) => console.warn('[audit] 写入失败', loggableError(err)));
 }
 
 // ---- 脱敏 ----
 
 // 密码、密钥、令牌一律不记；邮件正文、对话内容只记长度
-const SECRET = /pass|secret|token|apikey|api_key|authorization|credential|cookie|private|^key$|^code$|verifier/i;
-const CONTENT = /^(html|text|body|content|htmlbody|textbody|messages|prompt|system)$/i;
+const SECRET = /pass|secret|token|apikey|api_key|authorization|credential|cookie|private|^key$|^code$|^auth$|^endpoint$|verifier/i;
+const CONTENT = /^(html|text|body|content|htmlbody|textbody|messages|prompt|system|content_base64)$/i;
 
 export function sanitize(value: unknown, depth = 0): unknown {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return value;
@@ -94,27 +129,37 @@ export function sanitize(value: unknown, depth = 0): unknown {
 
 // ---- 请求中间件 ----
 
-/** 预读 MCP 请求里的 tools/call（读的是副本，不影响 SDK 读取请求体） */
-async function toolCallOf(req: Request) {
-  if (!(req.headers.get('content-type') ?? '').includes('json')) return undefined;
+const asArray = <T>(v: T | T[]) => (Array.isArray(v) ? v : [v]);
+
+/** 预读 MCP 请求里的 tools/call，单条和批量都支持（读的是副本，不影响 SDK 读取请求体） */
+async function toolCallsOf(req: Request): Promise<ToolCall[]> {
+  if (!(req.headers.get('content-type') ?? '').includes('json')) return [];
   try {
-    const msg = (await req.clone().json()) as { method?: unknown; params?: { name?: unknown; arguments?: unknown } };
-    if (msg?.method !== 'tools/call' || typeof msg.params?.name !== 'string') return undefined;
-    return { name: msg.params.name.slice(0, 100), args: msg.params.arguments };
+    type Message = { id?: RpcId; method?: unknown; params?: { name?: unknown; arguments?: unknown } } | null;
+    const calls: ToolCall[] = [];
+    for (const msg of asArray((await req.clone().json()) as Message | Message[])) {
+      if (msg?.method !== 'tools/call' || typeof msg.params?.name !== 'string') continue;
+      calls.push({ id: msg.id, name: msg.params.name.slice(0, 100), args: msg.params.arguments, started: false, finished: false, entries: [] });
+    }
+    return calls;
   } catch {
-    return undefined;
+    return [];
   }
 }
 
-/** MCP 响应里的错误文字：JSON-RPC error 或工具返回的 isError 内容 */
-async function rpcErrorOf(res: Response) {
+/** MCP 响应里每个请求 id 的错误文字：JSON-RPC error 或工具返回的 isError 内容 */
+async function rpcErrorsOf(res: Response) {
+  const errors = new Map<RpcId | undefined, string>();
   try {
-    const body = (await res.clone().json()) as { error?: { message?: string }; result?: { isError?: boolean; content?: { text?: string }[] } };
-    const text = body.error?.message ?? (body.result?.isError ? body.result.content?.[0]?.text : undefined);
-    return text?.slice(0, 300);
+    type Reply = { id?: RpcId; error?: { message?: string }; result?: { isError?: boolean; content?: { text?: string }[] } };
+    for (const r of asArray((await res.clone().json()) as Reply | Reply[])) {
+      const text = r.error?.message ?? (r.result?.isError ? r.result.content?.[0]?.text : undefined);
+      if (text) errors.set(r.id, text);
+    }
   } catch {
-    return undefined;
+    // 没有响应体（只有通知）或不是 JSON
   }
+  return errors;
 }
 
 /**
@@ -157,7 +202,7 @@ async function errorOf(res: Response) {
 
 /**
  * 审计中间件，挂在 /api/*、/mcp、/oauth/* 上：
- * - 开放接口（API Key、OAuth 令牌）：每个请求都记录，包括只读请求；MCP 按工具调用记录
+ * - 开放接口（API Key、OAuth 令牌）：每个请求都记录，包括只读请求；MCP 按工具调用记录，批量请求里的每个调用各记各的
  * - 网页后台（登录会话）：只记录写操作
  * - 带了 Authorization 头但认证失败（401）的请求也记录，便于发现泄露或失效的密钥
  * 请求里已有业务记录（rule.create、messages.archive 等）时不再补通用记录，只给业务记录补上下文
@@ -165,8 +210,8 @@ async function errorOf(res: Response) {
 export function auditRequests(source: AuditSource): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const started = Date.now();
-    const ctx: RequestAudit = { source, ip: requestIp(c), userAgent: c.req.header('user-agent')?.slice(0, 300), entries: [] };
-    if (source === 'mcp' && c.req.method === 'POST') ctx.rpcCall = await toolCallOf(c.req.raw);
+    const ctx: RequestAudit = { source, ip: requestIp(c), userAgent: c.req.header('user-agent')?.slice(0, 300), entries: [], calls: [] };
+    if (source === 'mcp' && c.req.method === 'POST') ctx.calls = await toolCallsOf(c.req.raw);
     try {
       await store.run(ctx, next);
     } finally {
@@ -181,32 +226,32 @@ export function auditRequests(source: AuditSource): MiddlewareHandler<AppEnv> {
     ctx.source = finalSource;
     const base = { source: finalSource, ip: ctx.ip, userAgent: ctx.userAgent, durationMs: Date.now() - started };
     const actor = actorFor(auth);
-    const tool = ctx.tool;
+    // 业务记录：补上状态码和上下文
+    const entryRows: Row[] = ctx.entries.map((e) => ({ ...e, ...base, status }));
 
-    // 业务记录：补上状态码和上下文；MCP 工具里产生的记录带上工具名
-    if (ctx.entries.length) {
-      write(
-        ctx.entries.map((e) => ({
-          ...e,
-          ...base,
-          status: tool?.status ?? status,
-          detail: tool ? { ...e.detail, tool: tool.name } : e.detail,
-        })),
-      );
+    // MCP 工具调用：有业务记录的写业务记录并带上工具名，没有的写一条 mcp.call
+    const callRows = (call: ToolCall): Row[] => {
+      const callStatus = call.status ?? status;
+      if (call.entries.length) return call.entries.map((e) => ({ ...e, ...base, status: callStatus, detail: { ...e.detail, tool: call.name } }));
+      const detail = { args: sanitize(call.args), ...(call.error ? { error: call.error.slice(0, 300) } : {}) };
+      return [{ actor, action: 'mcp.call', target: call.name, ...base, status: callStatus, detail }];
+    };
+    if (ctx.calls.some((x) => x.started) || (ctx.calls.length && status < 400)) {
+      const errors = ctx.calls.every((x) => x.started) ? undefined : await rpcErrorsOf(c.res);
+      // 从这里到 write 之间没有 await：还没跑完的调用要么在这里写入，要么跑完后由 writeLate 写入
+      ctx.writeLate = (call) => write(callRows(call));
+      write([
+        ...entryRows,
+        ...ctx.calls.flatMap((x) => {
+          if (x.started) return x.finished ? callRows(x) : [];
+          return callRows({ ...x, status: 400, error: errors?.get(x.id) ?? '工具没有执行' });
+        }),
+      ]);
       return;
     }
 
-    if (tool) {
-      write([
-        {
-          actor,
-          action: 'mcp.call',
-          target: tool.name,
-          ...base,
-          status: tool.status ?? status,
-          detail: { args: sanitize(tool.args), ...(tool.error ? { error: tool.error.slice(0, 300) } : {}) },
-        },
-      ]);
+    if (entryRows.length) {
+      write(entryRows);
       return;
     }
 
@@ -214,19 +259,6 @@ export function auditRequests(source: AuditSource): MiddlewareHandler<AppEnv> {
     const authFailed = status === 401 && c.req.header('authorization') !== undefined;
     if (authFailed) {
       write([{ actor: 'anonymous', action: 'auth.token_invalid', target: c.req.path, ...base, status, detail: { method } }]);
-      return;
-    }
-    if (source === 'mcp' && ctx.rpcCall && status < 400) {
-      write([
-        {
-          actor,
-          action: 'mcp.call',
-          target: ctx.rpcCall.name,
-          ...base,
-          status: 400,
-          detail: { args: sanitize(ctx.rpcCall.args), error: (await rpcErrorOf(c.res)) ?? '工具没有执行' },
-        },
-      ]);
       return;
     }
     if (source === 'mcp') {

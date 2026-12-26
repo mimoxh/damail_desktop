@@ -2,7 +2,11 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#F0F4FA" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><path fill='%231677ff' d='M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2m0 4-8 5-8-5V6l8 5 8-5z'/></svg>" />
     <title>DaMail</title>
     <script>
@@ -15,6 +19,12 @@
         var dark = mode === 'dark' || (mode !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+        var themeColor = dark ? '#1A1D24' : '#F0F4FA';
+        document.documentElement.style.backgroundColor = themeColor;
+        // 启动画面对齐系统启动图用，见下面的 #splash
+        if (navigator.standalone) document.documentElement.style.setProperty('--splash-screen', screen.height + 'px');
+        var themeMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeMeta) themeMeta.content = themeColor;
         try {
           var accent = localStorage.getItem('damail.accent');
           if (/^#[0-9a-f]{6}$/i.test(accent || '')) document.documentElement.style.setProperty('--mh-accent', accent);
@@ -31,9 +41,114 @@
         } catch (e) {}
       })();
     </script>
+    <script>
+      // 登录状态和脚本并行请求，省一次往返（App.tsx 取用）
+      window.__authStatus = fetch('/api/auth/status', { headers: { 'x-damail': '1' }, credentials: 'same-origin' })
+        .then(function (r) {
+          return r.ok ? r.json() : null;
+        })
+        .catch(function () {
+          return null;
+        });
+    </script>
+    <style>
+      /* 启动画面：脚本加载、确认登录状态期间显示，由 src/lib/splash.ts 移除；底色同 <html>（上面的脚本按明暗设置） */
+      #splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background-color: #f0f4fa;
+        transition: opacity 0.2s;
+      }
+      [data-theme='dark'] #splash {
+        background-color: #1a1d24;
+      }
+      /* iOS 主屏幕应用的页面从状态栏下面开始，系统启动图按整块屏幕居中：上移半个状态栏，两段画面衔接时图标不跳。
+         刚打开时页面高度还是整块屏幕，缩到状态栏下面时没有 resize 事件，所以用 dvh 让浏览器自己重算 */
+      @media (orientation: portrait) {
+        #splash {
+          --splash-shift: min(0px, (100dvh - var(--splash-screen, 100dvh)) / 2);
+        }
+      }
+      #splash.is-leaving {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #splash svg {
+        width: 88px;
+        height: 88px;
+        transform: translateY(var(--splash-shift, 0px));
+      }
+      /* 进度条稍后才出现，加载快时不闪 */
+      #splash i {
+        position: absolute;
+        top: calc(50% + 76px + var(--splash-shift, 0px));
+        width: 72px;
+        height: 3px;
+        overflow: hidden;
+        border-radius: 3px;
+        background: rgba(128, 140, 160, 0.25);
+        opacity: 0;
+        animation: splash-show 0.3s 0.6s forwards;
+      }
+      #splash i::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        width: 40%;
+        border-radius: 3px;
+        background: var(--mh-accent, #1677ff);
+        animation: splash-slide 1.1s ease-in-out infinite;
+      }
+      @keyframes splash-show {
+        to {
+          opacity: 1;
+        }
+      }
+      @keyframes splash-slide {
+        from {
+          transform: translateX(-100%);
+        }
+        to {
+          transform: translateX(250%);
+        }
+      }
+      [data-motion='off'] #splash {
+        transition: none;
+      }
+      [data-motion='off'] #splash i {
+        display: none;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #splash {
+          transition: none;
+        }
+        #splash i {
+          display: none;
+        }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <div id="splash" aria-hidden="true">
+      <!-- 和 public/icons 里的应用图标一个样子 -->
+      <svg viewBox="0 0 512 512">
+        <defs>
+          <linearGradient id="splash-bg" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#5b9bff" />
+            <stop offset="1" stop-color="#1677ff" />
+          </linearGradient>
+        </defs>
+        <rect width="512" height="512" rx="144" fill="url(#splash-bg)" />
+        <rect x="112" y="152" width="289" height="209" rx="40" fill="#fff" />
+        <path d="M128 180 256.5 272 385 180" fill="none" stroke="#1677ff" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+      </svg>
+      <i></i>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

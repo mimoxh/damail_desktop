@@ -1,7 +1,8 @@
 import { InboxOutlined, SendOutlined } from '@ant-design/icons';
 import { Button, Flex, Popover, Typography } from 'antd';
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
+import { useIsCoarsePointer, useIsMobile } from '../hooks/viewport';
 import { SenderAvatar } from './SenderAvatar';
 import { t } from '../i18n';
 
@@ -9,14 +10,23 @@ const searchUrl = (q: string) => `/mail?view=all&q=${encodeURIComponent(q)}`;
 
 /**
  * 邮件里的地址（发件人、收件人）：悬停显示联系人卡片，可以复制地址、查看和 TA 的往来邮件；
- * 直接点击等于「TA 发来的邮件」。点击不会冒泡到外层（外层点击会折叠邮件）。
+ * 桌面端直接点击等于「TA 发来的邮件」，移动端 / 触控屏点击打开卡片避免误跳。
+ * 点击不会冒泡到外层（外层点击会折叠邮件）。
  */
 export function AddressPopover({ address, name, children }: { address?: string | null; name?: string | null; children: ReactNode }) {
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const isCoarsePointer = useIsCoarsePointer();
+  const touchMode = isMobile || isCoarsePointer;
+  const [open, setOpen] = useState(false);
+
   if (!address) return <>{children}</>;
-  const go = (q: string) => navigate(searchUrl(q));
+  const go = (q: string) => {
+    if (touchMode) setOpen(false);
+    navigate(searchUrl(q));
+  };
   const content = (
-    <div className="address-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 360 }}>
+    <div className="address-card" onClick={(e) => e.stopPropagation()} style={{ maxWidth: 'min(360px, calc(100vw - 32px))' }}>
       <Flex gap={10} align="center" style={{ padding: '2px 4px 10px' }}>
         <SenderAvatar address={address} name={name || address} size={36} />
         <div style={{ minWidth: 0, flex: 1 }}>
@@ -41,17 +51,34 @@ export function AddressPopover({ address, name, children }: { address?: string |
     </div>
   );
   return (
-    <Popover content={content} placement="bottomLeft" arrow={false} mouseEnterDelay={0.35}>
+    <Popover
+      content={content}
+      placement="bottomLeft"
+      arrow={false}
+      trigger={touchMode ? 'click' : 'hover'}
+      open={touchMode ? open : undefined}
+      onOpenChange={touchMode ? setOpen : undefined}
+      mouseEnterDelay={touchMode ? 0 : 0.35}
+    >
       <span
         className="address-link"
-        role="link"
+        role={touchMode ? 'button' : 'link'}
+        aria-expanded={touchMode ? open : undefined}
         tabIndex={0}
         onClick={(e) => {
           e.stopPropagation();
-          go(`from:${address}`);
+          if (!touchMode) go(`from:${address}`);
         }}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') go(`from:${address}`);
+          if (e.key === 'Enter') {
+            if (touchMode) {
+              e.preventDefault();
+              e.stopPropagation();
+              setOpen((v) => !v);
+            } else {
+              go(`from:${address}`);
+            }
+          }
         }}
       >
         {children}

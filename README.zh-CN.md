@@ -94,7 +94,7 @@ pnpm run desktop:build
 
 DaMail 是由 [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail) 维护的开源、自托管多邮箱聚合服务：把你名下的所有邮箱同步到一处，提供 AI 分析与自动化能力，再通过 MCP 和 REST API 按权限、可审计地交给 AI Agent 使用。
 
-<sub>名字读作「哒咩」（日语 だめ，“不行”）：没有你点头（逐封批准，或亲手授予 <code>send</code> 权限），Agent 一封信也发不出去。</sub>
+<sub>DaMail，就是「大邮箱」：你的所有邮箱，都装进这一个。</sub>
 
 ### 为什么是 DaMail
 
@@ -107,17 +107,31 @@ DaMail 是由 [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail) 维护�
 
 | | |
 |---|---|
-| **邮件** | IMAP IDLE 实时推送、Microsoft Graph、列表快捷同步、会话归并、跨文件夹去重、中文搜索、富文本写信、按账号发件别名、签名、延迟发送可撤销、定时发送 |
-| **钓鱼邮件检测（测试版）** | 默认使用本地离线规则，可选 AI 辅助判断。风险邮件集中展示，打开风险链接前会要求确认。 |
-| **AI** | 邮件分析（分类、优先级、是否需回复与「无需回复」标记/恢复、摘要、关键信息提取）、AI 渠道自定义请求头、自定义标签推荐、自然语言搜索、带引用来源的站内助手、一键翻译、用量与费用统计 |
-| **自动化** | 支持 AI 条件和试运行的收信规则，推送到 Bark / 企业微信 / 钉钉 / 飞书 / Telegram / Webhook，日报周报、邮件统计、等回复追踪与跟进提醒 |
+| **邮件** | IMAP IDLE 实时推送、Microsoft Graph、列表快捷同步、可选自动同步全部文件夹、文件夹层级、会话/列表视图切换、跨文件夹去重、中文搜索、富文本写信、按账号发件别名、签名、延迟发送可撤销、定时发送、汇总所有邮箱的[已归档视图](https://damail.app/zh/docs/mail/#统一收件箱) |
+| **[钓鱼邮件检测（测试版）](https://damail.app/zh/docs/phishing/)** | 默认使用本地离线规则，可选 AI 辅助判断。风险邮件集中展示，打开风险链接前会要求确认。正常邮件也可能触发提醒。 |
+| **AI** | 邮件分析（分类、优先级、是否需回复与「无需回复」标记/恢复、摘要、关键信息提取）、AI 渠道自定义请求头、根据邮件推荐自定义标签、自然语言搜索、带引用来源的站内助手、一键翻译、用量与费用统计、[每日和每月预算](https://damail.app/zh/docs/ai/usage/#ai-预算) |
+| **自动化** | 支持 AI 条件和试运行的收信规则，推送到 Bark / 企业微信 / 钉钉 / 飞书 / Telegram / Web Push（UnifiedPush）/ Webhook，日报周报、邮件统计、等回复追踪与跟进提醒 |
 | **订阅管理** | 按打开率找出很少打开的订阅邮件，一键退订（RFC 8058），不用打开发件方网站 |
-| **开放接口** | MCP Server（Streamable HTTP）、REST API、按权限划分的 API Key、供 ChatGPT 等客户端使用的 MCP OAuth、HMAC 签名的 Webhook、审计日志 |
+| **安装为应用** | 通过 HTTPS 访问时可以把 DaMail [装到电脑和手机上](https://damail.app/zh/docs/quick-start/#安装为应用pwa)，还可以开启[桌面通知](https://damail.app/zh/docs/quick-start/#桌面通知)，在 DaMail 打开期间提醒收件箱的新邮件 |
+| **开放接口** | MCP Server（Streamable HTTP）、REST API、[CLI 与 Agent Skill](https://damail.app/zh/docs/cli/)、按权限划分的 API Key、供 ChatGPT 等客户端使用的 MCP OAuth、HMAC 签名的 Webhook、审计日志 |
 
 ### 接入 AI Agent
 
 1. 在 DaMail 的「设置 → API Key」创建一个 Key，勾选所需权限（`read`、`organize`、`draft`、`send`、`automation`）及可访问邮箱。
 2. 将 MCP 地址填入你的客户端（本机模式直接填 `http://127.0.0.1:8787/mcp`，远程模式填你的服务器地址）：
+
+**CLI 与 Agent Skill**
+
+在 Agent 的工作目录安装 Skill（自带 CLI）。已有 DaMail 仓库时，也可以用 Node.js 20 及以上版本直接运行 CLI。
+
+```bash
+npx skills add gopkg-dev/damail
+node skills/damail/scripts/damail.mjs --help
+```
+
+也可以把下面这段话复制给 Agent。
+
+> 请用 `npx skills add gopkg-dev/damail` 安装 DaMail Skill，然后告诉我需要在我自己的终端里执行的登录命令。API Key 由我自己输入，请不要让我发给你。
 
 **Claude Code**
 
@@ -166,7 +180,7 @@ flowchart LR
   DB[(PostgreSQL)]
   LLM[模型服务商<br/>或本地模型]
   Agents[Claude · ChatGPT · Cursor · Orca]
-  Notify[桌面通知 · Bark · 企业微信<br/>钉钉 · 飞书 · Telegram · Webhook]
+  Notify[桌面通知 · Bark · 企业微信 · 钉钉<br/>飞书 · Telegram · Web Push · Webhook]
 
   IMAP <--> Sync
   Graph <--> Sync

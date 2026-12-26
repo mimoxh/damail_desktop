@@ -34,6 +34,7 @@ export const users = pgTable('users', {
   passwordHash: text().notNull(),
   // 界面语言（zh-CN / en），也决定通知、报告、AI 回答等用哪种语言
   locale: text().notNull().default('zh-CN'),
+  mailLayout: text().$type<'thread' | 'list'>().notNull().default('thread'),
   // 退出登录时加一，之前签发的会话（包括被复制走的 cookie）全部失效
   sessionEpoch: integer().notNull().default(0),
   createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
@@ -153,6 +154,8 @@ export const accounts = pgTable('accounts', {
   syncSinceDays: integer().notNull().default(90),
   // 轮询间隔（秒），null 表示用 POLL_INTERVAL_SEC 的默认值；IMAP 收件箱另有 IDLE 实时推送
   pollIntervalSec: integer(),
+  // 新发现的文件夹也自动开启同步（汇总文件夹除外），用户单独关掉的不会重新打开
+  autoSyncFolders: boolean().notNull().default(false),
   // 写信时附在正文后面的签名（HTML），为空表示不用签名
   signatureHtml: text(),
   // IMAP、SMTP 和 OAuth 刷新令牌都走这个代理，为空表示直连
@@ -177,6 +180,8 @@ export const folders = pgTable(
     delimiter: text(),
     specialUse: text(),
     syncEnabled: boolean().notNull().default(false),
+    // 只用于 Gmail 的「所有邮件」：不同步整个文件夹，只同步其中已归档的邮件
+    syncArchived: boolean().notNull().default(false),
     uidValidity: bigint({ mode: 'bigint' }),
     lastUid: bigint({ mode: 'number' }).notNull().default(0),
     highestModseq: bigint({ mode: 'bigint' }),
@@ -232,6 +237,8 @@ export const messages = pgTable(
     answered: boolean().notNull().default(false),
     size: integer().notNull().default(0),
     truncated: boolean().notNull().default(false),
+    // Gmail 没有归档文件夹，已归档的邮件在「所有邮件」里，靠这个标记区分
+    archived: boolean().notNull().default(false),
     rawPath: text(),
     // null 表示还没解析（旧邮件由后台补算）
     listInfo: jsonb().$type<ListInfo>(),
@@ -254,6 +261,42 @@ export const messages = pgTable(
     index('messages_references').using('gin', t.references),
     index('messages_search_trgm').using('gin', sql`${t.searchText} gin_trgm_ops`),
   ],
+);
+
+/**
+ * 服务器上消失的邮件：保留 7 天，不含正文。服务器只是暂时漏报时，同一个 UID 重新出现后用它恢复，
+ * 见 services/removed-messages.ts
+ */
+export const removedMessages = pgTable(
+  'removed_messages',
+  {
+    folderId: integer()
+      .notNull()
+      .references(() => folders.id, { onDelete: 'cascade' }),
+    uid: bigint({ mode: 'number' }).notNull(),
+    // 原来的 messages.id，恢复时沿用
+    localId: bigint({ mode: 'number' }).notNull(),
+    // 邮件头里的 Message-ID，恢复前核对是不是同一封
+    messageId: text(),
+    threadId: text().notNull(),
+    // 表名 → 原来的行：AI 分析、安全检测和标签
+    data: jsonb().$type<Record<string, Record<string, unknown>[]>>().notNull(),
+    removedAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.folderId, t.uid] })],
+);
+
+export type RemovedMessage = typeof removedMessages.$inferSelect;
+
+// 旧通知、报告中的会话链接在合并后仍可打开。映射始终直接指向当前会话。
+export const threadAliases = pgTable(
+  'thread_aliases',
+  {
+    accountId: integer().notNull().references(() => accounts.id, { onDelete: 'cascade' }),
+    oldId: text().notNull(),
+    threadId: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.oldId, t.accountId] }), index('thread_aliases_target').on(t.accountId, t.threadId)],
 );
 
 export type Account = typeof accounts.$inferSelect;

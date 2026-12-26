@@ -1,0 +1,517 @@
+/*
+ * Wave 2 Mail Reader — 移动端邮件列表、搜索、会话阅读器与安全 HTML 邮件缩放样式
+ * Desktop (>= 1024px) 保持与 styles.css 100% 一致。
+ */
+
+/* ---- 搜索框与语法速查（通用边界 + 触控可见） ---- */
+
+.search-help-wrap {
+  position: relative;
+}
+
+.search-help {
+  max-height: 60dvh;
+  overflow-y: auto;
+  max-width: calc(100vw - 24px);
+  -webkit-overflow-scrolling: touch;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .search-item-remove.ant-btn {
+    visibility: visible;
+  }
+}
+
+.mail-search-box.is-coarse .search-item-remove.ant-btn {
+  visibility: visible;
+}
+
+/* ---- HTML 邮件安全缩放与横滑容器 ---- */
+
+.email-body-root {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.email-scale-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 6px;
+}
+
+.email-scale-pill.ant-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+  background: var(--ant-color-fill-tertiary);
+  transition:
+    background 0.15s,
+    color 0.15s,
+    border-color 0.15s;
+}
+
+.email-scale-pill.ant-btn:hover {
+  color: var(--ant-color-text);
+  border-color: var(--ant-color-border);
+  background: var(--ant-color-fill-secondary);
+}
+
+:root[data-theme='dark'] .email-scale-pill.ant-btn {
+  background: var(--ant-color-fill-secondary);
+}
+
+.email-frame-wrap {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: calc(6px * var(--mh-r));
+}
+
+.email-frame-wrap.is-scrollable {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---- 阅读区单封邮件更多菜单按钮 ---- */
+
+.message-head-more.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: calc(6px * var(--mh-r));
+  color: var(--ant-color-text-secondary);
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.message-head-more.ant-btn:hover {
+  color: var(--ant-color-text);
+  background: var(--mh-nav-hover);
+}
+
+/* ---- AI 搜索结果与摘要卡片通用防溢出 ---- */
+
+.ai-search-intent,
+.ai-search-reason,
+.insight-summary,
+.insight-row-value {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ai-search-tag.ant-tag {
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
+}
+
+/* ---- 移动端阅读器粘性顶栏（.mobile-topbar 在会话详情页自动隐藏） ---- */
+
+.thread-topbar.is-mobile {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  box-sizing: border-box;
+  min-height: calc(48px + var(--sat));
+  padding: var(--sat) 6px 0 4px;
+  border-bottom: 1px solid var(--ant-color-split);
+  background: color-mix(in srgb, var(--ant-color-bg-container) 92%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+  transition: background 0.15s;
+}
+
+:root[data-theme='dark'] .thread-topbar.is-mobile {
+  background: color-mix(in srgb, var(--ant-color-bg-container) 94%, transparent);
+}
+
+:root[data-glass='off'] .thread-topbar.is-mobile {
+  background: var(--ant-color-bg-container);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.thread-topbar.is-mobile .thread-topbar-back.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: calc(10px * var(--mh-r));
+  color: var(--ant-color-text);
+}
+
+.thread-topbar.is-mobile .reader-actions .ant-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: calc(10px * var(--mh-r));
+}
+
+.thread-subject-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 12px 4px 10px;
+  border-bottom: 1px solid var(--ant-color-split);
+}
+
+.thread-subject-title.ant-typography {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 18px;
+  line-height: 1.35;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.thread-subject-count.ant-tag {
+  margin: 0;
+  flex: none;
+}
+
+/* ---- 移动端专属断点 (< 768px) ---- */
+
+@media (max-width: 767px) {
+  .thread-panel,
+  .ai-search-results {
+    box-sizing: border-box;
+    padding-bottom: var(--sab);
+  }
+
+  /* 搜索栏与条件栏 */
+  .mail-search-bar {
+    padding: 8px 12px !important;
+  }
+
+  .mail-conditions-bar {
+    padding: 6px 12px !important;
+  }
+
+  .mail-search.ant-input-affix-wrapper {
+    min-height: 40px;
+    height: auto;
+    padding-inline: 10px 4px;
+  }
+
+  .mail-search .mail-search-ai.ant-btn,
+  .mail-search .mail-search-help.ant-btn {
+    min-width: 34px;
+    height: 34px;
+  }
+
+  .mail-search .mail-search-help.ant-btn {
+    width: 34px;
+  }
+
+  .search-panel {
+    max-height: min(420px, 60dvh);
+  }
+
+  .search-item {
+    min-height: 40px;
+    padding: 6px 8px;
+  }
+
+  .search-item-remove.ant-btn {
+    visibility: visible;
+    min-width: 32px;
+    width: 32px;
+    height: 32px;
+  }
+
+  .search-chip {
+    min-height: 32px;
+    height: auto;
+    padding: 4px 12px;
+    border-radius: 16px;
+  }
+
+  .search-help {
+    width: min(560px, calc(100vw - 56px));
+    padding-bottom: 20px;
+    padding-inline-end: 4px;
+    scrollbar-width: thin;
+    scrollbar-gutter: stable;
+  }
+
+  .search-help::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  .search-help::-webkit-scrollbar-thumb {
+    border-radius: 4px;
+    background: var(--ant-color-border);
+  }
+
+  .search-help-wrap.has-more::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 36px;
+    pointer-events: none;
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      color-mix(in srgb, var(--ant-color-bg-elevated) 82%, transparent) 65%,
+      var(--ant-color-bg-elevated) 100%
+    );
+  }
+
+  .search-help-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .search-help-item {
+    min-height: 36px;
+    padding: 4px 6px;
+  }
+
+  /* 会话列表顶栏与触控目标 */
+  .thread-toolbar {
+    min-height: 46px !important;
+    height: auto !important;
+    padding: 4px 8px 4px 12px !important;
+    gap: 6px !important;
+  }
+
+  .thread-toolbar .ant-checkbox-wrapper {
+    padding: 6px 4px;
+  }
+
+  .thread-toolbar .ant-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 36px;
+    min-height: 36px;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border-radius: calc(8px * var(--mh-r));
+  }
+
+  /* 手机多一个「更多」按钮，窄屏提前切换为纯数字，完整文案保留在 aria-label。 */
+  @container (max-width: 360px) {
+    .thread-selected-label {
+      display: none;
+    }
+    .thread-selected-count {
+      display: inline;
+    }
+  }
+
+  /* 会话列表行：全宽主题 + 独立换行标签区，杜绝 3 字截断与右侧裁切 */
+  .thread-item {
+    gap: 10px;
+    margin: 2px 4px;
+    padding: 10px 10px 10px 8px;
+  }
+
+  .thread-list .thread-item {
+    margin-right: 4px;
+  }
+
+  .thread-item .thread-lead {
+    align-self: flex-start;
+    margin-top: 2px;
+  }
+
+  .thread-item .thread-header {
+    gap: 5px;
+  }
+
+  .thread-item .thread-line-subject {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .thread-item .thread-subject {
+    flex: 1 0 100%;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .thread-item .thread-tags {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    max-height: none;
+    overflow: visible;
+    gap: 4px 6px;
+    max-width: 100%;
+  }
+
+  .thread-item .thread-tags .ant-tag {
+    margin-inline-end: 0;
+  }
+
+  .thread-item .thread-account {
+    max-width: 150px;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  /* AI 搜索结果行 */
+  .ai-search-head {
+    padding: 10px 12px !important;
+  }
+
+  .ai-search-subject-line {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .ai-search-subject-line .thread-subject {
+    flex: 1 0 100% !important;
+    max-width: 100%;
+  }
+
+  .ai-search-results .ant-alert {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  /* 会话阅读器内容区、消息头、收件人、附件与草稿 */
+  .thread-scroll-body {
+    padding: 0 12px calc(20px + var(--sab)) !important;
+  }
+
+  .message-head {
+    padding: 12px 2px;
+  }
+
+  .message-content {
+    padding: 0 0 16px;
+  }
+
+  .message-from-address {
+    margin-top: 2px;
+    max-width: 100%;
+    overflow: hidden;
+  }
+
+  .message-from-address .address-link {
+    max-width: 100%;
+  }
+
+  .message-recipients {
+    margin-top: 3px;
+    line-height: 1.5;
+    overflow-wrap: break-word;
+  }
+
+  .message-recipients .message-recipient-addr {
+    display: inline-block;
+    max-width: 100%;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  .message-recipients .address-link {
+    display: inline;
+    overflow-wrap: break-word;
+    word-break: normal;
+  }
+
+  .message-head-more.ant-btn {
+    min-width: 34px;
+    min-height: 34px;
+    width: 34px;
+    height: 34px;
+    margin-inline-end: -4px;
+  }
+
+  .message-attachment-btn.ant-btn {
+    max-width: 100% !important;
+    min-width: 0;
+    height: auto;
+    min-height: 36px;
+    padding-block: 6px;
+  }
+
+  .message-attachment-btn.ant-btn > span:not(.ant-btn-icon) {
+    min-width: 0;
+  }
+
+  .address-card {
+    width: min(260px, calc(100vw - 48px));
+  }
+
+  .insight-card {
+    padding: 10px 12px;
+  }
+
+  .insight-row {
+    gap: 8px !important;
+  }
+
+  .insight-row-label {
+    width: auto !important;
+    min-width: 56px;
+    max-width: 92px;
+  }
+
+  .remote-blocked {
+    flex-wrap: wrap;
+    padding: 6px 8px 6px 10px;
+  }
+
+  .email-scale-pill.ant-btn {
+    min-height: 30px;
+    padding: 0 12px;
+  }
+
+  /* 移动端下拉菜单边界保护（含子菜单） */
+  .ant-dropdown .ant-dropdown-menu,
+  .ant-dropdown-menu-submenu-popup .ant-dropdown-menu {
+    max-width: calc(100vw - 24px);
+    max-height: 65dvh;
+    overflow-y: auto;
+  }
+}
+
+/* ---- 尊重减弱动态效果与关闭动画设置 ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  .thread-topbar,
+  .email-scale-pill.ant-btn,
+  .message-head-more.ant-btn {
+    transition: none;
+  }
+}
+
+:root[data-motion='off'] .thread-topbar,
+:root[data-motion='off'] .email-scale-pill.ant-btn,
+:root[data-motion='off'] .message-head-more.ant-btn {
+  transition: none !important;
+}
+
+/* 触屏长按用来选中会话：不让系统同时选中文字、弹出「拷贝 / 查询」菜单 */
+@media (hover: none) and (pointer: coarse) {
+  .thread-list .thread-item {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

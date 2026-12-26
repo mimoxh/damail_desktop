@@ -1,15 +1,17 @@
 import { BulbOutlined, DeleteOutlined, EditOutlined, HistoryOutlined, LoadingOutlined, LockOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tabs, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Empty, Flex, Form, Input, Modal, Popconfirm, Space, Switch, Table, Tabs, Tag, Typography } from 'antd';
 import { TableFill } from '../../components/TableFill';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { api, ApiError, type Category, type LabelAdmin, type LabelSuggestion, type LabelSuggestRun, type LabelText } from '../../api';
 import { ColorChoice, labelUrl } from '../../components/Labels';
 import { useCategories, useStats } from '../../hooks/data';
+import { useIsMobile } from '../../hooks/viewport';
 import { intlLocale, LOCALES, pickText, t, useLocale, type I18n, type Locale } from '../../i18n';
 import { fromNow } from '../../lib/format';
 import { categoryQuery } from '../../lib/search';
+import { Tooltip } from '../../components/Tooltip';
 
 type AdminList = { items: LabelAdmin[]; limit: number; colors: string[] };
 type SuggestList = { run: LabelSuggestRun | null; days: number; suggestions: LabelSuggestion[] };
@@ -60,6 +62,7 @@ function LabelModal({
   onSubmit: (v: LabelForm) => Promise<void>;
 }) {
   const locale = useLocale();
+  const isMobile = useIsMobile();
   const [form] = Form.useForm<LabelForm>();
   const [saving, setSaving] = useState(false);
   const [tab, setTab] = useState<Locale>(locale);
@@ -78,6 +81,7 @@ function LabelModal({
       title={title}
       onCancel={onCancel}
       destroyOnHidden
+      styles={{ body: { maxHeight: isMobile ? 'calc(100dvh - 228px - var(--sat) - var(--sab))' : 'calc(100dvh - 200px)', overflowY: 'auto' } }}
       afterOpenChange={(o) => o && setTab(locale)}
       confirmLoading={saving}
       onOk={async () => {
@@ -147,7 +151,7 @@ function LabelModal({
             ),
           }))}
         />
-        <Form.Item name="color" label={t.labels.color}>
+        <Form.Item name="color" label={t.labels.color} className="label-color-field">
           <ColorChoice />
         </Form.Item>
         {withPinned && (
@@ -164,6 +168,7 @@ export function LabelsPage() {
   useLocale();
   const { message, modal } = App.useApp();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const [starting, setStarting] = useState(false);
   const [busy, setBusy] = useState<number | null>(null);
   const [editing, setEditing] = useState<LabelAdmin | 'new' | null>(null);
@@ -314,16 +319,16 @@ export function LabelsPage() {
   })();
 
   return (
-    <div style={{ padding: 24, height: '100%', overflow: 'auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="page-pad settings-flex-page-gap">
       <Flex align="center" justify="space-between" gap={16} wrap>
-        <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+        <div style={{ flex: '1 1 220px', minWidth: 0 }}>
           <Typography.Title level={4} style={{ margin: 0 }}>
             {t.labels.title}
           </Typography.Title>
           <Typography.Text type="secondary">{t.labels.desc}</Typography.Text>
         </div>
-        <Flex vertical align="end" gap={4}>
-          <Space>
+        <Flex vertical align={isMobile ? 'start' : 'end'} gap={4}>
+          <Space wrap>
             <Button icon={<PlusOutlined />} disabled={items.length >= limit} onClick={() => setEditing('new')}>
               {t.labels.createManual}
             </Button>
@@ -416,6 +421,7 @@ export function LabelsPage() {
           { key: 'system', label: t.labels.tabSystem(cats.length) },
         ]}
         tabBarExtraContent={
+          !isMobile &&
           view === 'system' && (
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
               <LockOutlined /> {t.labels.systemReadonly}
@@ -423,6 +429,11 @@ export function LabelsPage() {
           )
         }
       />
+      {isMobile && view === 'system' && (
+        <Typography.Text type="secondary" style={{ fontSize: 12, marginTop: -8 }}>
+          <LockOutlined /> {t.labels.systemReadonly}
+        </Typography.Text>
+      )}
       <TableFill key={view}>
         {(y) =>
           view === 'mine' ? (

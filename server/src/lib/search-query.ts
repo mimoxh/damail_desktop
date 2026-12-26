@@ -1,3 +1,13 @@
+import { L } from '../i18n/context.js';
+import { ActionError } from './action-error.js';
+
+/** 搜索语句的最大长度（字符） */
+export const MAX_QUERY_LENGTH = 2000;
+/** 去重后的最大条件数：关键词、排除词和各种前缀都算。每个条件都要逐封匹配，耗时随条件数线性增长 */
+export const MAX_QUERY_CONDITIONS = 30;
+
+export const queryTooLong = () => L(`搜索语句过长，最多 ${MAX_QUERY_LENGTH} 个字符`, `The search query is too long (max ${MAX_QUERY_LENGTH} characters)`);
+
 /**
  * 解析类 Gmail 搜索语法：
  *   from:alice to:bob subject:发票 account:qq folder:inbox
@@ -65,10 +75,29 @@ function parseDate(value: string, now: Date): Date | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
-/** now 只给测试用，用来固定「今天」 */
+/**
+ * 超过长度或条件数上限时抛出 400，不截断。重复的条件只算一次、只留一个（匹配都不区分大小写）。
+ * now 只给测试用，用来固定「今天」。
+ */
 export function parseSearchQuery(input: string | undefined | null, now = new Date()): ParsedQuery {
   const q: ParsedQuery = { terms: [], excludes: [], from: [], to: [], subject: [], account: [], folder: [], category: [], priority: [], label: [], notLabel: [] };
   if (!input) return q;
+  if (input.length > MAX_QUERY_LENGTH) throw new ActionError(queryTooLong());
+  const seen = new Set<string>();
+  /** 登记一个条件，已经有同样的就返回 false */
+  const add = (kind: string, value: string) => {
+    const id = `${kind}:${value.toLowerCase()}`;
+    if (seen.has(id)) return false;
+    seen.add(id);
+    if (seen.size > MAX_QUERY_CONDITIONS)
+      throw new ActionError(
+        L(
+          `搜索条件过多，最多 ${MAX_QUERY_CONDITIONS} 个。要搜索一整句话，请加上引号`,
+          `Too many search conditions (max ${MAX_QUERY_CONDITIONS}). To search for a whole sentence, put it in quotes`,
+        ),
+      );
+    return true;
+  };
   for (const m of input.matchAll(TOKEN)) {
     const negate = m[1] === '-';
     const key = m[2]?.toLowerCase();
@@ -80,17 +109,19 @@ export function parseSearchQuery(input: string | undefined | null, now = new Dat
       case 'subject':
       case 'account':
       case 'folder':
-        q[key].push(value);
+        if (add(key, value)) q[key].push(value);
         break;
       case 'category':
       case 'priority':
-        q[key].push(value.toLowerCase());
+        if (add(key, value)) q[key].push(value.toLowerCase());
         break;
       case 'label':
-        (negate ? q.notLabel : q.label).push(value);
+        if (add(negate ? '-label' : 'label', value)) (negate ? q.notLabel : q.label).push(value);
         break;
       case 'is': {
         const v = value.toLowerCase();
+        // 同类条件以最后一个为准，重复的也要处理
+        add(negate ? '-is' : 'is', v);
         if (v === 'unread') q.isUnread = !negate;
         else if (v === 'read') q.isUnread = negate;
         else if (v === 'starred' || v === 'flagged') q.isStarred = !negate;
@@ -100,20 +131,23 @@ export function parseSearchQuery(input: string | undefined | null, now = new Dat
         break;
       }
       case 'has':
+        add(negate ? '-has' : 'has', value);
         if (/^attachments?$/i.test(value)) q.hasAttachment = !negate;
         else if (/^codes?$/i.test(value)) q.hasCode = !negate;
         break;
       case 'after':
       case 'since':
+        add('after', value);
         q.after = parseDate(value, now) ?? q.after;
         break;
       case 'before':
+        add('before', value);
         q.before = parseDate(value, now) ?? q.before;
         break;
       default: {
         // 未知前缀按普通关键词处理（例如时间 10:30）
         const term = key ? `${m[2]}:${value}` : value;
-        (negate ? q.excludes : q.terms).push(term);
+        if (add(negate ? '-' : '', term)) (negate ? q.excludes : q.terms).push(term);
       }
     }
   }

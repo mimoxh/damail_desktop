@@ -1,7 +1,17 @@
 **/node_modules
 **/dist
 **/data
-.env
+**/.env*
+deploy
 .claude
 *.log
 website
+
+# 只给版本脚本提供读取标签和提交所需的 Git 数据，排除本地配置、日志和钩子
+.git/*
+!.git/HEAD
+!.git/packed-refs
+!.git/refs/heads
+!.git/refs/tags
+!.git/objects
+!.git/shallow

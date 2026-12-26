@@ -1,6 +1,6 @@
 type Field = { label: string; placeholder?: string; extra?: string };
 type TypeText = { label: string; desc: string; steps: string[]; fields: Record<string, Field> };
-type Types = Record<'bark' | 'wecom' | 'dingtalk' | 'feishu' | 'telegram' | 'webhook', TypeText>;
+type Types = Record<'bark' | 'wecom' | 'dingtalk' | 'feishu' | 'telegram' | 'webhook' | 'webpush', TypeText>;
 
 // 步骤里 **文字** 加粗、`文字` 显示为代码
 const zhTypes: Types = {
@@ -63,6 +63,16 @@ const zhTypes: Types = {
       url: { label: 'URL', placeholder: 'https://example.com/hooks/damail' },
       secret: { label: '签名密钥', extra: '用来校验请求来自 DaMail，可以留空' },
     },
+  },
+  webpush: {
+    label: 'Web Push',
+    desc: '推送到通过 UnifiedPush 注册的设备',
+    steps: [
+      '由支持 UnifiedPush 的客户端自动注册，不需要手动填写',
+      '这里可以修改名称、订阅事件和启用状态，也可以发送测试',
+      '推送服务返回 404 / 410（应用已卸载或取消订阅）时，渠道会被自动删除',
+    ],
+    fields: {},
   },
 };
 
@@ -134,6 +144,16 @@ const enTypes: Types = {
       url: { label: 'URL', placeholder: 'https://example.com/hooks/damail' },
       secret: { label: 'Signing secret', extra: 'Lets you verify requests come from DaMail. Optional' },
     },
+  },
+  webpush: {
+    label: 'Web Push',
+    desc: 'Push to devices registered via UnifiedPush',
+    steps: [
+      'Registered automatically by clients that support UnifiedPush; nothing to enter',
+      'You can change the name, events and enabled state here, and send a test',
+      'When the push service answers 404 / 410 (app uninstalled or unsubscribed), the channel is deleted automatically',
+    ],
+    fields: {},
   },
 };
 

@@ -3,12 +3,14 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { Hono } from 'hono';
+import { detectMimeType } from 'nodemailer/lib/mime-funcs';
 import { z } from 'zod';
 import { actorOf, requireAuth, type AppEnv, type AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { channels, type Draft } from '../db/schema.js';
 import { CATEGORIES } from '../services/ai.js';
+import { AiBudgetExceeded } from '../services/ai-budget.js';
 import { addIgnored, listContacts, listIgnored, removeIgnored } from '../services/contacts.js';
 import {
   assertRuleScope,
@@ -21,11 +23,14 @@ import {
   testRule,
   updateRule,
 } from '../services/rules.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { audit, auditToolCall } from '../lib/audit.js';
+import { MAX_QUERY_CONDITIONS, MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
 import { moveMessages, setFlags, setReplyDismissed } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
 import { listSubscriptions, unsubscribe } from '../services/subscriptions.js';
 import {
+  addAttachment,
   cancelDraft,
   composeText,
   createDraft,
@@ -33,6 +38,7 @@ import {
   getDraft,
   listDrafts,
   queueDraft,
+  removeAttachment,
   submitDraft,
   updateDraft,
 } from '../services/drafts.js';
@@ -88,6 +94,7 @@ function instructionsFor(scopes: string[], oauth = false) {
   if (scopes.includes('draft')) {
     lines.push(
       L('- 回复 / 转发：用 create_draft（mode=reply|replyAll|forward 并传 source_message_id）生成草稿，收件人、主题、引用原文和会话头会自动填好，只需写 body。需要等对方答复时可以传 follow_up_days，发出后这么多天没回复会提醒用户。', '- Reply / forward: use create_draft (mode=reply|replyAll|forward with source_message_id). Recipients, subject, quoted original and thread headers are filled in automatically; only write the body. If a reply is expected, pass follow_up_days to remind the user when none arrives within that many days.'),
+      L('- 附件：先建草稿，再用 add_attachment 逐个添加。要附上已有邮件里的附件时传 message_id 和 attachment_index，不用先读出内容；只附用户要求发送的文件。', '- Attachments: create the draft first, then call add_attachment once per file. To reuse an attachment from an existing email, pass message_id and attachment_index instead of reading its content. Only attach files the user asked to send.'),
       scopes.includes('send')
         ? L(`- 发送：send_draft 会在 ${config.sendDelaySec} 秒后发出，期间可用 cancel_send 撤销。除非用户明确要求直接发送，否则优先用 request_send 交给用户审批。`, `- Sending: send_draft sends after ${config.sendDelaySec} seconds and can be undone with cancel_send in the meantime. Unless the user explicitly asks to send directly, prefer request_send so the user approves it.`)
         : L('- 发送：当前 API Key 没有直接发信权限，请用 request_send 提交，用户在 DaMail 网页上确认后才会发出。', '- Sending: this API key cannot send directly. Use request_send; the email goes out only after the user confirms it on the DaMail web app.'),
@@ -124,7 +131,7 @@ function draftForAgent(d: Draft, withText = false) {
     body: d.body,
     includeQuote: d.includeQuote,
     followUpDays: d.followUpDays,
-    attachments: d.attachments.map((a) => ({ filename: a.filename, size: a.size })),
+    attachments: d.attachments.map((a, index) => ({ index, filename: a.filename, contentType: a.contentType, size: a.size })),
     note: d.note,
     error: d.error,
     sendAt: d.sendAt,
@@ -137,9 +144,16 @@ async function attempt<T>(fn: () => Promise<T>) {
   try {
     return json(await fn());
   } catch (err) {
-    return error((err as Error).message);
+    if (err instanceof AiBudgetExceeded) {
+      const hint = L('请先征得用户明确同意，再仅为本次调用传入 confirm_budget=true。', 'Ask the user for explicit approval before retrying with confirm_budget=true for this call only.');
+      return error(`ai_budget_exceeded: ${err.message} ${hint}`);
+    }
+    return error(errorMessage(err));
   }
 }
+
+const confirmBudget = () =>
+  z.boolean().optional().describe(L('仅在预算用尽且用户明确同意本次额外费用后传 true，不可自动确认', 'Set true only after the user explicitly approves extra charges for this call when the budget is exhausted. Never confirm automatically.'));
 
 const addresses = () =>
   z.array(z.string()).optional().describe(L('收件人列表，如 ["张三 <a@b.com>", "c@d.com"]', 'Recipients, e.g. ["Jane Doe <a@b.com>", "c@d.com"]'));
@@ -182,6 +196,46 @@ function forAgent(m: MessageDetail, includeHtml = false) {
   };
 }
 
+/** 严格校验：Buffer.from 会忽略非法字符，内容残缺时不报错 */
+function decodeBase64(value: string) {
+  const data = value.replace(/\s+/g, '');
+  if (!data || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+    throw new Error(L('content_base64 不是有效的 Base64 内容', 'content_base64 is not valid Base64'));
+  }
+  return Buffer.from(data, 'base64');
+}
+
+type AttachmentInput = {
+  filename?: string;
+  content_type?: string;
+  content_base64?: string;
+  text?: string;
+  message_id?: number;
+  attachment_index?: number;
+};
+
+/** 附件内容有三种来源，必须且只能传一种 */
+async function attachmentFile(auth: AuthContext, a: AttachmentInput) {
+  const fromMessage = a.message_id !== undefined || a.attachment_index !== undefined;
+  if ([a.content_base64 !== undefined, a.text !== undefined, fromMessage].filter(Boolean).length !== 1) {
+    throw new Error(
+      L('content_base64、text、message_id + attachment_index 三种来源必须且只能传一种', 'Pass exactly one source: content_base64, text, or message_id + attachment_index'),
+    );
+  }
+  if (fromMessage) {
+    if (a.message_id === undefined || a.attachment_index === undefined) {
+      throw new Error(L('message_id 和 attachment_index 要一起传', 'message_id and attachment_index must be passed together'));
+    }
+    const att = await getAttachment(auth.scope, a.message_id, a.attachment_index);
+    if (!att) throw new Error(L('附件不存在或无权访问', 'Attachment does not exist or is not accessible'));
+    return { name: a.filename ?? att.filename, type: a.content_type ?? att.contentType, content: att.content };
+  }
+  if (!a.filename) throw new Error(L('需要提供 filename', 'filename is required'));
+  const content = a.text !== undefined ? Buffer.from(a.text, 'utf8') : decodeBase64(a.content_base64!);
+  if (!content.length) throw new Error(L('附件内容为空', 'The attachment is empty'));
+  return { name: a.filename, type: a.content_type ?? detectMimeType(a.filename), content };
+}
+
 const TEXT_TYPES = /^(text\/|application\/(json|xml|csv|javascript))/i;
 
 /** 所有 OAuth 可申请的工具对应的内部权限：OAuth 连接时全部可见，便于客户端按需逐步授权 */
@@ -218,19 +272,22 @@ function guardTools(server: McpServer, auth: AuthContext) {
       (allowed: () => boolean, denied: () => ToolResult) =>
       async (...args: unknown[]) => {
         const input = cfg.inputSchema ? args[0] : undefined;
-        if (!allowed()) {
-          const res = denied();
-          auditToolCall(name, input, { error: res.content[0]?.text, status: 403 });
-          return res;
-        }
-        try {
-          const res = (await cb(...args)) as { isError?: boolean; content?: { type: string; text?: string }[] } | undefined;
-          auditToolCall(name, input, res?.isError ? { error: res.content?.find((x) => x.type === 'text')?.text, status: 400 } : { status: 200 });
-          return res;
-        } catch (err) {
-          auditToolCall(name, input, { error: (err as Error).message, status: 500 });
-          throw err;
-        }
+        const { requestId } = args.at(-1) as { requestId?: string | number };
+        return auditToolCall(name, input, requestId, async (record) => {
+          if (!allowed()) {
+            const res = denied();
+            record({ error: res.content[0]?.text, status: 403 });
+            return res;
+          }
+          try {
+            const res = (await cb(...args)) as { isError?: boolean; content?: { type: string; text?: string }[] } | undefined;
+            record(res?.isError ? { error: res.content?.find((x) => x.type === 'text')?.text, status: 400 } : { status: 200 });
+            return res;
+          } catch (err) {
+            record({ error: errorMessage(err), status: 500 });
+            throw err;
+          }
+        });
       };
     if (auth.kind === 'oauth') {
       const need = OAUTH_TOOL_SCOPES[name];
@@ -295,27 +352,29 @@ export function createMcpServer(auth: AuthContext) {
       inputSchema: {
         query: z.string().min(1).max(500).describe(L('自然语言描述', 'Natural language description')),
         limit: z.number().int().min(1).max(50).optional().describe(L('最多返回条数，默认 10', 'Maximum results, default 10')),
+        confirm_budget: confirmBudget(),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
-    async ({ query, limit }) => {
-      const res = await semanticSearch(scope, query, { limit: limit ?? 10 });
-      return json({
-        understood: res.intent,
-        filters: res.filters,
-        keywords: res.keywords,
-        items: res.items.map((m) => ({
-          id: m.id,
-          threadId: m.threadId,
-          account: m.accountEmail,
-          subject: m.subject,
-          from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
-          date: m.date,
-          reason: m.reason,
-          summary: m.summary,
-        })),
-      });
-    },
+    async ({ query, limit, confirm_budget }) =>
+      attempt(async () => {
+        const res = await semanticSearch(scope, query, { limit: limit ?? 10, budgetConfirmed: confirm_budget });
+        return {
+          understood: res.intent,
+          filters: res.filters,
+          keywords: res.keywords,
+          items: res.items.map((m) => ({
+            id: m.id,
+            threadId: m.threadId,
+            account: m.accountEmail,
+            subject: m.subject,
+            from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
+            date: m.date,
+            reason: m.reason,
+            summary: m.summary,
+          })),
+        };
+      }),
   );
 
   server.registerTool(
@@ -323,35 +382,36 @@ export function createMcpServer(auth: AuthContext) {
     {
       title: L('搜索邮件', 'Search emails'),
       description:
-        L('在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法；为空时返回最新邮件。', 'Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more; empty returns the latest mail.'),
+        L(`在所有已同步邮箱中搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder: is:unread is:starred has:attachment after: before: 等语法，最多 ${MAX_QUERY_CONDITIONS} 个条件；为空时返回最新邮件。`, `Search emails across all synced mailboxes, newest first, returning summaries. query supports from: to: subject: account: folder: is:unread is:starred has:attachment after: before: and more, up to ${MAX_QUERY_CONDITIONS} conditions; empty returns the latest mail.`),
       inputSchema: {
-        query: z.string().optional().describe(L('搜索语句，例如 "from:amazon is:unread after:2026-10-01 发票"', 'Search query, e.g. "from:amazon is:unread after:2026-10-01 invoice"')),
+        query: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional().describe(L('搜索语句，例如 "from:amazon is:unread after:2026-10-01 发票"', 'Search query, e.g. "from:amazon is:unread after:2026-10-01 invoice"')),
         account_id: z.number().int().optional().describe(L('只搜索某个账户', 'Only search this account')),
         limit: z.number().int().min(1).max(50).optional().describe(L('返回条数，默认 20', 'Number of results, default 20')),
-        cursor: z.string().optional().describe(L('翻页游标，来自上一次结果的 nextCursor', 'Pagination cursor from the previous result\'s nextCursor')),
+        cursor: z.string().max(200).optional().describe(L('翻页游标，来自上一次结果的 nextCursor', 'Pagination cursor from the previous result\'s nextCursor')),
       },
       annotations: readOnly,
     },
-    async ({ query, account_id, limit, cursor }) => {
-      const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor });
-      return json({
-        items: res.items.map((m) => ({
-          id: m.id,
-          threadId: m.threadId,
-          account: m.accountEmail,
-          folder: m.folder,
-          subject: m.subject,
-          from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
-          date: m.date,
-          snippet: m.snippet,
-          seen: m.seen,
-          flagged: m.flagged,
-          hasAttachments: m.hasAttachments,
-          ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
-        })),
-        nextCursor: res.nextCursor,
-      });
-    },
+    async ({ query, account_id, limit, cursor }) =>
+      attempt(async () => {
+        const res = await searchMessages({ scope, q: query, accountId: account_id, limit: limit ?? 20, cursor });
+        return {
+          items: res.items.map((m) => ({
+            id: m.id,
+            threadId: m.threadId,
+            account: m.accountEmail,
+            folder: m.folder,
+            subject: m.subject,
+            from: m.fromName ? `${m.fromName} <${m.fromAddress}>` : m.fromAddress,
+            date: m.date,
+            snippet: m.snippet,
+            seen: m.seen,
+            flagged: m.flagged,
+            hasAttachments: m.hasAttachments,
+            ...(m.category ? { category: m.category, priority: m.priority, summary: m.summary } : {}),
+          })),
+          nextCursor: res.nextCursor,
+        };
+      }),
   );
 
   server.registerTool(
@@ -376,7 +436,7 @@ export function createMcpServer(auth: AuthContext) {
     {
       title: L('读取会话', 'Read thread'),
       description: L('读取整个邮件会话（含往来回复），按时间正序。', 'Read a whole email thread (including replies), oldest first.'),
-      inputSchema: { thread_id: z.string().describe(L('会话 ID（threadId）', 'Thread ID (threadId)')) },
+      inputSchema: { thread_id: z.string().max(2000).describe(L('会话 ID（threadId）', 'Thread ID (threadId)')) },
       annotations: readOnly,
     },
     async ({ thread_id }) => {
@@ -510,12 +570,13 @@ export function createMcpServer(auth: AuthContext) {
       inputSchema: {
         id: z.number().int().describe(L('邮件 ID', 'Email ID')),
         force: z.boolean().optional().describe(L('忽略已有译文重新翻译', 'Ignore the saved translation and translate again')),
+        confirm_budget: confirmBudget(),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
     },
-    async ({ id, force }) =>
+    async ({ id, force, confirm_budget }) =>
       attempt(async () => {
-        const t = await translateMessage(scope, id, { force });
+        const t = await translateMessage(scope, id, { force, budgetConfirmed: confirm_budget });
         if (!t) throw new Error(L('邮件不存在', 'Email does not exist'));
         const body = t.body.length > MAX_BODY_CHARS ? L(`${t.body.slice(0, MAX_BODY_CHARS)}\n…[译文过长已截断]`, `${t.body.slice(0, MAX_BODY_CHARS)}\n…[translation truncated]`) : t.body;
         return { id, language: t.language, subject: t.subject, body, model: t.model };
@@ -696,11 +757,52 @@ function registerDraftTools(server: McpServer, auth: AuthContext, visible: strin
   );
 
   server.registerTool(
+    'add_attachment',
+    {
+      title: L('添加附件', 'Add attachment'),
+      description: L(
+        `给草稿添加一个附件，多个文件分多次调用。内容三选一：content_base64（任意文件）、text（文本文件）、message_id + attachment_index（直接复制已有邮件里的附件，不用传内容）。单次请求不能超过 16 MB，Base64 编码后约合 11 MB 的文件；草稿附件总大小不能超过 ${config.maxAttachmentBytes / 1024 / 1024} MB。`,
+        `Add one attachment to a draft; call once per file. Pass exactly one source: content_base64 (any file), text (text files), or message_id + attachment_index (copies an attachment from an existing email without passing its content). A request cannot exceed 16 MB, about an 11 MB file once Base64-encoded; a draft's attachments cannot exceed ${config.maxAttachmentBytes / 1024 / 1024} MB in total.`,
+      ),
+      inputSchema: {
+        id: z.number().int().describe(L('草稿 ID', 'Draft ID')),
+        filename: z.string().trim().min(1).max(255).regex(/^[^\x00-\x1f\x7f]+$/).optional().describe(L('文件名，包含扩展名；复制邮件附件时默认用原文件名', 'File name with extension; defaults to the original name when copying from an email')),
+        content_type: z
+          .string()
+          .regex(/^[\w.+-]+\/[\w.+-]+$/)
+          .max(255)
+          .optional()
+          .describe(L('MIME 类型，不填时按扩展名识别', 'MIME type; detected from the extension when omitted')),
+        content_base64: z.string().optional().describe(L('文件内容的标准 Base64 编码，不带 data: 前缀', 'File content as standard Base64, without a data: prefix')),
+        text: z.string().optional().describe(L('文本文件的内容，按 UTF-8 保存', 'Content of a text file, saved as UTF-8')),
+        message_id: z.number().int().optional().describe(L('附件所在的邮件 ID', 'ID of the email that has the attachment')),
+        attachment_index: z.number().int().min(0).optional().describe(L('附件序号（get_email 返回的 attachments[].index）', 'Attachment index (attachments[].index from get_email)')),
+      },
+      annotations: write,
+    },
+    async ({ id, ...a }) => attempt(async () => draftForAgent(await addAttachment(auth, id, await attachmentFile(auth, a)))),
+  );
+
+  server.registerTool(
+    'remove_attachment',
+    {
+      title: L('移除附件', 'Remove attachment'),
+      description: L('移除草稿里的一个附件。移除后其余附件的序号会变，以返回结果为准。', 'Remove one attachment from a draft. The remaining indexes shift; use the ones in the result.'),
+      inputSchema: {
+        id: z.number().int().describe(L('草稿 ID', 'Draft ID')),
+        index: z.number().int().min(0).describe(L('附件序号（get_draft 返回的 attachments[].index）', 'Attachment index (attachments[].index from get_draft)')),
+      },
+      annotations: write,
+    },
+    async ({ id, index }) => attempt(async () => draftForAgent(await removeAttachment(auth, id, index))),
+  );
+
+  server.registerTool(
     'request_send',
     {
       title: L('提交发送审批', 'Submit for approval'),
       description: L('把草稿提交给用户审批，用户在 DaMail 网页上确认后才会发出。', 'Submit a draft for the user to approve; it is sent only after the user confirms on the DaMail web app.'),
-      inputSchema: { id: z.number().int(), note: z.string().optional().describe(L('给用户的说明，例如为什么要发这封邮件', 'A note for the user, e.g. why this email should be sent')) },
+      inputSchema: { id: z.number().int(), note: z.string().max(2000).optional().describe(L('给用户的说明，例如为什么要发这封邮件', 'A note for the user, e.g. why this email should be sent')) },
       annotations: write,
     },
     async ({ id, note }) =>
@@ -1069,6 +1171,10 @@ async function missingToolScopes(req: Request, auth: AuthContext): Promise<OAuth
 
 /** 无状态 Streamable HTTP：每个请求独立创建 server + transport */
 export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: true })).all('/', async (c) => {
+  // 无状态 Streamable HTTP 只接受 POST，避免 GET 建立的独立 SSE 流随请求结束立即关闭。
+  if (c.req.method !== 'POST') {
+    return c.body(null, 405, { Allow: 'POST' });
+  }
   const auth = c.var.auth;
   if (auth.kind === 'oauth' && config.mcpOAuth.scopeChallenge === 'http') {
     const missing = await missingToolScopes(c.req.raw, auth);
@@ -1077,9 +1183,21 @@ export const mcpRoutes = new Hono<AppEnv>().use(requireAuth('read', { oauth: tru
       return c.json({ error: 'insufficient_scope', scope: missing.join(' '), resource_metadata: resourceMetadataUrl() }, 403);
     }
   }
-  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+    // SDK 默认只收 4 MB
+    maxRequestBodySize: config.maxMcpRequestBytes,
+  });
   const server = createMcpServer(auth);
   await server.connect(transport);
+  // 取消消息只可能针对同一批里的调用（每个请求独立的 server）。SDK 取消后不再回复，整个请求会一直挂着、
+  // 审计也写不出来，而工具照样会执行，所以忽略它，正常返回结果（协议允许忽略）
+  const onmessage = transport.onmessage;
+  transport.onmessage = (msg, extra) => {
+    if ('method' in msg && msg.method === 'notifications/cancelled') return;
+    onmessage?.(msg, extra);
+  };
   try {
     return await transport.handleRequest(c.req.raw);
   } finally {

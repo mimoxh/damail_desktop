@@ -5,20 +5,20 @@ description: Environment variables
 
 Most settings live in the web app (mailboxes, models, rules, notification channels, OAuth). Environment variables only cover what the server needs to start.
 
-With the repository's `docker-compose.yml`, put these in the `.env` file next to it.
+With the repository's `docker-compose.yml`, put these in the `.env` file next to it. If you don't use Docker, see [Install without Docker](/docs/manual-install/#3-configure).
 
 ## Basics
 
 | Variable | Default | Description |
 |---|---|---|
-| `MASTER_KEY` | — | **Required.** 32-byte key (`openssl rand -hex 32`) that encrypts mailbox credentials and signs sessions. Back it up |
+| `MASTER_KEY` | — | **Required.** 32-byte key (`openssl rand -hex 32`) that encrypts mailbox credentials and signs sessions. Back it up. It does not encrypt mail content; see [Data encryption](/docs/quick-start/#data-encryption) |
 | `POSTGRES_PASSWORD` | `damail` | Password for the bundled PostgreSQL |
 | `PUBLIC_URL` | `http://localhost:8787` | Public URL, used for OAuth callbacks and the MCP address |
 | `COOKIE_SECURE` | `false` | Set to `true` when served over HTTPS |
 | `DAMAIL_BIND` | `127.0.0.1` | Address Compose binds the port to. Set `0.0.0.0` to serve directly without a reverse proxy |
 | `DAMAIL_PORT` | `8787` | Host port Compose maps to |
 | `DAMAIL_VERSION` | `latest` | Image version, e.g. `v0.2.0` |
-| `DATABASE_URL` | — | Your own PostgreSQL instead of the bundled one (needs the `pg_trgm` extension) |
+| `DATABASE_URL` | — | Your own PostgreSQL instead of the bundled one (15 or later, with the `pg_trgm` extension) |
 
 ## Sync and sending
 
@@ -27,6 +27,7 @@ With the repository's `docker-compose.yml`, put these in the `.env` file next to
 | `POLL_INTERVAL_SEC` | `300` | Default polling interval in seconds, adjustable per mailbox. Inboxes use IDLE and poll as a fallback |
 | `MAX_MESSAGE_MB` | `30` | Background preview threshold; larger messages sync 2 MB initially and are fetched in full and cached when read or downloaded |
 | `SEND_DELAY_SEC` | `10` | Delay after clicking send, during which you can undo |
+| `SEARCH_TIMEOUT_SEC` | `15` | Longest a single search may run in the database, in seconds, before it's canceled; `0` means no limit |
 | `MAX_ATTACHMENT_MB` | `25` | Total attachment size limit when composing |
 | `ALLOW_PRIVATE_WEBHOOKS` | `false` | Allow notification channels to post to private network addresses (e.g. a self-hosted n8n) |
 

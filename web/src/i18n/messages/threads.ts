@@ -1,4 +1,17 @@
 const zh = {
+  individual: {
+    deleteForeverTitle: (n: number) => `彻底删除 ${n} 封邮件？`,
+    select: '选择这封邮件',
+    selectAll: '全选已加载的邮件',
+    selected: (n: number) => `已选 ${n} 封邮件`,
+    loaded: (n: number) => `已加载 ${n} 封邮件`,
+    total: (n: number) => `共 ${n} 封邮件`,
+    noUnread: '没有未读邮件',
+    ctx: {
+      labelAdded: (name: string, n: number) => `已给 ${n} 封邮件加上「${name}」`,
+      labelRemoved: (name: string, n: number) => `已从 ${n} 封邮件去掉「${name}」`,
+    },
+  },
   batchDone: {
     read: '已标为已读',
     unread: '已标为未读',
@@ -45,6 +58,7 @@ const zh = {
   star: '加星标',
   unstar: '取消星标',
   deselectEsc: '取消选择（Esc）',
+  moreActions: '更多操作',
   loaded: (n: number) => `已加载 ${n} 个会话`,
   total: (n: number) => `共 ${n} 个会话`,
   dragHint: '按住鼠标拖动或按住 Shift 可连续选择',
@@ -58,9 +72,29 @@ const zh = {
   noWaiting: '没有在等的回复',
   waitingHelp: '你发出的邮件在提问或由你发起、对方超过两天（或比平时慢 3 倍）还没回，就会出现在这里。也可以在邮件详情里设跟进提醒。',
   empty: '这里还没有邮件',
+  olderOnly: (n: number, days: number) => `服务器上有 ${n} 封更早的邮件，不在最近 ${days} 天的同步范围内，没有下载。`,
+  adjustRange: '调整同步范围',
+  archiveOff: (names: string[]) =>
+    `${names.length > 2 ? `${names[0]} 等 ${names.length} 个邮箱` : `${names.join('、')} `}没有开启归档同步，这里的邮件可能不全`,
+  archiveEnable: '开启同步',
+  archiveEnabled: '已开启，正在下载归档邮件',
+  noArchived: '还没有已归档的邮件',
 };
 
 const en: typeof zh = {
+  individual: {
+    deleteForeverTitle: (n: number) => `Permanently delete ${n} ${n === 1 ? 'email' : 'emails'}?`,
+    select: 'Select this email',
+    selectAll: 'Select all loaded emails',
+    selected: (n: number) => `${n} selected`,
+    loaded: (n: number) => `${n} loaded`,
+    total: (n: number) => `${n} ${n === 1 ? 'email' : 'emails'}`,
+    noUnread: 'No unread emails',
+    ctx: {
+      labelAdded: (name: string, n: number) => `Added "${name}" to ${n} ${n === 1 ? 'email' : 'emails'}`,
+      labelRemoved: (name: string, n: number) => `Removed "${name}" from ${n} ${n === 1 ? 'email' : 'emails'}`,
+    },
+  },
   batchDone: {
     read: 'Marked as read',
     unread: 'Marked as unread',
@@ -107,6 +141,7 @@ const en: typeof zh = {
   star: 'Star',
   unstar: 'Unstar',
   deselectEsc: 'Clear selection (Esc)',
+  moreActions: 'More actions',
   loaded: (n: number) => `${n} loaded`,
   total: (n: number) => `${n} ${n === 1 ? 'conversation' : 'conversations'}`,
   dragHint: 'Drag or hold Shift to select a range',
@@ -121,6 +156,14 @@ const en: typeof zh = {
   waitingHelp:
     "Mail you sent that asks a question or starts a conversation shows up here when there's no reply after two days (or 3× slower than usual). You can also set a follow-up reminder from an email.",
   empty: 'No mail here yet',
+  olderOnly: (n: number, days: number) =>
+    `The server has ${n} older ${n === 1 ? 'email' : 'emails'} outside the ${days}-day history range, so ${n === 1 ? 'it was' : 'they were'} not downloaded.`,
+  adjustRange: 'Change range',
+  archiveOff: (names: string[]) =>
+    `Archive sync is off for ${names.length > 2 ? `${names[0]} and ${names.length - 1} more mailboxes` : names.join(', ')}, so some mail may be missing here`,
+  archiveEnable: 'Turn on sync',
+  archiveEnabled: 'Sync is on; downloading archived mail',
+  noArchived: 'No archived mail yet',
 };
 
 export default { zh, en };

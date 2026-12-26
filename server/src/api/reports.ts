@@ -2,10 +2,12 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { z } from 'zod';
 import { requireAuth, requireScope, requireSession, type AppEnv } from '../auth/index.js';
+import { AiBudgetExceeded } from '../services/ai-budget.js';
 import { ActionError } from '../services/actions.js';
 import { ANALYTICS_RANGES, getAnalytics, type AnalyticsRange } from '../services/analytics.js';
 import { deleteReport, generateReport, getReport, getReportSettings, listReports, saveReportSettings } from '../services/reports.js';
 import { L } from '../i18n/index.js';
+import { errorMessage } from '../lib/db-errors.js';
 
 const kindParam = z.enum(['daily', 'weekly']).optional();
 
@@ -62,9 +64,12 @@ export const reportsAdminRoutes = new Hono<AppEnv>()
     const { kind, date } = generateInput.parse(await c.req.json());
     try {
       // 按本地时区解析日期，取当天中午避免夏令时边界
-      return c.json(await generateReport(kind, date ? new Date(`${date}T12:00:00`) : undefined));
+      return c.json(await generateReport(kind, date ? new Date(`${date}T12:00:00`) : undefined, {
+        budgetConfirmed: c.req.header('X-DaMail-AI-Budget') === 'confirm',
+      }));
     } catch (err) {
-      throw new ActionError((err as Error).message);
+      if (err instanceof AiBudgetExceeded) throw err;
+      throw new ActionError(errorMessage(err));
     }
   })
   .delete('/reports/:id', async (c) => {

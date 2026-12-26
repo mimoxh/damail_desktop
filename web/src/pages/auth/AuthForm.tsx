@@ -11,6 +11,7 @@ import {
 } from '@ant-design/icons';
 import { Button, Form, Input, Segmented } from 'antd';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useIsCoarsePointer } from '../../hooks/viewport';
 import { LOCALES, setLocale, t, useLocale, type Locale } from '../../i18n';
 import { fmtLeft, type AuthMode, type AuthSubmit, type ErrorKind } from './useAuthSubmit';
 
@@ -81,13 +82,18 @@ function AuthAlert({ auth, mode }: { auth: AuthSubmit; mode: AuthMode }) {
 type Props = {
   auth: AuthSubmit;
   mode: AuthMode;
-  /** 标题上方的 Logo（窄屏左侧介绍隐藏时显示） */
-  logo?: ReactNode;
+  /** 窄屏单栏：标题上方显示大图标，输入框改成独立的圆角框，标签只留给读屏软件（提示文字已经说明） */
+  compact?: boolean;
 };
 
 /** 登录表单：标题、错误提示、用户名密码、提交按钮和加载进度条 */
-export function AuthForm({ auth, mode, logo }: Props) {
+export function AuthForm({ auth, mode, compact = false }: Props) {
   const setup = mode === 'setup';
+  // 触屏上不自动聚焦：一打开就弹键盘会盖住半个页面
+  const isCoarsePointer = useIsCoarsePointer();
+  const inputVariant = compact ? 'outlined' : 'underlined';
+  const passwordHint = setup ? t.auth.setupPasswordPlaceholder : t.auth.passwordPlaceholder;
+  const passwordPlaceholder = !compact ? passwordHint : setup ? `${t.auth.password} · ${passwordHint}` : t.auth.password;
   const shakeRef = useRef<HTMLDivElement>(null);
   const [caps, setCaps] = useState(false);
 
@@ -125,7 +131,7 @@ export function AuthForm({ auth, mode, logo }: Props) {
 
   return (
     <div ref={shakeRef} className="auth-form auth-enter-form" data-phase={auth.phase}>
-      {logo}
+      {compact && <LogoMark />}
       <h2 className="auth-title">{setup ? t.auth.setupTitle : t.auth.welcome}</h2>
       <p className="auth-subtitle">{setup ? t.auth.setupHint : t.auth.welcomeSub}</p>
 
@@ -138,7 +144,17 @@ export function AuthForm({ auth, mode, logo }: Props) {
           rules={[{ required: true, message: t.auth.usernameRequired }]}
           validateStatus={wrong ? 'error' : undefined}
         >
-          <Input variant="underlined" prefix={<UserOutlined />} placeholder={t.auth.usernamePlaceholder} autoComplete="username" autoFocus />
+          <Input
+            variant={inputVariant}
+            prefix={<UserOutlined />}
+            placeholder={compact ? t.auth.username : t.auth.usernamePlaceholder}
+            autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="next"
+            autoFocus={!isCoarsePointer}
+          />
         </Form.Item>
         <Form.Item
           name="password"
@@ -154,9 +170,10 @@ export function AuthForm({ auth, mode, logo }: Props) {
           }
         >
           <Input.Password
-            variant="underlined"
+            variant={inputVariant}
             prefix={<LockOutlined />}
-            placeholder={setup ? t.auth.setupPasswordPlaceholder : t.auth.passwordPlaceholder}
+            placeholder={passwordPlaceholder}
+            enterKeyHint="go"
             autoComplete={setup ? 'new-password' : 'current-password'}
             onKeyDown={(e) => setCaps(e.getModifierState('CapsLock'))}
             onKeyUp={(e) => setCaps(e.getModifierState('CapsLock'))}

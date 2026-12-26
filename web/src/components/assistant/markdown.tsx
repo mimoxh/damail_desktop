@@ -1,11 +1,12 @@
 import { Actions, CodeHighlighter } from '@ant-design/x';
 import type { ComponentProps } from '@ant-design/x-markdown';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { Tooltip, Typography } from 'antd';
+import { Typography } from 'antd';
 import dayjs from 'dayjs';
 import { Children, isValidElement, type ReactNode } from 'react';
 import { fetchMessage, messageQueryKey } from '../AssistantParts';
 import { t } from '../../i18n';
+import { Tooltip } from '../Tooltip';
 
 /**
  * 助手回答里 XMarkdown 用到的自定义渲染。

@@ -5,6 +5,7 @@
  * 所以删邮件时不能直接删文件。这里定期扫描，删掉数据库里已经没有引用的文件：
  * - 邮箱已经删除：整个目录删掉
  * - 文件超过宽限期、没有任何邮件引用、本进程最近也没有写入或复用它：删掉
+ * - 写到一半时进程退出留下的临时文件（<sha256>.eml.<uuid>.tmp，见 storeRaw）：超过宽限期就删掉
  * 只处理符合上面命名格式的普通文件和目录，不跟随符号链接。
  */
 import type { Dirent } from 'node:fs';
@@ -21,7 +22,7 @@ export const RAW_GRACE_MS = 6 * 3600_000;
 
 const ACCOUNT_DIR = /^\d+$/;
 const PREFIX_DIR = /^[0-9a-f]{2}$/;
-const RAW_FILE = /^[0-9a-f]{64}\.eml$/;
+const RAW_FILE = /^[0-9a-f]{64}\.eml(?:\.[0-9a-f-]{36}\.tmp)?$/;
 
 // 本进程最近写入或复用的文件（相对路径 → 时间）：入库事务还没提交时，数据库里查不到引用
 const inUse = new Map<string, number>();

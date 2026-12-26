@@ -19,26 +19,17 @@ export function SettingsPage({
   children: ReactNode;
 }) {
   return (
-    <Flex vertical style={{ height: '100%', minHeight: 0 }}>
-      <Flex align="center" justify="space-between" gap={16} style={{ flex: 'none', padding: '24px 24px 16px' }}>
-        <div>
+    <Flex vertical className={`settings-page${fill ? ' is-fill' : ''}`}>
+      <Flex align="center" justify="space-between" gap={16} wrap className="settings-page-head">
+        <div className="settings-page-title">
           <Typography.Title level={4} style={{ margin: 0 }}>
             {title}
           </Typography.Title>
           {description && <Typography.Text type="secondary">{description}</Typography.Text>}
         </div>
-        {extra}
+        {extra && <div className="settings-page-extra">{extra}</div>}
       </Flex>
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          padding: '0 24px 24px',
-          ...(fill ? { display: 'flex', flexDirection: 'column', overflow: 'hidden' } : { overflow: 'auto' }),
-        }}
-      >
-        {children}
-      </div>
+      <div className="settings-page-body">{children}</div>
     </Flex>
   );
 }

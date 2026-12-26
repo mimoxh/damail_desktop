@@ -6,6 +6,7 @@
  * - 只在有人打开网页时才查（没人用就不发请求）；UPDATE_CHECK=false 整个关掉
  * - 版本比较在前端做：前端知道自己构建时的版本标签（__APP_RELEASE__）
  */
+import { setTimeout as sleep } from 'node:timers/promises';
 import { config } from '../config.js';
 import { L } from '../i18n/index.js';
 import { fetchVia, proxyUrlById } from './proxy.js';
@@ -18,6 +19,8 @@ const ERROR_TTL_MS = 30 * 60_000;
 // 手动「检查更新」的最短间隔
 const REFRESH_MIN_MS = 60_000;
 const TIMEOUT_MS = 10_000;
+// 已经有上次的结果时，页面请求最多等这么久；GitHub 慢就先返回上次的，后台继续查
+const STALE_WAIT_MS = 1000;
 
 type Fetcher = (
   url: string,
@@ -80,7 +83,9 @@ export async function updateStatus({ refresh = false } = {}): Promise<UpdateStat
   const stale = !state.checkedAt || age >= (state.error ? ERROR_TTL_MS : OK_TTL_MS) || (refresh && age >= REFRESH_MIN_MS);
   if (stale) {
     inflight ??= check().finally(() => (inflight = null));
-    await inflight;
+    // 从没查过、或用户手动点「检查更新」时等到结果
+    if (!state.checkedAt || refresh) await inflight;
+    else await Promise.race([inflight, sleep(STALE_WAIT_MS, undefined, { ref: false })]);
   }
   return { enabled, repo, latest: state.latest, checkedAt: state.checkedAt ? new Date(state.checkedAt).toISOString() : null, error: state.error };
 }

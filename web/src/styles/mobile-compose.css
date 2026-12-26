@@ -1,0 +1,828 @@
+/*
+ * Wave 2 (`compose-assistant`) — 写信弹窗、富文本编辑器、HTML 源码、通讯录挑选、签名与 AI 助手响应式样式。
+ * Desktop (>= 1024px) 保持与 styles.css 100% 一致。
+ */
+
+/* ContactPicker 按钮组保持与原桌面布局一致的间距 */
+.contact-picker-foot-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* AI 助手发送按钮容器在任意宽度下不收缩 */
+.assistant-composer-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+/* 附件标签内容区：确保文件名可省略且与文件大小在所有视口下保持 6px 间距 */
+.compose-attachment.ant-tag > span:not(.ant-tag-icon):not(.ant-tag-close-icon),
+.compose-attachment-body {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.compose-attachment-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compose-attachment-size {
+  flex: none;
+  margin-inline-start: 6px;
+  white-space: nowrap;
+}
+
+/* 写信底栏分组容器在桌面端与常规模式下透明展开，保持既有单行布局 100% 不变 */
+.cv-foot-primary,
+.cv-foot-tools {
+  display: contents;
+}
+
+/* 选中联系人保持主色高亮，避免移动端粘性 :hover 或桌面悬停被灰色覆盖 */
+.contact-picker-list .contact-picker-item.on,
+.contact-picker-list .contact-picker-item.on:hover:not(:disabled) {
+  background: var(--ant-color-primary-bg);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .contact-picker-list .contact-picker-item.on:hover:not(:disabled) {
+    background: var(--ant-color-primary-bg-hover);
+  }
+}
+
+@media (hover: none), (pointer: coarse) {
+  .contact-picker-list .contact-picker-item:not(.on):hover:not(:disabled) {
+    background: none;
+  }
+}
+
+/* ---- 紧凑视口 (Tablet + Mobile: < 1024px) ---- */
+
+@media (max-width: 1023px) {
+  /* Compose 弹窗改用 100dvh 避免移动端动态地址栏裁切 */
+  .compose-modal .ant-modal-body {
+    height: min(820px, calc(100dvh - 48px));
+  }
+  .compose-modal:not(.is-editing) .ant-modal-body {
+    height: auto;
+    max-height: calc(100dvh - 48px);
+  }
+  .compose-modal.is-max .ant-modal-body {
+    height: calc(100dvh - 48px);
+  }
+
+  /* 发件人下拉项截断（防止超长邮箱地址在窄屏顶出边界） */
+  .compose-from .ant-select-content {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .compose-from .ant-select-content-value {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .compose-from .compose-from-option {
+    display: flex;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .compose-from .compose-from-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .compose-from .compose-from-name:has(+ .compose-from-email) {
+    flex: 0 1 auto;
+    max-width: 55%;
+  }
+  .compose-from .compose-from-email {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 通讯录选择器改用 100dvh */
+  .contact-picker-list {
+    height: min(420px, calc(100dvh - 300px));
+  }
+
+  /* AI 助手历史记录 Popover 宽度与高度安全上限 */
+  .assistant-history {
+    width: min(280px, calc(100vw - 32px));
+    max-height: min(440px, 60dvh);
+  }
+
+  /* AI 助手平板端浮动窗口 & 展开态（无左侧 220px .assistant-nav，改用顶栏历史 Popover） */
+  .assistant-dock.floating.is-tablet {
+    right: 16px;
+    bottom: 16px;
+    width: min(420px, calc(100vw - 32px));
+    height: min(680px, calc(100dvh - 40px));
+  }
+  .assistant-dock.expanded.is-tablet {
+    padding: 8px;
+  }
+  .assistant-dock.expanded.is-tablet .assistant-head {
+    padding-inline: 12px;
+  }
+
+  /* AI 助手气泡内表格、代码块、引用列表、长文本不撑破视口 */
+  .assistant-main .ant-bubble,
+  .assistant-main .ant-bubble-body,
+  .assistant-main .ant-bubble-content,
+  .assistant-answer,
+  .assistant-md,
+  .assistant-think,
+  .assistant-chain,
+  .assistant-sources {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .assistant-ai .ant-bubble-content {
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .assistant-sources .ant-sources-content,
+  .assistant-sources .ant-sources-list,
+  .assistant-sources .ant-sources-list-item,
+  .assistant-sources .ant-sources-link {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .assistant-sources .ant-sources-link-icon {
+    flex: none;
+  }
+  .assistant-sources .ant-sources-link-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .assistant-source {
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+  }
+  .assistant-source-subject {
+    max-width: 100%;
+  }
+  .assistant-user .ant-bubble-content {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .assistant-md .assistant-table,
+  .assistant-md.x-markdown .assistant-code pre,
+  .md table,
+  .md pre {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .assistant-md .assistant-code {
+    max-width: 100%;
+  }
+  .assistant-context-ref {
+    max-width: min(260px, calc(100vw - 48px));
+  }
+}
+
+/* ---- 移动端全屏 Compose 弹窗 (< 768px / .is-narrow) ---- */
+
+.compose-modal.is-narrow .ant-modal {
+  top: 0;
+  width: 100% !important;
+  max-width: 100vw;
+  margin: 0;
+  padding: 0;
+}
+
+.compose-modal.is-narrow .ant-modal-container {
+  border-radius: 0;
+}
+
+.compose-modal.is-narrow .ant-modal-body,
+.compose-modal.is-narrow:not(.is-editing) .ant-modal-body {
+  height: 100dvh;
+  max-height: 100dvh;
+}
+
+/* 软键盘弹出时只占键盘上方的可见区域（变量见 hooks/keyboardViewport.ts），光标和发送栏不会被盖住 */
+:root[data-keyboard='open'] .compose-modal.is-narrow .ant-modal {
+  top: var(--kb-top);
+  vertical-align: top;
+}
+:root[data-keyboard='open'] .compose-modal.is-narrow .ant-modal-body,
+:root[data-keyboard='open'] .compose-modal.is-narrow:not(.is-editing) .ant-modal-body {
+  height: var(--kb-height);
+  max-height: var(--kb-height);
+}
+:root[data-keyboard='open'] .compose-modal.is-narrow .cv-foot {
+  padding-bottom: 10px;
+}
+/* 键盘和它上面的工具条是半透明的，遮罩换成实色，免得透出下面的邮件 */
+:root[data-keyboard='open'] .compose-modal.is-narrow .ant-modal-mask {
+  background: var(--ant-color-bg-layout);
+}
+
+.compose-modal.is-narrow .cv-head {
+  box-sizing: border-box;
+  min-height: calc(52px + var(--sat));
+  padding: var(--sat) max(10px, var(--sar)) 0 max(16px, var(--sal));
+  gap: 8px;
+}
+
+.compose-modal.is-narrow .cv-title {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.compose-modal.is-narrow .compose-save {
+  flex: none;
+  white-space: nowrap;
+}
+
+.compose-modal.is-narrow .cv-head-icons .ant-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.compose-modal.is-narrow .compose-alerts {
+  padding-inline: max(10px, var(--sal)) max(10px, var(--sar));
+}
+
+.compose-modal.is-narrow.is-editing .cv-scroll {
+  gap: 8px;
+  padding: 0 max(10px, var(--sar)) 0 max(10px, var(--sal));
+  -webkit-overflow-scrolling: touch;
+}
+
+.compose-modal.is-narrow .cv-readonly {
+  padding: 8px max(12px, var(--sar)) 16px max(12px, var(--sal));
+  -webkit-overflow-scrolling: touch;
+}
+
+.compose-modal.is-narrow .cv-fields,
+.compose-modal.is-narrow .cv-paper {
+  --compose-pad: 12px;
+}
+
+/* 用 overflow: clip 保持圆角裁切，同时让内部吸顶工具栏 position: sticky 正常工作 */
+.compose-modal.is-narrow .cv-paper {
+  overflow: clip;
+}
+
+.compose-modal.is-narrow .compose-row {
+  gap: 6px;
+  min-height: 44px;
+}
+
+.compose-modal.is-narrow .compose-label {
+  width: 50px;
+}
+
+.compose-modal.is-narrow .compose-field .ant-select-content,
+.compose-modal.is-narrow .compose-field .ant-select-selection-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.compose-modal.is-narrow .compose-row-extra {
+  margin-top: 2px;
+  gap: 2px;
+}
+
+.compose-modal.is-narrow .compose-contacts.ant-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.compose-modal.is-narrow .compose-row-extra > button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 6px;
+}
+
+.compose-modal.is-narrow .compose-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+}
+
+.compose-modal.is-narrow .compose-signature-bar {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.compose-modal.is-narrow .compose-attachment-name {
+  max-width: min(210px, calc(100vw - 140px));
+}
+
+.compose-modal.is-narrow .draft-detail-html {
+  height: min(420px, 50dvh);
+}
+
+.compose-modal.is-narrow .cv-foot {
+  box-sizing: border-box;
+  padding: 10px max(10px, var(--sar)) calc(12px + var(--sab)) max(10px, var(--sal));
+  gap: 8px 4px;
+}
+
+/* 移动端底栏依靠 .compose-trash 的 margin-inline-start: auto 右对齐，隐藏占位 span 避免多余列间距把删除按钮挤到第二行 */
+.compose-modal.is-narrow .cv-foot-gap {
+  display: none;
+}
+
+.compose-modal.is-narrow .cv-foot .ant-btn {
+  min-height: 36px;
+}
+
+.compose-modal.is-narrow .cv-foot .cv-send > .ant-btn:not(.ant-btn-icon-only) {
+  padding-inline: 12px;
+}
+
+.compose-modal.is-narrow .cv-foot .cv-send .ant-btn-icon-only,
+.compose-modal.is-narrow .cv-foot .compose-tool.ant-btn,
+.compose-modal.is-narrow .cv-foot .compose-trash.ant-btn {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.compose-modal.is-narrow .cv-foot .compose-follow.ant-select {
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  min-height: 36px;
+  padding-inline: 8px;
+  max-width: min(176px, calc(100vw - 228px));
+}
+
+/* 待审批审阅模式：移动端底栏拆分为「主操作行（批准并发送 + 拒绝）」与「工具行（附件 + 跟进 + 删除）」，杜绝删除按钮单独换行 */
+.compose-modal.is-narrow .cv-foot.is-review {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.compose-modal.is-narrow .cv-foot.is-review .cv-foot-primary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.compose-modal.is-narrow .cv-foot.is-review .cv-foot-primary .cv-send {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.compose-modal.is-narrow .cv-foot.is-review .cv-foot-primary .cv-send > .ant-btn:first-child {
+  flex: 1 1 auto;
+}
+
+.compose-modal.is-narrow .cv-foot.is-review .cv-foot-primary .compose-reject {
+  flex: none;
+}
+
+.compose-modal.is-narrow .cv-foot.is-review .cv-foot-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+
+.compose-modal.is-narrow .cv-foot.is-review .cv-foot-tools .compose-follow.ant-select {
+  max-width: calc(100% - 88px);
+}
+
+.compose-modal.is-narrow .cv-foot .compose-follow.ant-select .ant-select-content {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compose-modal.is-narrow .cv-foot .compose-follow.ant-select .ant-select-content-value {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 移动端全屏 AI 助手 (< 768px / .is-mobile) ---- */
+
+.assistant-dock.is-mobile {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  z-index: 1000;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  animation: assistant-mobile-in 0.18s ease-out;
+}
+
+@keyframes assistant-mobile-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+.assistant-dock.is-mobile .assistant-main {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--ant-color-bg-container);
+}
+
+.assistant-dock.is-mobile .assistant-head {
+  box-sizing: border-box;
+  height: auto;
+  min-height: calc(52px + var(--sat));
+  padding: var(--sat) max(10px, var(--sar)) 0 max(10px, var(--sal));
+  background: color-mix(in srgb, var(--ant-color-bg-container) 92%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  backdrop-filter: blur(18px) saturate(160%);
+}
+
+.assistant-dock.is-mobile .assistant-title {
+  height: 40px;
+}
+
+.assistant-dock.is-mobile .assistant-head-btn.ant-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.assistant-dock.is-mobile .assistant-composer {
+  padding: 8px max(12px, var(--sar)) calc(12px + var(--sab)) max(12px, var(--sal));
+}
+
+.assistant-dock.is-mobile .assistant-sender .ant-sender-footer {
+  padding: 4px 8px 8px 10px;
+}
+
+.assistant-dock.is-mobile .assistant-composer-foot {
+  min-width: 0;
+  width: 100%;
+}
+
+.assistant-dock.is-mobile .assistant-composer-chips {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.assistant-dock.is-mobile .assistant-chip.ant-select {
+  align-items: center;
+  height: auto;
+  min-height: 36px;
+  padding: 0 6px 0 8px;
+}
+
+.assistant-dock.is-mobile .assistant-chip.ant-select .ant-select-content {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-dock.is-mobile .assistant-chip.ant-select .ant-select-content-value {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.assistant-dock.is-mobile .assistant-sender .ant-sender-actions-btn {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+.assistant-dock.is-mobile .assistant-context {
+  height: 32px;
+  padding: 0 10px;
+}
+
+.assistant-dock.is-mobile .assistant-context.on {
+  padding-inline-end: 2px;
+}
+
+.assistant-dock.is-mobile .assistant-context.on button {
+  width: 28px;
+  height: 28px;
+}
+
+/* ---- 移动端通用规则 (< 768px)：富文本工具栏、HTML 源码、通讯录、签名、助手细节 ---- */
+
+@media (max-width: 767px) {
+  /* 下拉浮层不超出视口宽度 */
+  .compose-select-popup.ant-select-dropdown,
+  .assistant-select-popup.ant-select-dropdown {
+    max-width: calc(100vw - 16px);
+  }
+  .compose-select-popup .compose-from-option {
+    max-width: calc(100vw - 44px);
+    overflow: hidden;
+  }
+  .compose-select-popup .compose-from-name,
+  .compose-select-popup .compose-from-email {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* RichEditor 工具栏：单行横向滚动 + 触控热区 >= 36px + 右侧渐隐滚动提示 */
+  .rich-editor-toolbar {
+    --rich-toolbar-bg: var(--ant-color-bg-elevated);
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding: 2px 0;
+    overflow: clip;
+  }
+  .compose-modal .rich-editor-toolbar,
+  .rich-editor-toolbar-box {
+    --rich-toolbar-bg: var(--ant-color-bg-container);
+  }
+  .rich-editor-toolbar-box {
+    position: relative;
+    overflow: clip;
+  }
+  .rich-editor-toolbar::after,
+  .rich-editor-toolbar-box::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    inset-inline-end: 0;
+    bottom: 0;
+    width: 24px;
+    pointer-events: none;
+    background: linear-gradient(to left, var(--rich-toolbar-bg), transparent);
+  }
+  .rich-editor-toolbar > .ant-flex,
+  .rich-editor-toolbar-box > .ant-flex {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 4px !important;
+    padding: 4px 26px 4px 6px !important;
+  }
+  .rich-editor-toolbar > .ant-flex::-webkit-scrollbar,
+  .rich-editor-toolbar-box > .ant-flex::-webkit-scrollbar {
+    display: none;
+  }
+  .rich-editor-toolbar > .ant-flex > *,
+  .rich-editor-toolbar-box > .ant-flex > * {
+    flex: none;
+  }
+  .rich-editor-toolbar .ant-btn,
+  .rich-editor-toolbar-box .ant-btn {
+    min-width: 36px;
+    min-height: 36px;
+    height: 36px;
+    border-radius: calc(8px * var(--mh-r));
+  }
+  .rich-editor-toolbar .editor-source-btn.ant-btn,
+  .rich-editor-toolbar-box .editor-source-btn.ant-btn {
+    padding-inline: 10px;
+  }
+  .editor-swatches {
+    width: min(210px, calc(100vw - 48px));
+  }
+  .editor-swatch {
+    width: 28px;
+    height: 28px;
+  }
+  .editor-swatch-clear {
+    min-height: 34px;
+  }
+
+  /* HtmlSourceEditor 工具栏适配 */
+  .html-source-bar {
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    padding: 8px 12px;
+  }
+  .html-source-bar .ant-btn {
+    min-height: 36px;
+    margin-inline-start: auto;
+  }
+  .html-source-bar .ant-segmented {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+  }
+  .html-source-code {
+    padding: 12px;
+    border-inline-end: 0;
+  }
+
+  /* ContactPicker 移动端适配 */
+  .contact-picker-tools {
+    flex-wrap: wrap;
+  }
+  .contact-picker-tools > .ant-input-affix-wrapper {
+    flex: 1 1 200px;
+    min-width: 0;
+  }
+  .contact-picker-tools > .ant-segmented {
+    flex: none;
+  }
+  .contact-picker-list {
+    height: min(420px, calc(100dvh - 280px));
+    min-height: 180px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .contact-picker-item {
+    min-height: 48px;
+    padding: 8px 6px;
+    gap: 10px;
+  }
+  .contact-picker-foot {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+  .contact-picker-foot > span {
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+  .contact-picker-foot-actions {
+    margin-inline-start: auto;
+  }
+  .contact-picker-foot .ant-btn {
+    min-height: 36px;
+  }
+
+  /* SignatureModal 移动端适配 */
+  .signature-modal .ant-modal-title {
+    padding-inline-end: 24px;
+    word-break: break-word;
+  }
+  .signature-modal .ant-modal-footer .ant-btn {
+    min-height: 36px;
+  }
+  .signature-editor .rich-editor .ProseMirror {
+    min-height: 140px;
+  }
+
+  /* AI 助手空状态安全居中 & 气泡内部细节 */
+  .assistant-empty {
+    justify-content: flex-start !important;
+    padding: 20px 14px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .assistant-hello {
+    margin-block: auto;
+  }
+  .assistant-hello-title {
+    font-size: 20px;
+  }
+  .assistant-footer {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .assistant-actions .ant-actions-item {
+    min-width: 32px;
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .assistant-source {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .assistant-source-subject {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    line-height: 1.4;
+  }
+  .assistant-source-meta {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .assistant-step {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .assistant-error.ant-alert {
+    overflow-wrap: anywhere;
+  }
+  .assistant-suggestion .ant-cascader-menu,
+  .assistant-suggestion {
+    max-width: calc(100vw - 24px);
+  }
+}
+
+/* HTML 源码提示在超窄屏隐藏 */
+@media (max-width: 639px) {
+  .html-source-hint {
+    display: none;
+  }
+}
+
+/* 超窄屏 (< 480px)：助手欢迎卡片单列 */
+@media (max-width: 479px) {
+  .assistant-cards {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 16px;
+  }
+  .assistant-card {
+    min-height: 56px;
+    padding: 12px 14px;
+  }
+  .assistant-card-title,
+  .assistant-card-desc {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* 防止 iOS Safari 触控聚焦时自动缩放页面 */
+@media (max-width: 767px) and (pointer: coarse) {
+  .compose-field .ant-select-input,
+  .assistant-sender .ant-sender-input,
+  .html-source-code {
+    font-size: 16px;
+  }
+}
+
+/* 深色模式适配 */
+:root[data-theme='dark'] .assistant-dock.is-mobile .assistant-main {
+  background: var(--ant-color-bg-container);
+}
+:root[data-theme='dark'] .assistant-dock.is-mobile .assistant-head {
+  background: color-mix(in srgb, var(--ant-color-bg-container) 92%, transparent);
+}
+
+/* 关闭玻璃效果适配 */
+:root[data-glass='off'] .assistant-dock.is-mobile .assistant-head {
+  background: var(--ant-color-bg-container);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* 减弱动态效果与关闭动画适配 */
+@media (prefers-reduced-motion: reduce) {
+  .assistant-dock.is-mobile,
+  .assistant-dock.floating.is-tablet {
+    animation: none;
+    transition: none;
+  }
+}
+
+:root[data-motion='off'] .assistant-dock.is-mobile,
+:root[data-motion='off'] .assistant-dock.floating.is-tablet {
+  animation: none !important;
+  transition: none !important;
+}

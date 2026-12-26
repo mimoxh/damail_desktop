@@ -1,24 +1,19 @@
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, folders, messageInsights, messages, type Folder } from '../db/schema.js';
+import { ActionError } from '../lib/action-error.js';
 import { bus } from '../lib/events.js';
+import { whileMoving } from '../lib/moving.js';
 import { graphBatch, type BatchItem } from '../sync/graph.js';
-import { withImapWriter } from '../sync/imap-writer.js';
-import { nextUid, refreshUnread } from '../sync/status.js';
+import { withImapFolder } from '../sync/imap-writer.js';
+import { isGmailAllMail, nextUid, refreshUnread } from '../sync/status.js';
 import type { Scope } from './mail.js';
 import { L } from '../i18n/index.js';
 
 export type FlagPatch = { seen?: boolean; flagged?: boolean; answered?: boolean };
 export type MoveTarget = 'inbox' | 'archive' | 'trash' | 'junk' | { folderId: number };
 
-export class ActionError extends Error {
-  constructor(
-    message: string,
-    readonly status: 400 | 403 | 404 | 409 | 429 | 502 = 400,
-  ) {
-    super(message);
-  }
-}
+export { ActionError };
 
 const FLAG_NAMES: Array<[keyof FlagPatch, string]> = [
   ['seen', '\\Seen'],
@@ -27,8 +22,8 @@ const FLAG_NAMES: Array<[keyof FlagPatch, string]> = [
 ];
 const CHUNK = 500;
 
-type Target = { id: number; accountId: number; folderId: number; uid: number; remoteId: string | null; path: string; protocol: string };
-type Group = { accountId: number; folderId: number; path: string; graph: boolean; rows: Target[] };
+type Target = { id: number; accountId: number; folderId: number; uid: number; remoteId: string | null; path: string; uidValidity: bigint | null; specialUse: string | null; protocol: string };
+type Group = { accountId: number; folderId: number; path: string; uidValidity: bigint | null; specialUse: string | null; graph: boolean; rows: Target[] };
 
 async function loadGroups(scope: Scope, ids: number[]): Promise<Group[]> {
   if (!ids.length) return [];
@@ -40,6 +35,9 @@ async function loadGroups(scope: Scope, ids: number[]): Promise<Group[]> {
       uid: messages.uid,
       remoteId: messages.remoteId,
       path: folders.path,
+      // 和 UID 一起读出，保证两者对应
+      uidValidity: folders.uidValidity,
+      specialUse: folders.specialUse,
       protocol: accounts.protocol,
     })
     .from(messages)
@@ -52,7 +50,7 @@ async function loadGroups(scope: Scope, ids: number[]): Promise<Group[]> {
   const groups = new Map<number, Group>();
   for (const r of rows) {
     let g = groups.get(r.folderId);
-    if (!g) groups.set(r.folderId, (g = { accountId: r.accountId, folderId: r.folderId, path: r.path, graph: r.protocol === 'graph', rows: [] }));
+    if (!g) groups.set(r.folderId, (g = { accountId: r.accountId, folderId: r.folderId, path: r.path, uidValidity: r.uidValidity, specialUse: r.specialUse, graph: r.protocol === 'graph', rows: [] }));
     g.rows.push(r);
   }
   return [...groups.values()];
@@ -87,6 +85,17 @@ async function graphEach(g: Group, request: (remoteId: string) => BatchItem) {
   };
 }
 
+const imapRejected = (n: number) =>
+  L(`邮箱服务器没有完成 ${n} 封邮件的操作，这些邮件保持不变，请稍后重试`, `The mail server did not complete the operation on ${n} messages; they were left unchanged. Try again later`);
+
+/** 文件夹已在服务器上重建，本地的 UID 不能再用：不做任何操作，触发重新同步 */
+export async function folderRebuilt(accountId: number): Promise<string> {
+  // 同步引擎最终也依赖这个文件，用到时再加载
+  const { syncEngine } = await import('../sync/engine.js');
+  syncEngine.resync(accountId);
+  return L('文件夹在邮箱服务器上已重建，本次没有操作这些邮件，请在它重新同步后再试', 'This folder was rebuilt on the mail server, so its messages were left untouched. Try again after it has synced');
+}
+
 /** 未读数写好之后再通知前端，否则前端可能读到旧的数字 */
 function publishUpdated(groups: Group[]) {
   for (const g of groups) bus.publish({ type: 'messages.updated', accountId: g.accountId, folderId: g.folderId });
@@ -113,18 +122,25 @@ export async function setFlags(scope: Scope, ids: number[], patch: FlagPatch) {
         rows = res.ok;
         error ??= res.error;
       }
-    } else
-      await withImapWriter(g.accountId, async (client) => {
-        const lock = await client.getMailboxLock(g.path);
-        try {
-          for (const part of chunks(g.rows.map((r) => r.uid))) {
-            if (add.length) await client.messageFlagsAdd(part, add, { uid: true });
-            if (remove.length) await client.messageFlagsRemove(part, remove, { uid: true });
-          }
-        } finally {
-          lock.release();
+    } else {
+      const done: Target[] = [];
+      const ok = await withImapFolder(g.accountId, g, async (client) => {
+        for (const part of chunks(g.rows)) {
+          const uids = part.map((r) => r.uid);
+          // 服务器拒绝、或文件夹不支持这个标记时 imapflow 返回 false，不抛错
+          const added = !add.length || (await client.messageFlagsAdd(uids, add, { uid: true }));
+          const removed = !remove.length || (await client.messageFlagsRemove(uids, remove, { uid: true }));
+          // 有的服务器不支持「已回复」，和 Graph 一样只在本地记录
+          if ((added && removed) || (patch.seen === undefined && patch.flagged === undefined)) done.push(...part);
         }
       });
+      if (!ok) {
+        error ??= await folderRebuilt(g.accountId);
+        continue;
+      }
+      if (done.length < g.rows.length) error ??= imapRejected(g.rows.length - done.length);
+      rows = done;
+    }
     if (!rows.length) continue;
     const rowIds = rows.map((r) => r.id);
     await db
@@ -162,7 +178,11 @@ async function resolveDestination(accountId: number, target: MoveTarget): Promis
 }
 
 /** 移动邮件（归档、删除到废纸篓、移回收件箱或任意文件夹），不做永久删除 */
-export async function moveMessages(scope: Scope, ids: number[], target: MoveTarget) {
+export function moveMessages(scope: Scope, ids: number[], target: MoveTarget) {
+  return whileMoving(ids, () => moveNow(scope, ids, target));
+}
+
+async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
   const groups = await loadGroups(scope, ids);
   const destinations = new Map<number, Folder>();
   for (const g of groups) {
@@ -192,32 +212,48 @@ export async function moveMessages(scope: Scope, ids: number[], target: MoveTarg
       continue;
     }
     const uidMap = new Map<number, number>();
-    await withImapWriter(g.accountId, async (client) => {
-      const lock = await client.getMailboxLock(g.path);
-      try {
-        for (const part of chunks(g.rows.map((r) => r.uid))) {
-          const res = await client.messageMove(part, dest.path, { uid: true });
-          if (res && res.uidMap) for (const [from, to] of res.uidMap) uidMap.set(from, to);
+    const failed = new Set<number>();
+    // Gmail 的「所有邮件」包含全部邮件，移到收件箱或标签其实是加标签，用复制，不会动到原件
+    const addLabel = isGmailAllMail(g) && dest.specialUse !== '\\Trash' && dest.specialUse !== '\\Junk';
+    const ok = await withImapFolder(g.accountId, g, async (client) => {
+      for (const part of chunks(g.rows.map((r) => r.uid))) {
+        const res = await (addLabel ? client.messageCopy(part, dest.path, { uid: true }) : client.messageMove(part, dest.path, { uid: true }));
+        // 服务器拒绝时 imapflow 返回 false，不抛错
+        if (!res) {
+          for (const uid of part) failed.add(uid);
+          continue;
         }
-      } finally {
-        lock.release();
+        for (const [from, to] of res.uidMap ?? []) uidMap.set(from, to);
+        // 服务器说成功、却没给出新 UID 的，看原文件夹里还在不在：还在就是没移走
+        const unsure = addLabel ? [] : part.filter((uid) => !uidMap.has(uid));
+        if (!unsure.length) continue;
+        const left = await client.search({ uid: unsure.join(',') }, { uid: true });
+        for (const uid of left || []) if (unsure.includes(uid)) failed.add(uid);
       }
     });
+    if (!ok) {
+      error ??= await folderRebuilt(g.accountId);
+      continue;
+    }
 
-    for (const r of g.rows) {
+    const done = g.rows.filter((r) => !failed.has(r.uid));
+    if (failed.size) error ??= imapRejected(failed.size);
+    for (const r of done) {
       const newUid = uidMap.get(r.uid);
       // 目标文件夹已同步且服务器返回了新 UID（UIDPLUS）时原地改写，否则删掉本地记录，等下次同步
-      if (dest.syncEnabled && newUid) {
+      const archived = isGmailAllMail(dest);
+      if ((dest.syncEnabled || (archived && dest.syncArchived)) && newUid) {
         try {
-          await db.update(messages).set({ folderId: dest.id, uid: newUid }).where(eq(messages.id, r.id));
+          await db.update(messages).set({ folderId: dest.id, uid: newUid, archived }).where(eq(messages.id, r.id));
           continue;
         } catch {
           // 目标文件夹里已有同一封（例如 Gmail 的所有邮件），保留那一条
+          if (archived) await db.update(messages).set({ archived }).where(and(eq(messages.folderId, dest.id), eq(messages.uid, newUid)));
         }
       }
       await db.delete(messages).where(and(eq(messages.id, r.id), eq(messages.folderId, g.folderId)));
     }
-    moved += g.rows.length;
+    moved += done.length;
     touched.add(g.folderId).add(dest.id);
   }
   if (touched.size) await refreshUnread([...touched]);
@@ -249,17 +285,18 @@ export async function deleteMessages(scope: Scope, ids: number[]) {
       deleted += res.ok.length;
       continue;
     }
-    await withImapWriter(g.accountId, async (client) => {
-      const lock = await client.getMailboxLock(g.path);
-      try {
-        for (const part of chunks(g.rows.map((r) => r.uid))) await client.messageDelete(part, { uid: true });
-      } finally {
-        lock.release();
-      }
+    const done: Target[] = [];
+    const ok = await withImapFolder(g.accountId, g, async (client) => {
+      // 服务器拒绝时 imapflow 返回 false，不抛错
+      for (const part of chunks(g.rows)) if (await client.messageDelete(part.map((r) => r.uid), { uid: true })) done.push(...part);
     });
-    const rowIds = g.rows.map((r) => r.id);
-    await db.delete(messages).where(inArray(messages.id, rowIds));
-    deleted += g.rows.length;
+    if (!ok) {
+      error ??= await folderRebuilt(g.accountId);
+      continue;
+    }
+    if (done.length < g.rows.length) error ??= imapRejected(g.rows.length - done.length);
+    if (done.length) await db.delete(messages).where(inArray(messages.id, done.map((r) => r.id)));
+    deleted += done.length;
   }
   if (groups.length) await refreshUnread(groups.map((g) => g.folderId));
   publishUpdated(groups);
@@ -336,7 +373,7 @@ export type ThreadAction =
 
 /**
  * 按会话批量操作时，每个会话里实际要处理的邮件，和会话详情页按钮的语义一致：
- * 已读处理所有未读；标未读、加星标只处理最新一封；归档只移收件箱里的；移回收件箱只移垃圾邮件里的；删除跳过已在废纸篓的；彻底删除只删废纸篓里的；
+ * 已读处理所有未读；标未读、加星标只处理最新一封；归档只移收件箱里的；移回收件箱只移垃圾邮件和已归档的；删除跳过已在废纸篓的；彻底删除只删废纸篓里的；
  * 无需回复 / 恢复需要回复只处理对应状态的邮件。
  */
 export async function threadMessageIds(scope: Scope, threadIds: string[], action: ThreadAction): Promise<number[]> {
@@ -350,6 +387,7 @@ export async function threadMessageIds(scope: Scope, threadIds: string[], action
       flagged: messages.flagged,
       specialUse: folders.specialUse,
       path: folders.path,
+      archived: messages.archived,
       needsReply: messageInsights.needsReply,
       replyDismissedAt: messageInsights.replyDismissedAt,
     })
@@ -388,7 +426,7 @@ export async function threadMessageIds(scope: Scope, threadIds: string[], action
         ids.push(...list.filter((r) => r.specialUse === '\\Inbox' || r.path.toUpperCase() === 'INBOX').map((r) => r.id));
         break;
       case 'inbox':
-        ids.push(...list.filter((r) => r.specialUse === '\\Junk').map((r) => r.id));
+        ids.push(...list.filter((r) => r.specialUse === '\\Junk' || r.specialUse === '\\Archive' || r.archived).map((r) => r.id));
         break;
       case 'trash':
         ids.push(...list.filter((r) => r.specialUse !== '\\Trash').map((r) => r.id));

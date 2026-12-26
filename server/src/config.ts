@@ -147,6 +147,10 @@ const updates = {
 };
 if (!/^[\w.-]+\/[\w.-]+$/.test(updates.repo)) throw new Error(L('UPDATE_REPO 应写成 owner/repo', 'UPDATE_REPO must look like owner/repo'));
 
+const searchTimeoutMs = Math.round(Number(env.SEARCH_TIMEOUT_SEC || 15) * 1000);
+if (!(searchTimeoutMs >= 0 && searchTimeoutMs <= 600_000))
+  throw new Error(L('SEARCH_TIMEOUT_SEC 应在 0 到 600 之间', 'SEARCH_TIMEOUT_SEC must be between 0 and 600'));
+
 export const config = {
   mcpOAuth,
   updates,
@@ -166,8 +170,12 @@ export const config = {
   maxMessageBytes: Number(env.MAX_MESSAGE_MB ?? 30) * 1024 * 1024,
   // 点击发送后延迟 N 秒才真正发出，期间可以撤销
   sendDelaySec: Number(env.SEND_DELAY_SEC ?? 10),
+  // 单次搜索在数据库里最多执行多久，超时取消；0 表示不限
+  searchTimeoutMs,
   // 通知渠道默认不能推送到内网地址（防止借 Webhook 探测内网），自建的内网服务需要显式打开
   allowPrivateWebhooks: env.ALLOW_PRIVATE_WEBHOOKS === 'true',
+  // MCP 单次请求的大小上限：工具参数里可以带 Base64 附件
+  maxMcpRequestBytes: 16 * 1024 * 1024,
   maxAttachmentBytes: Number(env.MAX_ATTACHMENT_MB ?? 25) * 1024 * 1024,
   webDist: env.WEB_DIST ? path.resolve(env.WEB_DIST) : undefined,
   // 开发时没有 webDist，页面请求转给 Vite

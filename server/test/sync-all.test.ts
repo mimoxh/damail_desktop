@@ -182,3 +182,40 @@ describe('AccountWorker 退避唤醒', () => {
     }
   });
 });
+
+describe('AccountWorker 连接断开', () => {
+  test('同步成功过的连接被服务端断开时不报异常，刚连上就断开或其他错误照常报', async () => {
+    const statuses: string[] = [];
+    const unsubscribe = bus.subscribe((ev) => {
+      if (ev.type === 'account.status' && ev.accountId === env.accounts.work.id) statuses.push(ev.status);
+    });
+    const worker = new AccountWorker(env.accounts.work.id) as any;
+    let closed = 0;
+    const connect = () => (worker.client = { usable: true, close: () => closed++ });
+    const sync = async (err?: Error) => {
+      statuses.length = 0;
+      worker.syncAll = async () => {
+        if (err) throw err;
+      };
+      worker.requestSync('all');
+      await worker.draining;
+      return [...statuses];
+    };
+    const dropped = Object.assign(new Error('Connection not available'), { code: 'NoConnection' });
+    try {
+      connect();
+      assert.deepEqual(await sync(dropped), ['syncing', 'error']);
+
+      connect();
+      assert.deepEqual(await sync(), ['syncing', 'idle']);
+      assert.deepEqual(await sync(dropped), ['syncing']);
+      assert.equal(closed, 2, '断开的连接要关掉，交给 loop 重连');
+
+      connect();
+      await sync();
+      assert.deepEqual(await sync(new Error('首次同步搜索失败')), ['syncing', 'error']);
+    } finally {
+      unsubscribe();
+    }
+  });
+});

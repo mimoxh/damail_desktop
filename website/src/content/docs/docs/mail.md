@@ -13,21 +13,34 @@ Mail from every mailbox comes together in one place. The sidebar switches betwee
 | Important | Mail AI marked high priority |
 | Awaiting reply | Threads where you're waiting for an answer — see [Awaiting reply & follow-ups](/docs/automation/follow-ups/) |
 | Unread / Starred / Sent / All Mail | Across every mailbox (All Mail leaves out junk and trash) |
+| Archived | Archived mail from every mailbox. Gmail has no archive folder, so this shows received mail in All Mail that has left the inbox. Archived mail is not synced by default; the page tells you which mailboxes are off and lets you turn them on |
 | Junk | The junk folders of all mailboxes |
+| Risky | Suspicious or dangerous mail — see [Phishing detection](/docs/phishing/) |
 | Categories / Labels | AI categories and your labels — see [Categories & labels](/docs/ai/labels/) |
 | Mailboxes | One mailbox's mail and folders |
 
 Messages about the same thing are grouped into **threads**, including replies you sent from other clients.
 
-- The list supports **multi-select** and a **right-click menu**: read / unread, star, archive, move, delete; in junk, Archive becomes Move to Inbox
+- The list supports **multi-select** and a **right-click menu**: read / unread, star, archive, move, delete; in Junk and Archived, Archive becomes Move to Inbox
 - Read, starred, archive, delete and move are **written back to your mail server**, so your phone's mail app sees the same thing
 - Delete moves mail to Trash; in Trash you can **delete forever**, which removes it from the server permanently
 - The search box supports syntax such as `from:`, `has:attachment` and `is:unread` — see [Search syntax](/docs/search/) — or try [AI search](/docs/ai/search/)
+
+### One email sent to several mailboxes
+
+When several of your mailboxes receive the same email, DaMail treats it as one:
+
+- In the **Threads** layout, with no single mailbox or folder selected, the copies share one row that shows which mailboxes have it. Marking that row read, starring, labeling, archiving or deleting it applies to the copy in every mailbox
+- Single mailboxes and folders still show their own copy
+- AI analyzes it once, each notification channel pushes it once, and reports count it once
+
+Emails count as the same only if the Message-ID, sender and subject all match.
 
 ## Reading mail
 
 - **Safe rendering**: HTML mail is sanitized and shown in a script-free sandbox
 - **Remote images are blocked by default**, so senders can't use tracking pixels to see that you opened their mail; click **Show images** when you want them
+- Suspected phishing shows a warning at the top — see [Phishing detection](/docs/phishing/)
 - With AI on, the **AI summary** card at the top shows the summary, codes, amounts, due dates, tracking numbers and to-dos
 - Click **Translate** for foreign-language mail — see [Translation](/docs/ai/translate/)
 - Download the original message (`.eml`)
@@ -37,7 +50,7 @@ Messages about the same thing are grouped into **threads**, including replies yo
 
 Click **Compose**, or reply, reply all or forward from a message:
 
-- **From**: choose which mailbox to send from; replies default to the mailbox that received the original
+- **From & sending aliases**: choose which mailbox (or configured sending alias) to send from; replies default to the mailbox and matching alias that received the original. Configure sending aliases under **Settings → Accounts**
 - **Recipients**: type them, or **Choose from contacts**, sorted by frequency or recency, with multi-select
 - **Rich text**: bold, font size, color, alignment, lists, quotes, links and tables; paste or drag images into the body
 - **HTML source mode**: paste HTML you wrote yourself and send it as is

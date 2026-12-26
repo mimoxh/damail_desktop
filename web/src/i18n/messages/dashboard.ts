@@ -34,6 +34,7 @@ const zh = {
   // 图表组件
   noData: '暂无数据',
   hoverHint: '悬停格子查看数量',
+  tapHint: '点击格子查看数量',
   less: '少',
   moreLabel: '多',
   flat: '持平',
@@ -75,6 +76,7 @@ const en: typeof zh = {
   inboxUnread: 'Inbox unread',
   noData: 'No data',
   hoverHint: 'Hover over a cell to see the count',
+  tapHint: 'Tap a cell to see the count',
   less: 'Less',
   moreLabel: 'More',
   flat: 'No change',

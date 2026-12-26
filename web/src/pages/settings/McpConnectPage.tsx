@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { KeyOutlined, RightOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
-import { Descriptions, Flex, Tag, Tooltip, Typography, theme } from 'antd';
+import { Descriptions, Flex, Tag, Typography, theme } from 'antd';
 import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api, type McpOAuthInfo } from '../../api';
 import { SettingsPage } from '../../components/SettingsPage';
+import { useIsMobile } from '../../hooks/viewport';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 const origin = window.location.origin;
 
@@ -28,8 +30,8 @@ function ToolList() {
         const list = tools.data.filter((tool) => tool.scope === scope);
         if (!list.length) return null;
         return (
-          <Flex key={scope} gap={8} align="baseline">
-            <Typography.Text type="secondary" style={{ flex: 'none', width: 36 }}>
+          <Flex key={scope} gap={8} align="baseline" className="mcp-tool-group">
+            <Typography.Text type="secondary" className="mcp-tool-scope" style={{ flex: 'none', width: 36 }}>
               {scopeLabel(scope)}
             </Typography.Text>
             <Flex wrap gap={4}>
@@ -63,6 +65,9 @@ function CodeBlock({ code }: { code: string }) {
   const multiline = code.includes('\n');
   const box: CSSProperties = {
     position: 'relative',
+    boxSizing: 'border-box',
+    maxWidth: '100%',
+    overflowX: 'auto',
     margin: 0,
     padding: multiline ? '8px 40px 8px 12px' : '8px 12px',
     background: token.colorFillTertiary,
@@ -152,12 +157,12 @@ function AuthMethods() {
     <div className="auth-methods">
       {methods.map((m) => (
         <div key={m.key} className="auth-method">
-          <Flex align="center" gap={10}>
+          <Flex align="center" gap={10} wrap>
             <span className="pref-icon" style={{ background: tones[m.tone][0], color: tones[m.tone][1] }}>
               {m.icon}
             </span>
             <span className="pref-title">{m.title}</span>
-            <Flex gap={4} style={{ marginInlineStart: 'auto' }}>
+            <Flex gap={4} wrap style={{ marginInlineStart: 'auto' }}>
               {m.status}
               {m.apis.map((a) => (
                 <Tag key={a} bordered={false} style={{ marginInlineEnd: 0 }}>
@@ -180,21 +185,38 @@ function AuthMethods() {
 
 /** 接入方式：MCP / REST 地址、两种认证方式、可用工具和配置示例 */
 export function McpConnectPage() {
+  const isMobile = useIsMobile();
   const example = snippets(t.openApi.yourKey);
   return (
     <SettingsPage title={t.openApi.connectTitle} description={t.openApi.connectDesc}>
       <Descriptions
+        className="mcp-connect-desc"
         column={1}
         size="small"
+        layout={isMobile ? 'vertical' : 'horizontal'}
         style={{ marginBottom: 24, maxWidth: 960 }}
         // 标签统一宽度，右边的内容对齐成一列
-        styles={{ label: { width: 80, flex: 'none' } }}
+        styles={isMobile ? undefined : { label: { width: 80, flex: 'none' } }}
         items={[
-          { label: t.openApi.mcpUrl, children: <Typography.Text copyable code>{`${origin}/mcp`}</Typography.Text> },
+          {
+            label: t.openApi.mcpUrl,
+            children: (
+              <Typography.Text copyable code style={{ wordBreak: 'break-all' }}>
+                {`${origin}/mcp`}
+              </Typography.Text>
+            ),
+          },
           { label: t.openApi.mcpTransport, children: 'Streamable HTTP' },
-          { label: 'REST API', children: <Typography.Text code>{`${origin}/api/v1`}</Typography.Text> },
+          {
+            label: 'REST API',
+            children: (
+              <Typography.Text code style={{ wordBreak: 'break-all' }}>
+                {`${origin}/api/v1`}
+              </Typography.Text>
+            ),
+          },
           // 标签文字和卡片标题对齐（卡片内边距 + 图标高度带来的偏移）
-          { label: t.openApi.auth, children: <AuthMethods />, styles: { label: { paddingTop: 21 } } },
+          { label: t.openApi.auth, children: <AuthMethods />, styles: isMobile ? undefined : { label: { paddingTop: 21 } } },
           { label: t.openApi.mcpTools, children: <ToolList /> },
         ]}
       />

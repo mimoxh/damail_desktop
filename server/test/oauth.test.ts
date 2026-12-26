@@ -62,12 +62,28 @@ describe('discovery', () => {
   });
 
   test('未认证访问 /mcp：401 + resource_metadata，不跳转登录页', async () => {
-    const res = await mcp(env, null, 'tools/list');
-    assert.equal(res.status, 401);
-    const h = res.headers.get('www-authenticate') ?? '';
-    assert.match(h, /^Bearer /);
-    assert.match(h, new RegExp(`resource_metadata="${env.base}/.well-known/oauth-protected-resource/mcp"`));
-    assert.match(h, /scope="mail:read"/);
+    const get = await fetch(`${env.base}/mcp`, { headers: { accept: 'text/event-stream' } });
+    const post = await mcp(env, null, 'tools/list');
+    for (const res of [get, post]) {
+      assert.equal(res.status, 401);
+      const h = res.headers.get('www-authenticate') ?? '';
+      assert.match(h, /^Bearer /);
+      assert.ok(h.includes(`resource_metadata="${env.base}/.well-known/oauth-protected-resource/mcp"`));
+      assert.match(h, /scope="mail:read"/);
+    }
+  });
+
+  test('已认证的 /mcp 只接受 POST，GET 和 DELETE 返回 405', async () => {
+    const key = env.apiKey.value;
+    for (const method of ['GET', 'DELETE']) {
+      const res = await fetch(`${env.base}/mcp`, {
+        method,
+        headers: { authorization: `Bearer ${key}`, accept: 'text/event-stream' },
+      });
+      assert.equal(res.status, 405, method);
+      assert.equal(res.headers.get('allow'), 'POST', method);
+    }
+    assert.equal((await mcp(env, key, 'tools/list')).status, 200);
   });
 });
 

@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from 'react';
+import { desktopKey } from './desktopNotifications';
+import { createPref } from './pref';
 import { t } from '../i18n';
 
 /**
@@ -27,10 +29,26 @@ let mode = readMode();
 
 const isDark = () => mode === 'dark' || (mode === 'system' && darkQuery.matches);
 
+export const THEME_COLORS = { light: '#F0F4FA', dark: '#1A1D24' } as const;
+
+function syncThemeColor(dark: boolean) {
+  const color = dark ? THEME_COLORS.dark : THEME_COLORS.light;
+  document.documentElement.style.backgroundColor = color;
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta && document.head) {
+    meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.appendChild(meta);
+  }
+  if (meta) meta.content = color;
+}
+
 function apply() {
   const dark = isDark();
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  // PWA 标题栏跟随明暗模式，颜色与 index.html 首屏保持一致
+  syncThemeColor(dark);
   listeners.forEach((l) => l());
 }
 
@@ -132,47 +150,6 @@ export const accentLabel = (color: string) => {
 
 // ---- 圆角、边框 ----
 
-/** 一个存在本机的枚举选项：读写 localStorage、应用到页面、通知订阅者 */
-function createPref<T extends string>(key: string, values: readonly T[], fallback: T, apply: (v: T) => void) {
-  const read = (): T => {
-    try {
-      const v = localStorage.getItem(key);
-      return values.includes(v as T) ? (v as T) : fallback;
-    } catch {
-      return fallback;
-    }
-  };
-  let value = read();
-  const subs = new Set<() => void>();
-  const run = () => {
-    apply(value);
-    subs.forEach((l) => l());
-  };
-  run();
-  window.addEventListener('storage', (e) => {
-    if (e.key !== key) return;
-    value = read();
-    run();
-  });
-  return {
-    set(next: T) {
-      value = next;
-      try {
-        if (next === fallback) localStorage.removeItem(key);
-        else localStorage.setItem(key, next);
-      } catch {
-        // 无痕模式存不了，只在本次打开期间生效
-      }
-      run();
-    },
-    use: () =>
-      useSyncExternalStore(
-        (cb) => (subs.add(cb), () => subs.delete(cb)),
-        () => value,
-      ),
-  };
-}
-
 export type RadiusKey = 'none' | 'small' | 'medium' | 'large';
 /** 圆角：antd 的基础圆角和样式表里的圆角（--mh-r）都按这个系数缩放 */
 export const RADIUS: Record<RadiusKey, { scale: number }> = {
@@ -235,3 +212,33 @@ const motionPref = createPref<'on' | 'off'>('damail.motion', ['on', 'off'], 'on'
 });
 export const setMotion = (on: boolean) => motionPref.set(on ? 'on' : 'off');
 export const useMotion = () => motionPref.use() === 'on';
+
+// ---- 桌面通知 ----
+
+export function setDesktopNotifications(userId: number, on: boolean) {
+  try {
+    localStorage.setItem(desktopKey(userId), on ? 'on' : 'off');
+    window.dispatchEvent(new Event('damail:desktop'));
+  } catch {
+    // 无法保存偏好时保持关闭。
+  }
+}
+
+function subscribeDesktop(update: () => void) {
+  window.addEventListener('storage', update);
+  window.addEventListener('damail:desktop', update);
+  return () => {
+    window.removeEventListener('storage', update);
+    window.removeEventListener('damail:desktop', update);
+  };
+}
+
+export function useDesktopNotifications(userId: number) {
+  return useSyncExternalStore(subscribeDesktop, () => {
+    try {
+      return localStorage.getItem(desktopKey(userId)) === 'on';
+    } catch {
+      return false;
+    }
+  });
+}

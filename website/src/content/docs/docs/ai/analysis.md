@@ -14,7 +14,7 @@ Go to **AI → Mail analysis**. Analysis uses the **default model** from [Models
 | Category | Important, work, personal, finance, verification, shipping, notification, social, marketing or spam — every message gets one |
 | Labels | Labels you accepted or created under [Categories & labels](/docs/ai/labels/); a message can have several |
 | Priority | High / normal / low; high-priority mail shows up in **Important** |
-| Needs reply | Messages that need a reply show up under the needs-reply filter |
+| Needs reply | Messages that need a reply get a **Reply** tag; you can also search with `is:needs-reply` |
 | Summary | One sentence on what the message is about and what you need to do |
 | Extracted info | Verification codes, amounts, due dates, tracking numbers, to-dos |
 
@@ -23,6 +23,10 @@ Where to see it:
 - **Message list**: a category tag on each message; click it to see similar mail
 - **Message view**: the **AI summary** card at the top, with the summary, extracted details and the model that produced it
 - **Search**: syntax such as `category:finance`, `priority:high`, `is:needs-reply` and `has:code` filters on analysis results — see [Search syntax](/docs/search/)
+
+### Mark as no reply needed
+
+If the AI says a message needs a reply but you don't plan to send one, click **No reply needed** on the AI summary card, or mark it from the right-click menu or under **Needs reply** on the overview. It no longer counts as needing a reply or appears as such in reports, and re-analyzing the message keeps your choice. Click **Restore** to change it back.
 
 ## Settings
 

@@ -11,8 +11,9 @@ description: 搜索框支持的条件
 | `to:` | `to:me@example.com` | 收件人 |
 | `subject:` | `subject:发票` | 主题 |
 | `account:` | `account:gmail` | 邮箱地址、名称或服务商 |
-| `folder:` | `folder:sent` | `inbox` `sent` `junk` `trash` 或文件夹名称 |
+| `folder:` | `folder:sent` | `inbox` `sent` `archive` `junk` `trash` 或文件夹名称 |
 | `is:` | `is:unread` | `unread` `read` `starred` `answered` |
+| `is:risky` | `-is:risky` | 可疑或危险的邮件，也可以用 `is:suspicious` `is:dangerous`，见[钓鱼邮件检测](/zh/docs/phishing/) |
 | `has:attachment` | | 带附件 |
 | `after:` / `before:` | `after:2026-10-01` `after:7d` | 日期范围，`before` 不含当天。也可以写相对日期：`today` `yesterday` `7d`（含今天在内的最近 7 天）`2w` `3m` `1y` |
 | `label:` | `label:客户` | 标签 |
@@ -29,6 +30,16 @@ description: 搜索框支持的条件
 | `has:code` | 含验证码 |
 
 中文写法也可以用，例如 `发件人:`、`未读`、`今天`、`近7天`、`之后:3个月`，提交时会自动换成上面的语法。要按「今天」「未读」这些词本身搜索时，加上引号。
+
+## 限制
+
+搜索框、REST API、MCP 和 AI 助手都适用：
+
+- 搜索语句最长 2000 个字符。
+- 最多 30 个条件。每个关键词、排除词和筛选条件各算一个，重复的只算一次。引号里的短语算一个条件，搜索一整句话时请加上引号。
+- 超出时返回错误（REST API 为 HTTP 400），不会自动截断。
+- 执行超过 15 秒的搜索会被取消（REST API 为 HTTP 503）。请减少关键词，或加上邮箱、日期等条件缩小范围。自部署时可以用 [`SEARCH_TIMEOUT_SEC`](/zh/docs/configuration/) 调整。
+- 同时执行的搜索数有限（总共 4 个，每个用户、API Key 或 OAuth 授权各 2 个），其余排队。同一个调用方排队超过 20 个时，多出的会被拒绝（HTTP 429）；排队超过 10 秒的也会放弃（HTTP 503）。需要大量搜索时请依次执行，不要同时发出。
 
 ## 补全和快捷操作
 

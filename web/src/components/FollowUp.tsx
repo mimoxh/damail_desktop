@@ -1,11 +1,13 @@
 import { BellOutlined, CheckOutlined, CloseOutlined, DownOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App, Button, DatePicker, Dropdown, Modal, Tag, Tooltip, Typography, type MenuProps } from 'antd';
+import { App, Button, DatePicker, Dropdown, Modal, Tag, Typography, type MenuProps } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useState } from 'react';
 import { api, type FollowUpBrief, type MessageDetail, type WaitingInfo } from '../api';
 import { formatSendAt } from '../lib/format';
 import { t } from '../i18n';
+import { ThreadInfoButton } from './ThreadInfoButton';
+import { Tooltip } from './Tooltip';
 
 /** 写信时的「几天没回复提醒我」 */
 // label 是 getter，按当前界面语言取
@@ -33,21 +35,21 @@ export function WaitingLine({ waiting }: { waiting: WaitingInfo }) {
   const hours = (Date.now() - new Date(waiting.sentAt).getTime()) / 3600_000;
   const who = waiting.to.name || waiting.to.address || t.followUp.them;
   const fu = waiting.followUp;
+  const due = fu?.status === 'due';
+  const reminder = due ? t.followUp.due : fu?.status === 'open' && fu.dueAt ? t.followUp.remindAt(formatSendAt(fu.dueAt)) : null;
+  const status = t.followUp.waitingFor(who, waitLabel(hours)) + (waiting.baselineHours !== null ? t.followUp.usually(waitLabel(waiting.baselineHours)) : '');
   return (
     <span className="waiting-line">
       <Typography.Text type="secondary" ellipsis style={{ fontSize: 12, minWidth: 0 }}>
-        {t.followUp.waitingFor(who, waitLabel(hours))}
-        {waiting.baselineHours !== null && t.followUp.usually(waitLabel(waiting.baselineHours))}
+        {status}
       </Typography.Text>
-      {fu?.status === 'due' && (
-        <Tag color="error" icon={<BellOutlined />} style={{ marginInlineEnd: 0, fontSize: 11 }}>
-          {t.followUp.due}
-        </Tag>
-      )}
-      {fu?.status === 'open' && fu.dueAt && (
-        <Tag icon={<BellOutlined />} style={{ marginInlineEnd: 0, fontSize: 11 }}>
-          {t.followUp.remindAt(formatSendAt(fu.dueAt))}
-        </Tag>
+      {reminder && (
+        <ThreadInfoButton className={due ? 'waiting-due' : 'waiting-scheduled'} details={`${reminder}\n${status}`}>
+          <Tag color={due ? 'error' : undefined} style={{ marginInlineEnd: 0, fontSize: 11 }}>
+            <BellOutlined />
+            <span className="waiting-reminder-text">{reminder}</span>
+          </Tag>
+        </ThreadInfoButton>
       )}
     </span>
   );

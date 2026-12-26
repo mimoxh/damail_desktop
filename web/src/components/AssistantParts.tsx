@@ -19,13 +19,15 @@ import {
 import { Actions, Sources, Think } from '@ant-design/x';
 import XMarkdown from '@ant-design/x-markdown';
 import { useQueries } from '@tanstack/react-query';
-import { Alert, Button, Flex, Tooltip, Typography } from 'antd';
+import { Alert, Button, Flex, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { useEffect, useState, type ReactNode } from 'react';
 import { api, type MessageDetail } from '../api';
+import { useIsCoarsePointer } from '../hooks/viewport';
 import { greeting } from '../lib/format';
 import { intlLocale, t } from '../i18n';
 import type { Step, Usage } from './assistant/types';
+import { Tooltip } from './Tooltip';
 
 // / 快捷指令；前四个也是欢迎页的卡片
 const SUGGESTION_ICONS = {
@@ -161,6 +163,7 @@ function tokensPerSecond(u: Usage) {
 
 /** 回答下方的信息：模型 · tokens · 速度 · 费用 · 耗时，悬停看明细 */
 export function UsageMeta({ model, channelName, usage }: { model?: string; channelName?: string | null; usage?: Usage }) {
+  const isCoarse = useIsCoarsePointer();
   if (!model && !usage) return null;
   const speed = usage && tokensPerSecond(usage);
   const parts = [
@@ -188,7 +191,7 @@ export function UsageMeta({ model, channelName, usage }: { model?: string; chann
     channelName && t.assistant.usage.channel(channelName)
   );
   return (
-    <Tooltip title={detail} placement="bottomLeft">
+    <Tooltip title={detail} placement="bottomLeft" trigger={isCoarse ? 'click' : 'hover'}>
       <Typography.Text type="secondary" className="assistant-meta">
         {parts.join(' · ')}
       </Typography.Text>
@@ -306,7 +309,7 @@ export function MessageSources({ ids, onOpen }: { ids: number[]; onOpen: (id: nu
                 if (e.key === 'Enter') onOpen(id);
               }}
             >
-              <span className="assistant-source-subject">
+              <span className="assistant-source-subject" title={m ? m.subject || t.assistant.noSubject : undefined}>
                 {m ? m.subject || t.assistant.noSubject : results[i]?.isError ? t.assistant.mailUnavailable(id) : t.assistant.mail(id)}
               </span>
               {m && <span className="assistant-source-meta">{[from, dayjs(m.date).format('MM-DD HH:mm')].filter(Boolean).join(' · ')}</span>}

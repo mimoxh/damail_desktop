@@ -37,6 +37,16 @@ Cost = model price × tokens × channel rate. Prices are set when editing a chan
 - Models without a price aren't counted; the stats page tells you how many requests were left out
 - After adding prices, **Recalculate at current prices** fills in the cost of those requests
 
+## AI budget
+
+Go to **AI → Usage** to set a daily limit, a monthly limit or both in USD. Both are off by default. Clear an amount to disable that limit. All priced AI calls on the instance count, including calls made earlier in the current period. Limits reset at midnight in the server's time zone, daily or on the first day of each month.
+
+For example, a $10 daily limit with an 80% warning triggers a warning at $8 and pauses automatic analysis at $10. Daily and monthly limits each trigger at most one warning and one pause notice per period. Alerts appear in the app. Notification channels can also subscribe to `ai.budget`.
+
+Reaching either limit skips automatic analysis of new messages, queued calls and retries. Sending, receiving, sync, local security checks, ordinary inbox rules and notifications continue. Once all enabled limits have room again, new mail is analyzed automatically. Analyze skipped messages manually if needed. They are never replayed automatically.
+
+Limits use recorded costs. Requests already in flight and manual actions confirmed after a pause, including entire batches, can incur additional charges. Calls missing prices or token counts are excluded, so the provider's bill can be higher. Recalculating costs after adding prices also updates the budget.
+
 ## Keeping costs down
 
 - Use a cheap, fast model with low effort for mail analysis

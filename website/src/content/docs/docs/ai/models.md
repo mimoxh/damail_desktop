@@ -56,7 +56,9 @@ There are three model settings at the bottom of the page:
 | **AI assistant** | The chat panel in the corner | Needs tool calling; a stronger model works better |
 | **Translation** | The **Translate** button on a message | Can use its own channel and model, with a target language |
 
-The assistant and translation **follow the default channel and model** unless you change them; switching channel means picking a model again.
+The assistant and translation **follow the default channel and model** unless you change them. When you switch channels or edit a model list, DaMail keeps models that are still available and names you entered outside the old list. If the new channel has no models, enter a model name before saving.
+
+Deleting a channel returns the assistant and translation to the default channel if they used the deleted one. If you delete the default channel, choose a new one before saving. To remove all channels, turn off AI first.
 
 **Effort** controls how long the model thinks: "low" is enough for categorizing; higher is slower and uses more tokens. Anthropic supports low / medium / high / xhigh / max; OpenAI Chat and OpenAI Responses support low / medium / high.
 

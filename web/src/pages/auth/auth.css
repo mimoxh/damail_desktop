@@ -8,7 +8,8 @@
   display: grid;
   grid-template-columns: 1.1fr 1fr;
   min-height: 100%;
-  overflow: hidden;
+  min-height: 100dvh;
+  overflow-x: clip;
   background: var(--ant-color-bg-container);
 }
 .auth-page *,
@@ -18,8 +19,8 @@
 }
 .auth-lang {
   position: absolute;
-  top: 24px;
-  right: 24px;
+  top: calc(24px + var(--sat, 0px));
+  right: calc(24px + var(--sar, 0px));
   z-index: 2;
 }
 .auth-logo-mark {
@@ -27,16 +28,6 @@
   height: 36px;
   font-size: 19px;
 }
-.auth-compact-logo {
-  display: none;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 28px;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--ant-color-text);
-}
-
 /* 进场：按 --i 依次上浮出现；表单整体稍晚一点 */
 .auth-enter {
   animation: auth-rise 0.7s cubic-bezier(0.2, 0.7, 0.2, 1) both;
@@ -81,6 +72,15 @@
 .auth-form .ant-input-prefix {
   margin-inline-end: 8px;
   color: var(--ant-color-text-quaternary);
+}
+/* 浏览器自动填充会用 UA 样式覆盖输入框底色与文字色。
+ * 保留柔和的自动填充提示，同时让用户名和密码随当前明暗主题配色。
+ * 仅作用于登录 / 初始化表单的原生输入框，不影响外层下划线和校验状态。 */
+.auth-form input:is(:autofill, :-webkit-autofill) {
+  -webkit-text-fill-color: var(--ant-color-text);
+  caret-color: var(--ant-color-text);
+  box-shadow: inset 0 0 0 1000px var(--ant-color-bg-container);
+  box-shadow: inset 0 0 0 1000px color-mix(in srgb, var(--mh-accent) 8%, var(--ant-color-bg-container));
 }
 .auth-caps {
   display: inline-flex;
@@ -375,11 +375,11 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 72px 24px 64px;
+  padding: calc(72px + var(--sat, 0px)) max(24px, var(--sar, 0px)) calc(64px + var(--sab, 0px)) max(24px, var(--sal, 0px));
 }
 .auth-main-foot {
   position: absolute;
-  bottom: 24px;
+  bottom: calc(24px + var(--sab, 0px));
   display: flex;
   gap: 6px;
   align-items: center;
@@ -417,26 +417,131 @@
   opacity: 1;
 }
 
-/* 窄屏：只留表单 */
+/* 窄屏：只留表单，像手机应用的登录页——大图标、居中的标题、独立的圆角输入框，整块垂直居中 */
 @media (max-width: 900px) {
   .auth-page {
     grid-template-columns: 1fr;
+    /* 透出 <html> 的底色，和状态栏、启动画面连成一片 */
+    background: transparent;
   }
   .auth-side {
     display: none;
   }
-  .auth-compact-logo {
-    display: flex;
+  .auth-lang {
+    top: calc(16px + var(--sat, 0px));
+    right: calc(16px + var(--sar, 0px));
+  }
+  .auth-main {
+    /* 下边多留一点，让内容落在视觉中心（略偏上） */
+    padding: calc(64px + var(--sat, 0px)) max(24px, var(--sar, 0px)) calc(112px + var(--sab, 0px)) max(24px, var(--sal, 0px));
+  }
+  .auth-form {
+    text-align: center;
+  }
+  .auth-form .auth-logo-mark {
+    width: 72px;
+    height: 72px;
+    margin-bottom: 20px;
+    border-radius: calc(20px * var(--mh-r));
+    font-size: 38px;
+    box-shadow: 0 12px 28px -10px color-mix(in srgb, var(--mh-accent) 55%, transparent);
+  }
+  .auth-title {
+    font-size: 26px;
+  }
+  .auth-subtitle {
+    margin-bottom: 32px;
+    font-size: 15px;
+  }
+  .auth-alert,
+  .auth-form .ant-form-item-explain,
+  .auth-form .ant-form-item-extra {
+    text-align: start;
+  }
+  .auth-form :is(.ant-form-item-explain, .ant-form-item-extra) {
+    padding: 4px 16px;
+    font-size: 13px;
+  }
+
+  /* 标签由输入框里的提示文字代替，只留给读屏软件 */
+  .auth-form .ant-form-item-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .auth-form .ant-form-item {
+    margin-bottom: 12px;
+  }
+  .auth-page .auth-form .ant-input-affix-wrapper {
+    height: 52px;
+    padding-inline: 16px;
+    border-radius: calc(14px * var(--mh-r));
+    font-size: 16px;
+  }
+  /* 深色下组件默认底色比页面还暗，改成比页面稍亮；自动填充的底色跟着换 */
+  [data-theme='dark'] .auth-page .auth-form .ant-input-affix-wrapper {
+    background: #262a33;
+  }
+  [data-theme='dark'] .auth-form input:is(:autofill, :-webkit-autofill) {
+    box-shadow: inset 0 0 0 1000px color-mix(in srgb, var(--mh-accent) 8%, #262a33);
+  }
+  .auth-form .ant-input-affix-wrapper:not(:focus-within, .ant-input-status-error) {
+    border-color: var(--ant-color-border-secondary);
+  }
+  .auth-form .ant-input-prefix {
+    margin-inline-end: 10px;
+    font-size: 17px;
+  }
+  .auth-page .auth-submit.ant-btn {
+    height: 52px;
+    margin-top: 12px;
+    border-radius: calc(14px * var(--mh-r));
+    font-size: 16px;
+  }
+
+  /* 软键盘弹出：整块放进键盘上方的可见区域（变量见 hooks/keyboardViewport.ts），收紧间距让登录按钮也露出来 */
+  :root[data-keyboard='open'] .auth-page {
+    position: absolute;
+    top: var(--kb-top);
+    right: 0;
+    left: 0;
+    height: var(--kb-height);
+    min-height: 0;
+    overflow-y: auto;
+  }
+  :root[data-keyboard='open'] .auth-main {
+    /* 放得下就居中，放不下从顶部开始滚动 */
+    justify-content: safe center;
+    padding-block: 16px;
+  }
+  :root[data-keyboard='open'] .auth-form .auth-logo-mark {
+    width: 52px;
+    height: 52px;
+    margin-bottom: 12px;
+    border-radius: calc(15px * var(--mh-r));
+    font-size: 27px;
+  }
+  :root[data-keyboard='open'] .auth-title {
+    margin-bottom: 20px;
+    font-size: 22px;
+  }
+  /* 有错误提示时再让出图标的位置，否则登录按钮会被挤到键盘后面 */
+  :root[data-keyboard='open'] :is(.auth-subtitle, .auth-main-foot, .auth-form:has(.auth-alert) .auth-logo-mark) {
+    display: none;
   }
 }
-@media (max-width: 480px) {
+@media (max-height: 620px) {
   .auth-main {
     justify-content: flex-start;
-    padding: 72px 16px 72px;
+    padding-bottom: calc(24px + var(--sab, 0px));
   }
-  .auth-lang {
-    top: 16px;
-    right: 16px;
+  .auth-main-foot {
+    position: static;
+    margin-top: 28px;
   }
 }
 

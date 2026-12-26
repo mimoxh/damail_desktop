@@ -21,6 +21,17 @@ function layout(title: string, body: string) {
 :root{--bg:#f5f6f8;--card:#fff;--text:#1f2329;--muted:#646a73;--line:#e4e6eb;--soft:#f7f8fa;--primary:#1677ff;--primary-soft:#e6f4ff;--danger:#d4380d;--ok-bg:#f6ffed;--ok-text:#389e0d;--blue-bg:#e6f4ff;--blue-text:#0958d9;--red-bg:#fff1f0;--red-text:#cf1322}
 @media (prefers-color-scheme: dark){:root{--bg:#141414;--card:#1f1f1f;--text:#e6e6e6;--muted:#a6a6a6;--line:#303030;--soft:#262626;--primary:#4096ff;--primary-soft:#111d2c;--danger:#ff7a45;--ok-bg:#162312;--ok-text:#73d13d;--blue-bg:#111d2c;--blue-text:#69b1ff;--red-bg:#2a1215;--red-text:#ff7875}}
 *{box-sizing:border-box}
+/* 授权页只允许内联样式，页面和邮箱列表沿用主界面的细滚动条 */
+@media (forced-colors:none){
+:root{--thumb:rgba(5,5,5,.06);--thumb-hover:rgba(0,0,0,.15);--thumb-active:rgba(0,0,0,.25)}
+@media (prefers-color-scheme:dark){:root{--thumb:rgba(253,253,253,.12);--thumb-hover:rgba(255,255,255,.18);--thumb-active:rgba(255,255,255,.25)}}
+::-webkit-scrollbar{width:12px;height:12px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:99px;background:var(--thumb) padding-box}
+::-webkit-scrollbar-thumb:hover{background-color:var(--thumb-hover)}
+::-webkit-scrollbar-thumb:active{background-color:var(--thumb-active)}
+@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--thumb) transparent}}
+}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
 main{max-width:640px;margin:40px auto;padding:0 16px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:24px 24px 0}

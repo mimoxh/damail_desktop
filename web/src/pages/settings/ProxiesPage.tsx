@@ -1,12 +1,14 @@
 import { ApiOutlined, DeleteOutlined, EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Table, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Empty, Flex, Form, Input, InputNumber, Modal, Popconfirm, Select, Spin, Table, Tag, Typography } from 'antd';
 import { useState } from 'react';
 import { api, type ProxyItem, type ProxyProtocol, type ProxyTestResult } from '../../api';
 import { TableFill } from '../../components/TableFill';
 import { useProxies } from '../../hooks/data';
+import { useIsMobile } from '../../hooks/viewport';
 import { horizontalForm, tip } from '../../lib/form';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 const PROTOCOLS: { value: ProxyProtocol; label: string; port: number }[] = [
   { value: 'socks5', label: 'SOCKS5', port: 1080 },
@@ -24,6 +26,7 @@ const address = (p: Pick<ProxyItem, 'protocol' | 'host' | 'port'>) => `${p.proto
 export function ProxiesPage() {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const list = useProxies();
   const [editing, setEditing] = useState<ProxyItem | 'new' | null>(null);
   const [saving, setSaving] = useState(false);
@@ -95,9 +98,9 @@ export function ProxiesPage() {
   };
 
   return (
-    <div style={{ padding: 24, height: '100%', overflow: 'auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
+    <div className="page-pad settings-flex-page">
       <Flex align="center" justify="space-between" style={{ marginBottom: 16 }} gap={16} wrap>
-        <div>
+        <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <Typography.Title level={4} style={{ margin: 0 }}>
             {t.proxies.title}
           </Typography.Title>
@@ -108,77 +111,135 @@ export function ProxiesPage() {
         </Button>
       </Flex>
 
-      <TableFill>
-        {(y) => (
-          <Table<ProxyItem>
-            rowKey="id"
-            bordered
-            loading={list.isPending}
-            dataSource={list.data}
-            pagination={false}
-            scroll={{ x: 720, y }}
-            locale={{ emptyText: t.proxies.empty }}
-            columns={[
-              { title: t.proxies.name, dataIndex: 'name', width: 200, ellipsis: true },
-              {
-                title: t.proxies.address,
-                width: 280,
-                render: (_, p) => (
-                  <Typography.Text code style={{ whiteSpace: 'nowrap' }}>
-                    {address(p)}
-                  </Typography.Text>
-                ),
-              },
-              {
-                title: t.proxies.auth,
-                width: 160,
-                ellipsis: true,
-                render: (_, p) => (p.username ? p.username : <Typography.Text type="secondary">{t.proxies.none}</Typography.Text>),
-              },
-              {
-                title: t.proxies.inUse,
-                dataIndex: 'accountCount',
-                width: 120,
-                align: 'right',
-                render: (n: number) => (n ? t.proxies.accountCount(n) : <Typography.Text type="secondary">{t.proxies.unused}</Typography.Text>),
-              },
-              {
-                title: '',
-                width: 130,
-                render: (_, p) => (
-                  <Flex gap={4}>
-                    <Tooltip title={t.proxies.testTarget(DEFAULT_TARGET)}>
-                      <Button type="text" icon={<ApiOutlined />} loading={testing === p.id} onClick={() => testRow(p)} />
-                    </Tooltip>
-                    <Button type="text" icon={<EditOutlined />} onClick={() => open(p)} />
-                    <Popconfirm
-                      title={t.proxies.deleteTitle}
-                      description={p.accountCount ? t.proxies.deleteDesc(p.accountCount) : undefined}
-                      okText={t.common.delete}
-                      okButtonProps={{ danger: true }}
-                      onConfirm={() => remove(p)}
-                    >
-                      <Button type="text" danger icon={<DeleteOutlined />} />
-                    </Popconfirm>
-                  </Flex>
-                ),
-              },
-            ]}
-          />
-        )}
-      </TableFill>
+      {isMobile ? (
+        list.isPending ? (
+          <Flex justify="center" style={{ padding: 32 }}>
+            <Spin />
+          </Flex>
+        ) : !list.data?.length ? (
+          <Empty description={t.proxies.empty} style={{ marginBlock: 32 }} />
+        ) : (
+          <div className="mobile-card-list">
+            {list.data.map((p) => (
+              <div key={p.id} className="mobile-entity-card">
+                <div className="mobile-entity-head">
+                  <div className="mobile-entity-identity">
+                    <div className="mobile-entity-title">{p.name}</div>
+                    <div className="mobile-entity-sub">
+                      <Typography.Text code style={{ wordBreak: 'break-all' }}>
+                        {address(p)}
+                      </Typography.Text>
+                    </div>
+                  </div>
+                  <Tag color={p.accountCount ? 'blue' : undefined} style={{ marginInlineEnd: 0, flex: 'none' }}>
+                    {p.accountCount ? t.proxies.accountCount(p.accountCount) : t.proxies.unused}
+                  </Tag>
+                </div>
+                <div className="mobile-entity-meta">
+                  <div className="mobile-entity-meta-item is-full">
+                    <span className="mobile-entity-meta-label">{t.proxies.auth}</span>
+                    <span className="mobile-entity-meta-value">
+                      {p.username ? p.username : <Typography.Text type="secondary">{t.proxies.none}</Typography.Text>}
+                    </span>
+                  </div>
+                </div>
+                <div className="mobile-entity-actions">
+                  <Button icon={<ApiOutlined />} loading={testing === p.id} onClick={() => testRow(p)}>
+                    {t.accountForm.testConnection}
+                  </Button>
+                  <Button icon={<EditOutlined />} onClick={() => open(p)}>
+                    {t.common.edit}
+                  </Button>
+                  <Popconfirm
+                    title={t.proxies.deleteTitle}
+                    description={p.accountCount ? t.proxies.deleteDesc(p.accountCount) : undefined}
+                    okText={t.common.delete}
+                    okButtonProps={{ danger: true }}
+                    onConfirm={() => remove(p)}
+                  >
+                    <Button danger icon={<DeleteOutlined />}>
+                      {t.common.delete}
+                    </Button>
+                  </Popconfirm>
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      ) : (
+        <TableFill>
+          {(y) => (
+            <Table<ProxyItem>
+              rowKey="id"
+              bordered
+              loading={list.isPending}
+              dataSource={list.data}
+              pagination={false}
+              scroll={{ x: 720, y }}
+              locale={{ emptyText: t.proxies.empty }}
+              columns={[
+                { title: t.proxies.name, dataIndex: 'name', width: 200, ellipsis: true },
+                {
+                  title: t.proxies.address,
+                  width: 280,
+                  render: (_, p) => (
+                    <Typography.Text code style={{ whiteSpace: 'nowrap' }}>
+                      {address(p)}
+                    </Typography.Text>
+                  ),
+                },
+                {
+                  title: t.proxies.auth,
+                  width: 160,
+                  ellipsis: true,
+                  render: (_, p) => (p.username ? p.username : <Typography.Text type="secondary">{t.proxies.none}</Typography.Text>),
+                },
+                {
+                  title: t.proxies.inUse,
+                  dataIndex: 'accountCount',
+                  width: 120,
+                  align: 'right',
+                  render: (n: number) => (n ? t.proxies.accountCount(n) : <Typography.Text type="secondary">{t.proxies.unused}</Typography.Text>),
+                },
+                {
+                  title: '',
+                  width: 130,
+                  render: (_, p) => (
+                    <Flex gap={4}>
+                      <Tooltip title={t.proxies.testTarget(DEFAULT_TARGET)}>
+                        <Button type="text" icon={<ApiOutlined />} loading={testing === p.id} onClick={() => testRow(p)} />
+                      </Tooltip>
+                      <Button type="text" icon={<EditOutlined />} onClick={() => open(p)} />
+                      <Popconfirm
+                        title={t.proxies.deleteTitle}
+                        description={p.accountCount ? t.proxies.deleteDesc(p.accountCount) : undefined}
+                        okText={t.common.delete}
+                        okButtonProps={{ danger: true }}
+                        onConfirm={() => remove(p)}
+                      >
+                        <Button type="text" danger icon={<DeleteOutlined />} />
+                      </Popconfirm>
+                    </Flex>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </TableFill>
+      )}
 
       <Modal
         open={!!editing}
         title={current ? t.proxies.edit : t.proxies.add}
         onCancel={() => setEditing(null)}
         destroyOnHidden
+        styles={{ body: { maxHeight: isMobile ? 'calc(100dvh - 228px - var(--sat) - var(--sab))' : 'calc(100dvh - 200px)', overflowY: 'auto' } }}
         footer={
-          <Flex justify="space-between" gap={8}>
+          <Flex justify="space-between" gap={8} wrap>
             <Button icon={<ApiOutlined />} loading={testing === 'form'} onClick={testForm}>
               {t.accountForm.testConnection}
             </Button>
-            <Flex gap={8}>
+            <Flex gap={8} wrap>
               <Button onClick={() => setEditing(null)}>{t.common.cancel}</Button>
               <Button type="primary" loading={saving} onClick={save}>
                 {t.common.save}
@@ -205,7 +266,7 @@ export function ProxiesPage() {
             <Input placeholder={t.proxies.hostPlaceholder} autoComplete="off" />
           </Form.Item>
           <Form.Item name="port" label={t.proxies.port} rules={[{ required: true, message: t.proxies.portRequired }]}>
-            <InputNumber min={1} max={65535} style={{ width: 160 }} />
+            <InputNumber min={1} max={65535} style={{ width: isMobile ? '100%' : 160 }} />
           </Form.Item>
           <Form.Item name="username" label={t.proxies.username}>
             <Input placeholder={t.proxies.noAuth} autoComplete="off" />

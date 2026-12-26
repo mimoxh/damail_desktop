@@ -83,7 +83,8 @@ export type SafeRequest = {
   url: string | URL;
   method?: 'GET' | 'POST';
   headers?: Record<string, string>;
-  body?: string;
+  // 二进制请求体（如加密后的 Web Push 消息）直接发送
+  body?: string | Buffer;
   timeoutMs?: number;
   // 响应体最多读这么多，多出来的丢掉
   maxBytes?: number;
@@ -113,7 +114,7 @@ export function safeRequest(req: SafeRequest): Promise<SafeResponse> {
   const url = parseOutboundUrl(req.url, req);
   const timeoutMs = req.timeoutMs ?? 15_000;
   const maxBytes = req.maxBytes ?? 64 * 1024;
-  const body = req.body === undefined ? undefined : Buffer.from(req.body);
+  const body = typeof req.body === 'string' ? Buffer.from(req.body) : req.body;
   const mod = url.protocol === 'https:' ? https : http;
 
   return new Promise((resolve, reject) => {

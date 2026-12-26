@@ -46,7 +46,7 @@ ChatGPT 自定义 MCP 连接器要求标准 OAuth。用户在 ChatGPT 添加 DaM
 | --- | --- | --- | --- |
 | `mail:read` | read | 读邮件、会话、附件、草稿、统计、日报、通讯录 | `list_accounts` `list_folders` `semantic_search` `search_emails` `get_email` `get_thread` `get_attachment` `get_stats` `list_waiting` `list_subscriptions` `list_contacts` `translate_email` `get_report` `list_reports` `list_drafts` `get_draft` |
 | `mail:organize` | organize | 标记、移动、跟进提醒 | `mark_emails` `move_emails` `set_follow_up` `clear_follow_up` |
-| `mail:draft` | draft | 写草稿、提交网页审批、撤销 | `create_draft` `update_draft` `delete_draft` `request_send` `cancel_send` |
+| `mail:draft` | draft | 写草稿、提交网页审批、撤销 | `create_draft` `update_draft` `delete_draft` `add_attachment` `remove_attachment` `request_send` `cancel_send` |
 | `mail:send` | send | 不经网页审批直接发送**本授权创建的**草稿 | `send_draft` |
 
 - PRM 的 `scopes_supported` 只给 `mail:read`，客户端默认只请求只读；其他权限在调用时按需提示（逐步授权）

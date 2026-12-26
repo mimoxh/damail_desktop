@@ -2,6 +2,7 @@ import { App, Button } from 'antd';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import { useNewRelease } from '../hooks/updates';
+import { MEDIA_QUERIES, matchMediaQuery } from '../hooks/viewport';
 import { t } from '../i18n';
 import { RELEASE } from '../lib/release';
 
@@ -23,6 +24,7 @@ export function useUpdateNotice() {
   const open = (key: string, title: string, description: string) =>
     notification.open({
       key,
+      placement: matchMediaQuery(MEDIA_QUERIES.mobile) ? 'bottom' : 'topRight',
       duration: 12,
       title,
       description,

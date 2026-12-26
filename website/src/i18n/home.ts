@@ -26,7 +26,7 @@ const zh = {
   },
   /** 首屏产品图：照真实界面复刻 */
   app: {
-    rail: ['概览', '邮件', '草稿', '订阅', '通讯录', '报告', '统计', '智能', '审计', '助手', '设置'],
+    rail: ['概览', '邮件', '草稿', '订阅', '通讯录', '报告', '统计', '智能', '安全', '通知', '审计', '助手', '设置'],
     avatar: 'A',
     mail: '邮件',
     compose: '写邮件',
@@ -37,6 +37,7 @@ const zh = {
       ['未读', '8', false],
       ['星标', '', false],
       ['已发送', '', false],
+      ['风险邮件', '', false],
       ['分类', '', false],
     ] as [string, string, boolean][],
     accountsTitle: '邮箱',
@@ -132,7 +133,7 @@ const zh = {
     title: '收得齐，看得懂，重要的不会漏',
     sync: {
       title: '所有邮箱，实时收齐',
-      desc: 'Gmail、Outlook、QQ、163、iCloud、企业邮和任意 IMAP 邮箱，新邮件 1 秒内到达；已读、星标、归档双向同步。',
+      desc: 'Gmail、Outlook、QQ、163、iCloud、企业邮和任意 IMAP 邮箱。IMAP 新邮件 1 秒内到达，Outlook 每分钟检查一次；已读、星标、归档双向同步。',
       toast: ['王', '王芳', 'Re: 下周产品评审时间', '刚刚'],
       accounts: [
         ['gmail', '个人 Gmail'],
@@ -204,7 +205,7 @@ const zh = {
         ['读取会话', '王芳 · 3 封', 'ok'],
         ['创建草稿', '回复王芳', 'ok'],
         ['提交发送审批', '等你批准', 'wait'],
-        ['发送草稿', '哒咩！没有发信权限', 'no'],
+        ['发送草稿', '已拦截：没有发信权限', 'no'],
       ] as [string, string, 'ok' | 'wait' | 'no'][],
     },
     approve: {
@@ -226,17 +227,21 @@ const zh = {
   more: {
     kicker: '还有这些',
     title: '日常用得上的，都已经备好',
-    /** [图标, 标题, 说明, 颜色] */
+    /** [图标, 标题, 说明, 颜色, 文档页（docs/ 之后的路径）] */
     items: [
-      ['mail', '订阅一键退订', '找出不看的订阅，直接退掉', 'blue'],
-      ['chart', '日报周报', '每天、每周自动汇总', 'purple'],
-      ['search', 'AI 搜索', '一句话找到那封邮件', 'cyan'],
-      ['clock', '定时与撤销发送', '发出前还能反悔', 'orange'],
-      ['shield', '审计日志', 'Agent 的每次操作都有记录', 'green'],
-      ['terminal', 'REST API 与 Webhook', '接进你自己的自动化', 'slate'],
-      ['lock', '凭证加密保存', '主密钥只在你手里', 'red'],
-      ['globe', '中文友好', 'GBK 解码，中文全文搜索', 'indigo'],
-    ] as [string, string, string, string][],
+      ['mail', '订阅一键退订', '找出不看的订阅，直接退掉', 'blue', 'subscriptions/'],
+      ['chart', '日报周报', '每天、每周自动汇总', 'purple', 'automation/reports/'],
+      ['search', 'AI 搜索', '一句话找到那封邮件', 'cyan', 'ai/search/'],
+      ['clock', '定时与撤销发送', '发出前还能反悔', 'orange', 'mail/#延迟发送和撤销'],
+      ['alert', '钓鱼邮件检测（测试版）', '标出可疑邮件，风险链接先确认', 'orange', 'phishing/'],
+      ['monitor', '安装为应用', '装到电脑和手机，支持桌面通知', 'indigo', 'quick-start/#安装为应用pwa'],
+      ['gauge', 'AI 预算', '设好上限，用完暂停自动分析', 'green', 'ai/usage/#ai-预算'],
+      ['bolt', '命令行与 Agent Skill', '让 Agent 用命令行查邮件、写草稿', 'purple', 'cli/'],
+      ['shield', '审计日志', 'Agent 的每次操作都有记录', 'green', 'mcp/#安全设计'],
+      ['terminal', 'REST API 与 Webhook', '接进你自己的自动化', 'slate', 'rest-api/'],
+      ['lock', '凭证加密保存', '主密钥只在你手里', 'red', 'quick-start/#数据加密'],
+      ['globe', '中文友好', 'GBK 解码，中文全文搜索', 'indigo', 'search/'],
+    ] as [string, string, string, string, string][],
   },
   start: {
     kicker: '快速开始',
@@ -288,7 +293,7 @@ const en: typeof zh = {
     copied: 'Copied',
   },
   app: {
-    rail: ['Home', 'Mail', 'Drafts', 'Subs', 'Contacts', 'Reports', 'Stats', 'AI', 'Audit', 'Assistant', 'Settings'],
+    rail: ['Home', 'Mail', 'Drafts', 'Subs', 'Contacts', 'Reports', 'Stats', 'AI', 'Security', 'Alerts', 'Audit', 'Assistant', 'Settings'],
     avatar: 'A',
     mail: 'Mail',
     compose: 'Compose',
@@ -299,6 +304,7 @@ const en: typeof zh = {
       ['Unread', '8', false],
       ['Starred', '', false],
       ['Sent', '', false],
+      ['Risky', '', false],
       ['Categories', '', false],
     ],
     accountsTitle: 'Mailboxes',
@@ -396,7 +402,7 @@ const en: typeof zh = {
     title: 'Everything in one place, understood, nothing missed',
     sync: {
       title: 'Every mailbox, in real time',
-      desc: 'Gmail, Outlook, iCloud, QQ, 163, company mail and any IMAP server. New mail arrives within a second, and read, starred and archived states sync both ways.',
+      desc: 'Gmail, Outlook, iCloud, QQ, 163, company mail and any IMAP server. IMAP mail arrives within a second, Outlook is checked every minute, and read, starred and archived states sync both ways.',
       toast: ['E', 'Emma Wang', 'Re: Product review next week', 'now'],
       accounts: [
         ['gmail', 'Gmail'],
@@ -466,7 +472,7 @@ const en: typeof zh = {
         ['Read thread', 'Emma · 3 emails', 'ok'],
         ['Create draft', 'Reply to Emma', 'ok'],
         ['Submit for approval', 'Waiting for you', 'wait'],
-        ['Send draft', 'Dame! No send permission', 'no'],
+        ['Send draft', 'Blocked: no send permission', 'no'],
       ],
     },
     approve: {
@@ -489,14 +495,18 @@ const en: typeof zh = {
     kicker: 'And more',
     title: 'The everyday things, already built in',
     items: [
-      ['mail', 'One-click unsubscribe', 'Find the newsletters you never read', 'blue'],
-      ['chart', 'Daily and weekly reports', 'Automatic digests of your mail', 'purple'],
-      ['search', 'AI search', 'Describe it, find it', 'cyan'],
-      ['clock', 'Scheduled and undo send', 'Change your mind before it goes', 'orange'],
-      ['shield', 'Audit log', 'Every agent action is recorded', 'green'],
-      ['terminal', 'REST API and webhooks', 'Plug into your own automation', 'slate'],
-      ['lock', 'Encrypted credentials', 'Only you hold the master key', 'red'],
-      ['globe', 'Bilingual', 'English and Chinese, CJK search', 'indigo'],
+      ['mail', 'One-click unsubscribe', 'Find the newsletters you never read', 'blue', 'subscriptions/'],
+      ['chart', 'Daily and weekly reports', 'Automatic digests of your mail', 'purple', 'automation/reports/'],
+      ['search', 'AI search', 'Describe it, find it', 'cyan', 'ai/search/'],
+      ['clock', 'Scheduled and undo send', 'Change your mind before it goes', 'orange', 'mail/#undo-send'],
+      ['alert', 'Phishing detection (Beta)', 'Warns you about risky mail', 'orange', 'phishing/'],
+      ['monitor', 'Install as an app', 'With desktop notifications', 'indigo', 'quick-start/#install-as-an-app-pwa'],
+      ['gauge', 'AI budgets', 'Pause auto-analysis at your limit', 'green', 'ai/usage/#ai-budget'],
+      ['bolt', 'CLI and Agent Skill', 'Let agents search and draft mail', 'purple', 'cli/'],
+      ['shield', 'Audit log', 'Every agent action is recorded', 'green', 'mcp/#safety'],
+      ['terminal', 'REST API and webhooks', 'Plug into your own automation', 'slate', 'rest-api/'],
+      ['lock', 'Encrypted credentials', 'Only you hold the master key', 'red', 'quick-start/#data-encryption'],
+      ['globe', 'Bilingual', 'English and Chinese, CJK search', 'indigo', 'search/'],
     ],
   },
   start: {

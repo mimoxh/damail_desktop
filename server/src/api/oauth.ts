@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { readSession, requireSession, type AppEnv } from '../auth/index.js';
 import { audit } from '../lib/audit.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { OAUTH_PROVIDERS, completeOAuth, getOAuthConfig, oauthAuthorizeUrl, saveOAuthConfig, type OAuthProvider } from '../services/oauth.js';
 import { syncEngine } from '../sync/engine.js';
 import { L } from '../i18n/index.js';
@@ -34,7 +35,7 @@ export const oauthRoutes = new Hono<AppEnv>()
     try {
       return c.redirect(await oauthAuthorizeUrl(p, c.var.auth.userId, accountId));
     } catch (err) {
-      return c.redirect(back(p, { oauth_error: (err as Error).message }));
+      return c.redirect(back(p, { oauth_error: errorMessage(err) }));
     }
   })
   .get('/:provider/callback', async (c) => {
@@ -56,6 +57,6 @@ export const oauthRoutes = new Hono<AppEnv>()
       if (account.enabled) await syncEngine.restartAccount(account.id);
       return c.redirect(back(p, { oauth: 'ok', email: account.email }));
     } catch (err) {
-      return c.redirect(back(p, { oauth_error: (err as Error).message }));
+      return c.redirect(back(p, { oauth_error: errorMessage(err) }));
     }
   });

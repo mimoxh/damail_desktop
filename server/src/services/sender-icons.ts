@@ -10,6 +10,9 @@ const MAX_BYTES = 256 * 1024;
 const CACHE_TTL = 30 * 24 * 3600_000;
 // 查不到的域名一天内不再请求
 const MISSING_TTL = 24 * 3600_000;
+// 网络出错（超时、图标服务 5xx）只记几分钟，期间同一域名直接失败，不让一页邮件反复等超时
+const FAILED_TTL = 5 * 60_000;
+const MAX_FAILED = 1000;
 const CACHE_DIR = path.join(config.dataDir, 'sender-icons');
 
 // 只接受位图；SVG 能带脚本，直接打开接口地址时会在我们的域名下执行
@@ -137,11 +140,21 @@ async function load(domain: string) {
   return null;
 }
 
+const failedUntil = new Map<string, number>();
+
 /** 返回发件域名的图标；没有图标返回 null，取图失败抛错 */
 export function senderIcon(domain: string) {
   let p = inflight.get(domain);
   if (!p) {
-    p = load(domain).finally(() => inflight.delete(domain));
+    if ((failedUntil.get(domain) ?? 0) > Date.now()) return Promise.reject(new Error('图标服务暂时不可用'));
+    p = load(domain)
+      .catch((err) => {
+        // 超过上限时丢掉最早记下的
+        if (failedUntil.size >= MAX_FAILED) failedUntil.delete(failedUntil.keys().next().value!);
+        failedUntil.set(domain, Date.now() + FAILED_TTL);
+        throw err;
+      })
+      .finally(() => inflight.delete(domain));
     inflight.set(domain, p);
   }
   return p;

@@ -1,15 +1,17 @@
 import { ApiOutlined, KeyOutlined, QuestionOutlined, ReloadOutlined, SettingOutlined, ThunderboltOutlined, UserOutlined } from '@ant-design/icons';
 import { CodeHighlighter } from '@ant-design/x';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Avatar, Badge, Button, DatePicker, Descriptions, Flex, Input, Select, Table, Tag, theme, Tooltip, Typography } from 'antd';
+import { Alert, App, Avatar, Badge, Button, DatePicker, Descriptions, Flex, Input, Select, Table, Tag, theme, Typography } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { Fragment, useState, type ReactNode } from 'react';
 import { api } from '../../api';
 import { SettingsPage } from '../../components/SettingsPage';
 import { TableFill } from '../../components/TableFill';
 import { DEFAULT_PAGE_SIZE, Paging } from '../../components/Paging';
+import { useIsMobile } from '../../hooks/viewport';
 import { useIpGeo } from '../../lib/ipGeo';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 type AuditSource = 'web' | 'api' | 'mcp' | 'oauth' | 'system';
 
@@ -172,14 +174,17 @@ function ResultCell({ row }: { row: AuditRow }) {
 }
 
 function DetailPanel({ row }: { row: AuditRow }) {
+  const isMobile = useIsMobile();
   return (
     <Descriptions
+      className="audit-detail-desc"
       size="small"
       column={1}
-      styles={{ label: { width: 96 } }}
+      layout={isMobile ? 'vertical' : 'horizontal'}
+      styles={isMobile ? undefined : { label: { width: 96 } }}
       items={[
-        { label: t.audit.action, children: <Typography.Text code>{row.action}</Typography.Text> },
-        ...(row.target ? [{ label: t.audit.target, children: <Typography.Text copyable>{row.target}</Typography.Text> }] : []),
+        { label: t.audit.action, children: <Typography.Text code style={{ wordBreak: 'break-all' }}>{row.action}</Typography.Text> },
+        ...(row.target ? [{ label: t.audit.target, children: <Typography.Text copyable style={{ wordBreak: 'break-all' }}>{row.target}</Typography.Text> }] : []),
         ...(row.account ? [{ label: t.audit.account, children: row.account }] : []),
         { label: t.audit.actor, children: t.audit.actorWithId(row.actorLabel, row.actor) },
         ...(row.ip ? [{ label: 'IP', children: <Typography.Text copyable>{row.ip}</Typography.Text> }] : []),
@@ -227,6 +232,7 @@ function RetentionSelect() {
 
 /** 审计日志：开放接口（API Key、OAuth、MCP）的每次调用，以及网页后台的写操作 */
 export function AuditLogsPage() {
+  const isMobile = useIsMobile();
   const [filter, setFilter] = useState<Filter>({});
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -273,7 +279,7 @@ export function AuditLogsPage() {
 
   return (
     <SettingsPage fill title={t.audit.title} description={t.audit.desc} extra={<RetentionSelect />}>
-      <Flex gap={8} wrap align="center" style={{ marginBottom: 12 }}>
+      <div className="filter-bar" style={{ marginBottom: 12 }}>
         <Select
           allowClear
           placeholder={t.audit.allResults}
@@ -303,10 +309,11 @@ export function AuditLogsPage() {
           options={actorOptions}
         />
         <DatePicker.RangePicker
+          className="audit-range-picker"
           value={filter.range ?? null}
           onChange={(v) => set({ range: v && v[0] && v[1] ? [v[0], v[1]] : null })}
           disabledDate={(d) => d.isAfter(dayjs(), 'day')}
-          style={{ width: 260 }}
+          style={{ width: isMobile ? '100%' : 260 }}
         />
         <Button icon={<ReloadOutlined />} loading={q.isFetching} onClick={() => q.refetch()}>
           {t.audit.refresh}
@@ -322,7 +329,7 @@ export function AuditLogsPage() {
           }}
           onSearch={(v) => set({ q: v.trim() || undefined })}
         />
-      </Flex>
+      </div>
       {q.isError && <Alert type="error" showIcon title={q.error.message} style={{ marginBottom: 12 }} />}
       <TableFill>
         {(y) => (

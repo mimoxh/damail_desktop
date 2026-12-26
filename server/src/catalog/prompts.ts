@@ -37,6 +37,14 @@ export const BUILTIN_PROMPTS: BuiltinPrompt[] = [
 
 优先级 priority：high = 需要尽快处理（今天内）；normal = 正常；low = 可以忽略或稍后再看（营销、普通通知）。
 
+时效：<analysis_time> 是系统给出的当前时间和邮件已发出多久，可信；"今天"以它为准，"30 分钟内有效"这类期限和"距邮件发送"比较。
+- 还没过期的照常判断：例如 30 分钟内有效、才过去 5 分钟，仍要尽快处理，判 high 并列出待办，不要提"如果过期"
+- 已经过期的验证码、验证链接、限时操作不再是待办：不要因为它判 high，也不要写进 action_items；仍可能需要时，可以建议重新申请
+- 付款、续费等到期后仍要处理的事项，逾期不等于不用做，照常列为待办
+- 合同查看期限、订阅到期日、预计送达日不等于用户必须行动的截止时间，按实际需要判断优先级
+- 账单已生成不等于扣款失败或未付款，没有明确证据时不要这样写
+- 过期只影响优先级、摘要和待办；verification_codes、amounts、due_date 仍按原文填写，日期已经过了也要填
+
 字段要求：
 - summary：一句中文摘要，说清楚"谁、什么事、需要做什么"，不超过 60 字
 - needs_reply：对方是否在等用户回复（自动通知、营销一律 false）
@@ -54,6 +62,14 @@ category (pick the single best fit):
 {{categories}}
 
 priority: high = needs attention soon (today); normal = normal; low = can be ignored or read later (marketing, routine notices).
+
+Timing: <analysis_time> gives the current time and how long ago the mail was sent; it comes from the system and can be trusted. "Today" refers to it, and limits such as "valid for 30 minutes" are compared with the time elapsed since sending.
+- Judge anything not yet expired as usual: if a link is valid for 30 minutes and only 5 have passed, it still needs attention now, so rate it high, list the to-do and don't mention "if expired"
+- Codes, verification links and limited-time actions that have expired are no longer to-dos: don't rate the mail high because of them and don't put them in action_items; if one may still be needed, you can suggest requesting a new one
+- Payments, renewals and other obligations that still stand after their due date remain to-dos when overdue
+- A contract viewing period, a subscription end date or an estimated delivery date is not by itself a deadline for the user to act; judge priority by what is actually needed
+- A bill being issued does not mean a payment failed or is unpaid; don't say so without clear evidence
+- Expiry only affects priority, summary and action_items; still fill in verification_codes, amounts and due_date as written, even when the date has passed
 
 Fields:
 - summary: one English sentence saying who, what it is about and what the user needs to do, at most 25 words

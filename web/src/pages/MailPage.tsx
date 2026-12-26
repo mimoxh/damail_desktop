@@ -1,20 +1,29 @@
-import { Button, Empty, Flex, Grid, Splitter, Typography, theme } from 'antd';
+import { useQueryClient } from '@tanstack/react-query';
+import { App, Button, Empty, Flex, Segmented, Splitter, Typography, theme } from 'antd';
+import { useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
+import { api, type CurrentUser, type MailLayout } from '../api';
 import { AiSearchResults } from '../components/AiSearchResults';
 import { SearchBox, SearchConditions, searchLang } from '../components/SearchBox';
 import { ThreadList } from '../components/ThreadList';
 import { ThreadView } from '../components/ThreadView';
 import { useAccounts, useFolders, useLabels } from '../hooks/data';
+import { useIsCompact } from '../hooks/viewport';
 import { labelHasName, labelName as nameOf } from '../components/Labels';
 import { folderLabel } from '../lib/format';
+import { mailSelection, selectMail } from '../lib/mailLayout';
 import { categoryOfQuery, labelOfQuery, localizeQuery, normalizeQuery } from '../lib/search';
 import { CATEGORY_META } from '../components/Insight';
 import { t, useLocale } from '../i18n';
 
-export function MailPage() {
+export function MailPage({ user }: { user: CurrentUser }) {
   const { token } = theme.useToken();
-  // 窄屏（< 992px）改为单栏：列表和详情二选一
-  const narrow = !Grid.useBreakpoint().lg;
+  const { message } = App.useApp();
+  const qc = useQueryClient();
+  const [saving, setSaving] = useState(false);
+  const focus = useRef<{ threadId: string; messageId: number } | null>(null);
+  // 紧凑视口（< 1024px）改为单栏：列表和详情二选一，使用 matchMedia 零首屏闪烁
+  const compact = useIsCompact();
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const accounts = useAccounts();
@@ -28,15 +37,16 @@ export function MailPage() {
   const view = params.get('view') ?? 'inbox';
   const accountId = params.get('account');
   const folderId = params.get('folder');
-  const selected = params.get('thread');
+  const threadOnly = aiMode || (view === 'waiting' && !accountId && !folderId && !q);
+  const { layout, threadId, messageId, selected } = mailSelection(params, user.mailLayout ?? 'thread', threadOnly);
   const unreadOnly = params.get('filter') === 'unread';
 
   const folder = folderId ? folders.data?.find((x) => String(x.id) === folderId) : undefined;
   const inTrash = folder?.specialUse === '\\Trash';
-  // 某个邮箱的垃圾邮件文件夹，或所有邮箱的垃圾邮件视图：列表上的「归档」换成「移回收件箱」
-  const inJunk = folder ? folder.specialUse === '\\Junk' : !accountId && view === 'junk';
+  // 某个邮箱的垃圾邮件、归档文件夹，或所有邮箱的垃圾邮件、已归档视图：列表上的「归档」换成「移回收件箱」
+  const toInbox = folder ? ['\\Junk', '\\Archive'].includes(folder.specialUse ?? '') : !accountId && (view === 'junk' || view === 'archive');
   // 全部邮箱视图：同一封邮件收到多个邮箱时列表里合成一条（和服务端 listThreads 的判断一致）
-  const merged = !accountId && !folderId && !aiMode;
+  const merged = layout === 'thread' && !accountId && !folderId && !aiMode;
 
   let title = t.mail.views[view] ?? t.mail.mail;
   if (accountId) title = accounts.data?.find((a) => String(a.id) === accountId)?.name ?? t.mail.account;
@@ -64,11 +74,39 @@ export function MailPage() {
     setParams(next);
   };
 
+  const closeReader = () => setParams(selectMail(params));
+  const changeLayout = async (next: MailLayout) => {
+    if (saving || next === layout) return;
+    // 从列表看完整会话，再切回来时仍然打开刚才读的那封。无选中行的外部链接回到列表。
+    if (threadId) {
+      if (messageId) focus.current = { threadId, messageId };
+      const target = focus.current?.threadId === threadId ? focus.current.messageId : undefined;
+      if (next === 'thread') setParams(selectMail(params, threadId));
+      else if (target) setParams(selectMail(params, threadId, target));
+      else closeReader();
+    }
+    if (next === user.mailLayout) return;
+    const updatePreference = (mailLayout: MailLayout) => {
+      qc.setQueryData<{ needsSetup: boolean; user: CurrentUser | null }>(['auth'], (old) =>
+        old?.user?.id === user.id ? { ...old, user: { ...old.user, mailLayout } } : old,
+      );
+    };
+    updatePreference(next);
+    setSaving(true);
+    try {
+      await api('/api/auth/mail-layout', { method: 'PUT', body: { mailLayout: next } });
+    } catch (e) {
+      updatePreference(user.mailLayout);
+      message.error((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const onSearch = (raw: string, ai = aiMode) => {
     // 普通搜索把中文写法换成英文语法；AI 搜索是自然语言，原样交给模型
     const value = ai ? raw.trim() : normalizeQuery(raw);
-    const next = new URLSearchParams(params);
-    next.delete('thread');
+    const next = selectMail(params);
     if (value) next.set('q', value);
     else next.delete('q');
     if (ai && value) next.set('ai', '1');
@@ -77,20 +115,41 @@ export function MailPage() {
   };
 
   const threadList = aiMode ? (
-    <AiSearchResults q={q} selected={selected} onSelect={(id) => setParam('thread', id)} onPlain={() => onSearch(q, false)} />
+    <AiSearchResults q={q} selected={selected} onSelect={(id) => setParams(selectMail(params, id))} onPlain={() => onSearch(q, false)} />
   ) : (
     <ThreadList
+      key={layout}
+      layout={layout}
       view={view}
       accountId={accountId}
       folderId={folderId}
       inTrash={inTrash}
-      inJunk={inJunk}
+      toInbox={toInbox}
       q={q}
       selected={selected}
-      onSelect={(id) => setParam('thread', id)}
-      onRemoved={(ids) => selected && ids.includes(selected) && setParam('thread', null)}
+      onSelect={(row) => {
+        focus.current = { threadId: row.threadId, messageId: row.latestMessageId };
+        setParams(selectMail(params, row.threadId, layout === 'list' ? row.latestMessageId : undefined));
+      }}
+      onRemoved={(ids) => selected && ids.includes(selected) && closeReader()}
       unreadOnly={unreadOnly}
       onUnreadOnly={(on) => setParam('filter', on ? 'unread' : null)}
+    />
+  );
+
+  const reader = threadId && (
+    <ThreadView
+      key={`${threadId}:${messageId ?? ''}`}
+      threadId={threadId}
+      messageId={messageId}
+      onResolveThread={(id) => {
+        if (focus.current?.threadId === threadId) focus.current.threadId = id;
+        setParams(selectMail(params, id, messageId), { replace: true });
+      }}
+      inTrash={inTrash}
+      merged={merged}
+      onBack={compact ? closeReader : undefined}
+      onDone={closeReader}
     />
   );
 
@@ -106,36 +165,58 @@ export function MailPage() {
     );
   }
 
+  const showSearchBar = !(compact && reader);
+
   return (
-    <Flex vertical style={{ height: '100%' }}>
-      <Flex align="center" gap={12} style={{ padding: '10px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
-        {!narrow && (
-          <Typography.Title level={5} ellipsis style={{ margin: 0, minWidth: 0, flex: '0 1 auto', maxWidth: 280 }}>
-            {title}
-          </Typography.Title>
-        )}
-        <SearchBox q={q} aiMode={aiMode} narrow={narrow} placeholder={aiMode ? t.mail.aiPlaceholder : narrow && !searching ? t.mail.searchIn(title) : t.mail.searchAll} onSearch={onSearch} />
-      </Flex>
-      {/* 搜索条件标签；侧栏点进来的单个分类、标签筛选标题已经写明，不再重复 */}
-      {searching && !aiMode && (
-        <div style={{ padding: '6px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
-          <SearchConditions q={q} onChange={(next) => onSearch(next, false)} />
-        </div>
-      )}
-      {narrow ? (
-        <div style={{ flex: 1, minHeight: 0 }}>
-          {selected ? (
-            <ThreadView
-              key={selected}
-              threadId={selected}
-              inTrash={inTrash}
-              merged={merged}
-              onBack={() => setParam('thread', null)}
-              onDone={() => setParam('thread', null)}
+    <Flex vertical className="mail-page" style={{ height: '100%' }}>
+      {showSearchBar && (
+        <>
+          <Flex
+            className="mail-search-bar"
+            align="center"
+            justify={compact ? 'center' : undefined}
+            wrap={compact ? 'wrap' : 'nowrap'}
+            gap={compact ? 8 : 12}
+            style={{ padding: compact ? '8px 10px' : '10px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}
+          >
+            {!compact && (
+              <Typography.Title level={5} ellipsis style={{ margin: 0, minWidth: 0, flex: '0 1 auto', maxWidth: 280 }}>
+                {title}
+              </Typography.Title>
+            )}
+            <SearchBox
+              q={q}
+              aiMode={aiMode}
+              narrow={compact}
+              placeholder={aiMode ? t.mail.aiPlaceholder : compact && !searching ? t.mail.searchIn(title) : t.mail.searchAll}
+              onSearch={onSearch}
             />
-          ) : (
-            threadList
+            {!threadOnly && (
+              <Segmented<MailLayout>
+                aria-label={t.mail.layout}
+                size={compact ? 'small' : 'middle'}
+                disabled={saving}
+                value={layout}
+                options={[
+                  { value: 'thread', label: t.mail.conversations },
+                  { value: 'list', label: t.mail.list },
+                ]}
+                onChange={changeLayout}
+                style={{ flex: 'none' }}
+              />
+            )}
+          </Flex>
+          {/* 搜索条件标签；侧栏点进来的单个分类、标签筛选标题已经写明，不再重复 */}
+          {searching && !aiMode && (
+            <div className="mail-conditions-bar" style={{ padding: '6px 16px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
+              <SearchConditions q={q} onChange={(next) => onSearch(next, false)} />
+            </div>
           )}
+        </>
+      )}
+      {compact ? (
+        <div className="mail-compact-pane" style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+          {reader || threadList}
         </div>
       ) : (
         <Splitter style={{ flex: 1, minHeight: 0 }}>
@@ -143,9 +224,7 @@ export function MailPage() {
             {threadList}
           </Splitter.Panel>
           <Splitter.Panel min={360}>
-            {selected ? (
-              <ThreadView key={selected} threadId={selected} inTrash={inTrash} merged={merged} onDone={() => setParam('thread', null)} />
-            ) : (
+            {reader || (
               <Flex align="center" justify="center" style={{ height: '100%' }}>
                 <Empty description={t.mail.selectToRead} />
               </Flex>

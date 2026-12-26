@@ -5,6 +5,7 @@ import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { apiKeys, users } from '../db/schema.js';
 import { sha256, signSession, verifySession } from '../lib/crypto.js';
+import { withCaller } from '../lib/caller.js';
 import { adoptUserLocale, t } from '../i18n/index.js';
 import { challenge401, challenge403, resolveOAuthToken } from '../oauth/resource.js';
 import { OAUTH_SCOPES, type OAuthScope } from '../oauth/scopes.js';
@@ -167,7 +168,7 @@ export function requireAuth(scope?: string, opts: { oauth?: boolean } = {}): Mid
       return c.json({ error: 'missing x-damail header' }, 403);
     }
     c.set('auth', auth);
-    await next();
+    await withCaller({ key: actorOf(auth), external: auth.kind !== 'session' }, next);
   };
 }
 
@@ -181,7 +182,7 @@ export function requireSession(): MiddlewareHandler<AppEnv> {
       return c.json({ error: 'missing x-damail header' }, 403);
     }
     c.set('auth', { kind: 'session', userId: uid, scopes: SESSION_SCOPES, scope: { accountIds: null } });
-    await next();
+    await withCaller({ key: `user:${uid}`, external: false }, next);
   };
 }
 

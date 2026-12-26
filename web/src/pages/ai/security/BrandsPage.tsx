@@ -1,11 +1,12 @@
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
-import { App, Button, Empty, Flex, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Empty, Flex, Form, Input, Modal, Popconfirm, Segmented, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import type { CustomBrand, SecuritySettingsResponse } from '../../../api';
 import { SettingsPage } from '../../../components/SettingsPage';
 import { TableFill } from '../../../components/TableFill';
 import { t } from '../../../i18n';
 import { SecurityLoader, useSecuritySettings } from './shared';
+import { Tooltip } from '../../../components/Tooltip';
 
 // 和服务端 phishing-rules.ts 的规范化与校验一致（域名至少两段）
 const HOST_RE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -151,7 +152,7 @@ function BrandsContent({
         <Typography.Text type="secondary">
           {keyword || source !== 'all' ? p.brandFiltered(rows.length, allRows.length) : p.brandTotal(allRows.length)}
         </Typography.Text>
-        <Flex align="center" gap={8} wrap>
+        <div className="filter-bar">
           <Segmented
             value={source}
             onChange={(v) => setSource(v as SourceFilter)}
@@ -169,7 +170,7 @@ function BrandsContent({
             onChange={(e) => setSearch(e.target.value)}
             style={{ width: 220 }}
           />
-        </Flex>
+        </div>
       </Flex>
 
       <TableFill>
@@ -180,7 +181,7 @@ function BrandsContent({
             rowKey="key"
             dataSource={rows}
             pagination={false}
-            scroll={{ y }}
+            scroll={{ x: 780, y }}
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={p.brandEmpty} /> }}
             columns={[
               {
@@ -425,6 +426,7 @@ function BrandModal({
       onOk={() => void handleOk()}
       confirmLoading={busy}
       destroyOnHidden
+      styles={{ body: { maxHeight: 'calc(100dvh - 200px)', overflowY: 'auto' } }}
       okText={t.common.save}
       cancelText={t.common.cancel}
     >

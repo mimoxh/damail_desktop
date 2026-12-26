@@ -2,6 +2,7 @@ import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { aiRequests } from '../db/schema.js';
 import { channelPrice, getAiSettings, type ModelPrice } from './ai.js';
+import { recostWithBudget } from './ai-budget.js';
 import { L } from '../i18n/index.js';
 
 // LiteLLM 格式的价格表（键是模型名，单价是美元 / token），可以用环境变量换成别的源
@@ -60,31 +61,33 @@ export async function referencePrices(models: string[]) {
 /** 用渠道里当前的价格给还没有费用的请求补算费用，返回补算的条数 */
 export async function recostAiRequests() {
   const s = await getAiSettings();
-  let updated = 0;
-  for (const ch of s.channels) {
-    for (const model of Object.keys(ch.prices)) {
-      const p = channelPrice(ch, model);
-      if (!p) continue;
-      const read = sql`coalesce(${aiRequests.cacheReadTokens}, 0)`;
-      const write = sql`coalesce(${aiRequests.cacheWriteTokens}, 0)`;
-      const cost = sql`(greatest(${aiRequests.inputTokens} - ${read} - ${write}, 0) * ${p.input}::float8
-        + ${read} * ${p.cacheRead ?? p.input}::float8 + ${write} * ${p.cacheWrite ?? p.input}::float8
-        + ${aiRequests.outputTokens} * ${p.output}::float8) / 1e6`;
-      const rows = await db
-        .update(aiRequests)
-        .set({ cost })
-        .where(
-          and(
-            eq(aiRequests.channelId, ch.id),
-            eq(aiRequests.model, model),
-            isNull(aiRequests.cost),
-            isNotNull(aiRequests.inputTokens),
-            isNotNull(aiRequests.outputTokens),
-          ),
-        )
-        .returning({ id: aiRequests.id });
-      updated += rows.length;
+  return recostWithBudget(async (tx) => {
+    let updated = 0;
+    for (const ch of s.channels) {
+      for (const model of Object.keys(ch.prices)) {
+        const p = channelPrice(ch, model);
+        if (!p) continue;
+        const read = sql`coalesce(${aiRequests.cacheReadTokens}, 0)`;
+        const write = sql`coalesce(${aiRequests.cacheWriteTokens}, 0)`;
+        const cost = sql`(greatest(${aiRequests.inputTokens} - ${read} - ${write}, 0) * ${p.input}::float8
+          + ${read} * ${p.cacheRead ?? p.input}::float8 + ${write} * ${p.cacheWrite ?? p.input}::float8
+          + ${aiRequests.outputTokens} * ${p.output}::float8) / 1e6`;
+        const rows = await tx
+          .update(aiRequests)
+          .set({ cost })
+          .where(
+            and(
+              eq(aiRequests.channelId, ch.id),
+              eq(aiRequests.model, model),
+              isNull(aiRequests.cost),
+              isNotNull(aiRequests.inputTokens),
+              isNotNull(aiRequests.outputTokens),
+            ),
+          )
+          .returning({ id: aiRequests.id });
+        updated += rows.length;
+      }
     }
-  }
-  return updated;
+    return updated;
+  });
 }

@@ -19,6 +19,8 @@ docker compose pull && docker compose up -d
 
 Database migrations run on startup. Back up the database before upgrading.
 
+If you installed without Docker, see [Install without Docker: Upgrade](/docs/manual-install/#upgrade).
+
 To pin a version, set it in `.env`:
 
 ```ini

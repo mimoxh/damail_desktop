@@ -3,6 +3,7 @@ import { db } from '../db/index.js';
 import { intlLocale, L } from '../i18n/index.js';
 import { prompt } from './catalog.js';
 import { CATEGORIES, generateJson, getAiConfig } from './ai.js';
+import { checkAiBudget } from './ai-budget.js';
 import { searchCandidates, type Scope, type SearchCandidate } from './mail.js';
 import { TZ } from './reports.js';
 
@@ -41,13 +42,14 @@ const rankSystem = () => prompt('search.rank');
 
 export type SemanticResult = SearchCandidate & { reason: string };
 
-export async function semanticSearch(scope: Scope, query: string, opts: { limit?: number } = {}) {
+export async function semanticSearch(scope: Scope, query: string, opts: { limit?: number; budgetConfirmed?: boolean } = {}) {
   const limit = Math.min(Math.max(opts.limit ?? 20, 1), 50);
   const config = await getAiConfig();
   const accounts = (await db.query.accounts.findMany({ columns: { id: true, name: true, email: true } })).filter(
     (a) => !scope.accountIds || scope.accountIds.includes(a.id),
   );
 
+  await checkAiBudget(opts.budgetConfirmed);
   const plan = await generateJson(planSystem(accounts), query, PlanSchema, { purpose: 'search', shape: PLAN_SHAPE, effort: 'low', maxTokens: 2048, config });
   const filters = sanitizeFilters(plan.filters);
   const groups = plan.keywords

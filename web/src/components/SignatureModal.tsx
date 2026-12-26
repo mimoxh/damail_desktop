@@ -49,12 +49,15 @@ export function SignatureModal({
       onCancel={onClose}
       width={640}
       destroyOnHidden
+      rootClassName="signature-modal"
     >
-      <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
-        {t.compose.signatureHint}
-      </Typography.Paragraph>
-      <div className="signature-editor">
-        <RichEditor value={account?.signatureHtml ?? ''} placeholder={t.compose.signaturePlaceholder} onChange={setHtml} />
+      <div className="modal-scroll-body">
+        <Typography.Paragraph type="secondary" style={{ fontSize: 13 }}>
+          {t.compose.signatureHint}
+        </Typography.Paragraph>
+        <div className="signature-editor">
+          <RichEditor value={account?.signatureHtml ?? ''} placeholder={t.compose.signaturePlaceholder} onChange={setHtml} />
+        </div>
       </div>
     </Modal>
   );

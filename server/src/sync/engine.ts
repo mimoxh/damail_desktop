@@ -75,6 +75,11 @@ class SyncEngine {
     else this.startAccount(accountId);
   }
 
+  /** 正在运行的邮箱重新同步一次；没有启用的不会因此启动 */
+  resync(accountId: number) {
+    this.workers.get(accountId)?.requestSync('all');
+  }
+
   /** 触发所有已启用邮箱立即同步，返回触发的邮箱数 */
   async syncAll() {
     if (!config.syncEnabled) return { count: 0, disabled: true };

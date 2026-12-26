@@ -44,10 +44,10 @@ export function DashboardPage() {
 
   const a = q.data;
   return (
-    <div style={{ padding: 24, height: '100%', overflow: 'auto', boxSizing: 'border-box' }}>
+    <div className="page-pad dashboard-page" style={{ height: '100%', overflow: 'auto' }}>
       <div>
-        <Flex justify="space-between" align="center" wrap gap={12} style={{ marginBottom: 16 }}>
-          <div>
+        <Flex justify="space-between" align="center" wrap gap={12} className="dashboard-head" style={{ marginBottom: 16 }}>
+          <div style={{ minWidth: 0, flex: '1 1 200px' }}>
             <Typography.Title level={4} style={{ margin: 0 }}>
               {t.dashboard.title}
             </Typography.Title>
@@ -57,7 +57,9 @@ export function DashboardPage() {
               </Typography.Text>
             )}
           </div>
-          <Segmented value={days} onChange={(v) => pick(v as AnalyticsRange)} options={RANGES.map((value) => ({ value, label: t.dashboard.ranges[value] }))} />
+          <div className="filter-bar">
+            <Segmented value={days} onChange={(v) => pick(v as AnalyticsRange)} options={RANGES.map((value) => ({ value, label: t.dashboard.ranges[value] }))} />
+          </div>
         </Flex>
 
         {q.isError && <Alert type="error" showIcon title={q.error.message} style={{ marginBottom: 16 }} />}
@@ -163,7 +165,7 @@ function Stats({ a }: { a: Analytics }) {
   // 一年范围没有可比的上一周期数据（同步通常只拉一年内），不显示变化
   const prev = (v: number) => (a.days === 365 ? undefined : v);
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, marginBottom: 16 }}>
+    <div className="dashboard-stats" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, marginBottom: 16 }}>
       <StatTile title={L.received} value={n.received} prev={prev(n.receivedPrev)} suffix={L.unit} hint={prevLabel && L.prevHint(prevLabel, n.receivedPrev)} />
       <StatTile title={L.sent} value={n.sent} prev={prev(n.sentPrev)} suffix={L.unit} hint={prevLabel && L.prevHint(prevLabel, n.sentPrev)} />
       <StatTile title={L.dailyAvg} value={Math.round((n.received / a.days) * 10) / 10} suffix={L.unit} />

@@ -5,7 +5,7 @@ description: Set up a dev environment, project layout and tests
 
 ## Setup
 
-You need Node 22+, pnpm and Docker.
+You need Node 22+, pnpm and Docker. Use the pnpm version in `packageManager` in `package.json`; `corepack enable` picks it for you.
 
 ```bash
 git clone https://github.com/gopkg-dev/damail.git && cd damail
@@ -29,7 +29,7 @@ pnpm --filter server exec tsx scripts/seed-greenmail.ts alice@local.test
 
 ```bash
 pnpm typecheck   # server and web type checks
-pnpm test        # server integration tests against a separate damail_test database
+pnpm test        # web and server tests (server uses a separate damail_test database)
 ```
 
 Tests only touch the local database — no real mailboxes, no internet, no sending.
@@ -68,7 +68,7 @@ pnpm install
 pnpm dev        # http://localhost:4321/
 ```
 
-The home page lives in `website/src/pages` and the docs in `website/src/content/docs` (Chinese at the root, English under `en/`). Pushing to `main` deploys it to GitHub Pages through GitHub Actions.
+The home page lives in `website/src/pages` and the docs in `website/src/content/docs` (English under `docs/`, Chinese under `zh/docs/`). Pushing to `main` deploys it to GitHub Pages through GitHub Actions.
 
 ## Commit messages
 

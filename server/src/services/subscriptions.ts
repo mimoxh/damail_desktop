@@ -5,6 +5,7 @@ import { actorOf, type AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { messages, unsubscriptions, type ListInfo, type Message } from '../db/schema.js';
+import { errorMessage, loggableError } from '../lib/db-errors.js';
 import { audit } from '../lib/audit.js';
 import { BODY_SCAN_VERSION, needsBodyScan, withBodyUnsubscribe, type BodyFields } from '../lib/body-unsubscribe.js';
 import { parseListHeaders } from '../lib/list-headers.js';
@@ -92,7 +93,7 @@ export async function backfillListInfo() {
     if (total) console.log(`[subscriptions] 已为 ${total} 封旧邮件补上退订信息`);
     await backfillBodyUnsubscribe();
   } catch (err) {
-    console.warn('[subscriptions] 补算退订信息失败', err);
+    console.warn('[subscriptions] 补算退订信息失败', loggableError(err));
   } finally {
     backfilling = false;
   }
@@ -350,7 +351,7 @@ export async function unsubscribe(auth: AuthContext, messageId: number): Promise
           message: L('对方没有及时响应，退订可能已经生效', 'The sender did not respond in time; the unsubscribe may still have worked'),
         };
       }
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errorMessage(err);
       await record(m!, 'one-click', 'failed', msg);
       throw new ActionError(
         L(

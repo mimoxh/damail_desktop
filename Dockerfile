@@ -8,6 +8,13 @@ COPY web/package.json web/
 RUN pnpm install --frozen-lockfile
 COPY server server
 COPY web web
+# 正式发布已生成 web/release.json。普通克隆从只读构建上下文读取标签，不把 .git 写进镜像层。
+RUN --mount=type=bind,target=/repo \
+    if [ ! -f web/release.json ] && [ -d /repo/.git ]; then \
+      apk add --no-cache git && \
+      git config --global --add safe.directory /repo && \
+      node /repo/web/scripts/release-info.mjs > web/release.json; \
+    fi
 RUN pnpm --filter server build && pnpm --filter web build
 
 FROM node:22-alpine

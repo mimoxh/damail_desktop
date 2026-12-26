@@ -1,3 +1,4 @@
+import { budgetFetch } from './lib/budgetFetch';
 import { getLocale, t, type I18n, type Locale } from './i18n';
 export type Address = { name?: string; address?: string; /** 通讯录里的备注名，只用于显示 */ alias?: string };
 
@@ -28,6 +29,7 @@ export type AccountSummary = {
   status: 'connecting' | 'syncing' | 'idle' | 'error' | 'disabled';
   lastError: string | null;
   lastSyncAt: string | null;
+  syncSinceDays: number;
   inboxUnread: number;
   messageCount: number;
 };
@@ -57,6 +59,8 @@ export type Account = {
   syncSinceDays: number;
   /** 轮询间隔（秒），null 用默认 */
   pollIntervalSec: number | null;
+  /** 新发现的文件夹也自动开启同步 */
+  autoSyncFolders: boolean;
   proxyId: number | null;
   enabled: boolean;
   status: AccountSummary['status'];
@@ -69,11 +73,15 @@ export type Folder = {
   accountId: number;
   path: string;
   name: string;
+  delimiter: string | null;
   specialUse: string | null;
   syncEnabled: boolean;
+  /** Gmail 的「所有邮件」只同步其中已归档的邮件 */
+  syncArchived: boolean;
   totalCount: number;
   unreadCount: number;
   localCount: number;
+  archivedCount: number;
   lastSyncAt: string | null;
 };
 
@@ -484,7 +492,7 @@ export type RuleTestResult = {
 export type Channel = {
   id: number;
   name: string;
-  type: 'bark' | 'wecom' | 'dingtalk' | 'feishu' | 'telegram' | 'webhook';
+  type: 'bark' | 'wecom' | 'dingtalk' | 'feishu' | 'telegram' | 'webhook' | 'webpush';
   config: Record<string, string>;
   events: string[];
   enabled: boolean;
@@ -585,6 +593,7 @@ export type AiUsageAgg = {
   cost: number;
   // 有用量但没有价格、没算进费用的请求数
   unpriced: number;
+  missingUsage: number;
 };
 
 export type AiStatsRange = 1 | 7 | 30 | 90;
@@ -627,8 +636,11 @@ export class ApiError extends Error {
 /** 每个请求都带上当前界面语言，后端的报错、标签等按它返回 */
 const baseHeaders = () => ({ 'x-damail': '1', 'x-damail-locale': getLocale() });
 
+export const fetchWithBudget = (path: RequestInfo | URL, init: RequestInit) =>
+  budgetFetch(path, init, () => window.confirm(t.aiUsage.budget.confirm));
+
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetchWithBudget(path, {
     method: init.method ?? 'GET',
     headers: {
       ...baseHeaders(),
@@ -778,7 +790,8 @@ export type ProxyItem = {
 
 export type ProxyTestResult = { ok: true; ms: number } | { ok: false; error: string };
 
-export type CurrentUser = { id: number; username: string; locale: Locale };
+export type MailLayout = 'thread' | 'list';
+export type CurrentUser = { id: number; username: string; locale: Locale; mailLayout: MailLayout };
 
 /** 保存界面语言到账号（换设备也一样，通知、报告、AI 回答也按它生成） */
 export const saveLocale = (locale: Locale) => api<CurrentUser>('/api/auth/locale', { method: 'PUT', body: { locale } });

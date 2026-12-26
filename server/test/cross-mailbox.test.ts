@@ -336,3 +336,37 @@ describe('全部邮箱视图合并副本', () => {
     );
   });
 });
+
+describe('规则推送到停用的渠道', () => {
+  test('停用时不排推送任务，启用后照常推送', async () => {
+    const { encryptChannelConfig } = await import('../src/services/notify.js');
+    const { channels, rules, jobs } = env.schema;
+    const [ch] = await env.db
+      .insert(channels)
+      .values({ name: 'off', type: 'dingtalk', configEnc: encryptChannelConfig({ webhook: 'http://127.0.0.1:9/robot' }), events: [], enabled: false })
+      .returning();
+    const [rule] = await env.db
+      .insert(rules)
+      .values({ name: 'off', conditions: [{ field: 'from', op: 'contains', value: 'rule-off' }], actions: [{ type: 'notify', channelId: ch!.id }] })
+      .returning();
+    const pushed = async () =>
+      (await env.db.select().from(jobs).where(eq(jobs.type, 'notify'))).filter((j) => Number(j.payload.channelId) === ch!.id).length;
+    try {
+      const a = await addCopy('work', { messageId: '<rule-off-1@corp.example>', from: 'rule-off@corp.example' });
+      const ra = await processMessage(a.id);
+      assert.deepEqual(ra.rules, ['off: notify:跳过(渠道已停用)']);
+      assert.ok(!(ra.notified as number[]).includes(ch!.id));
+      assert.equal(await pushed(), 0);
+
+      await env.db.update(channels).set({ enabled: true }).where(eq(channels.id, ch!.id));
+      const b = await addCopy('work', { messageId: '<rule-off-2@corp.example>', from: 'rule-off@corp.example' });
+      const rb = await processMessage(b.id);
+      assert.deepEqual(rb.rules, ['off: notify']);
+      assert.ok((rb.notified as number[]).includes(ch!.id));
+      assert.equal(await pushed(), 1);
+    } finally {
+      await env.db.delete(rules).where(eq(rules.id, rule!.id));
+      await env.db.delete(channels).where(eq(channels.id, ch!.id));
+    }
+  });
+});

@@ -94,7 +94,7 @@ Output installer: `desktop/src-tauri/target/release/bundle/nsis/DaMail Desktop_<
 
 DaMail is an open-source, self-hosted mail hub created by [`gopkg-dev/damail`](https://github.com/gopkg-dev/damail). It syncs every mailbox you own into one place, adds AI triage and automation, and exposes scoped, auditable access to AI agents over MCP and REST API.
 
-<sub>The name sounds like <i>dame</i> (だめ), Japanese for “nope”: no agent sends a single email without your OK, given per email or by granting it <code>send</code>.</sub>
+<sub>“Da” is Chinese for “big” (大): DaMail is one big mailbox for all your mail.</sub>
 
 ### Why DaMail
 
@@ -107,17 +107,31 @@ DaMail is an open-source, self-hosted mail hub created by [`gopkg-dev/damail`](h
 
 | | |
 |---|---|
-| **Mail** | IMAP IDLE push, Microsoft Graph, quick sync, threading, cross-folder dedup, CJK-friendly search, rich-text compose, per-account sending aliases, signatures, undo send, scheduled send |
-| **Phishing detection (Beta)** | Checks mail offline by default, with optional AI analysis. Review alerts in the Risky view and confirm before opening flagged links. |
-| **AI** | Mail analysis (category, priority, needs-reply with dismiss/restore, summary, extracted info), custom AI channel headers, custom labels, natural-language search, a chat assistant that cites sources, one-click translation, token usage and cost tracking |
-| **Automation** | Inbox rules with AI conditions and dry runs, notifications to Bark, WeCom, DingTalk, Feishu, Telegram or a webhook, daily and weekly reports, mail stats, awaiting-reply tracking, follow-up reminders |
+| **Mail** | IMAP IDLE push, Microsoft Graph, quick sync, optional automatic sync for every folder, folder hierarchy, conversation or list view, cross-folder dedup, CJK-friendly search, rich-text compose, per-account sending aliases, signatures, undo send, scheduled send, an [Archived view](https://damail.app/docs/mail/#unified-inbox) across mailboxes |
+| **[Phishing detection (Beta)](https://damail.app/docs/phishing/)** | Checks mail offline by default, with optional AI analysis. Review alerts in the Risky view and confirm before opening flagged links. Legitimate mail can trigger warnings. |
+| **AI** | Mail analysis (category, priority, needs-reply with dismiss/restore, summary, extracted info), custom AI channel headers, custom labels suggested from your mail, natural-language search, a chat assistant that cites sources, one-click translation, token usage and cost tracking, [daily and monthly budgets](https://damail.app/docs/ai/usage/#ai-budget) |
+| **Automation** | Inbox rules with AI conditions and dry runs, notifications to Bark, WeCom, DingTalk, Feishu, Telegram, Web Push (UnifiedPush) or a webhook, daily and weekly reports, mail stats, awaiting-reply tracking, follow-up reminders |
 | **Subscriptions** | Find newsletters you rarely open, sorted by open rate, and unsubscribe in one click (RFC 8058) without visiting the sender's site |
-| **Open API** | MCP server (Streamable HTTP), REST API, scoped API keys, MCP OAuth for ChatGPT and other clients, HMAC-signed webhooks, audit log |
+| **Install as an app** | [Install DaMail](https://damail.app/docs/quick-start/#install-as-an-app-pwa) on computers and phones over HTTPS, and turn on [desktop notifications](https://damail.app/docs/quick-start/#desktop-notifications) for new inbox mail while it is open |
+| **Open API** | MCP server (Streamable HTTP), REST API, [CLI and Agent Skill](https://damail.app/docs/cli/), scoped API keys, MCP OAuth for ChatGPT and other clients, HMAC-signed webhooks, audit log |
 
 ### Connect an AI Agent
 
 1. In DaMail, go to **Settings → API keys** and create a key with your chosen permissions (`read`, `organize`, `draft`, `send`, `automation`) and mailboxes.
 2. Point your MCP client to `http://127.0.0.1:8787/mcp` (Local Standalone mode) or `https://mail.example.com/mcp` (Remote Server mode):
+
+**CLI and Agent Skill**
+
+Install the skill and its bundled CLI in your agent’s working directory, or run the CLI from a checkout with Node.js 20 or later.
+
+```bash
+npx skills add gopkg-dev/damail
+node skills/damail/scripts/damail.mjs --help
+```
+
+To have your agent install the skill, copy this prompt.
+
+> Install the DaMail skill with `npx skills add gopkg-dev/damail`, then give me the login command to run in my own terminal. I’ll enter the API key there. Please don’t ask me to share it with you.
 
 **Claude Code**
 
@@ -166,7 +180,7 @@ flowchart LR
   DB[(PostgreSQL)]
   LLM[Model provider<br/>or local model]
   Agents[Claude · ChatGPT · Cursor · Orca]
-  Notify[Desktop Toast · Bark · WeCom<br/>DingTalk · Feishu · Telegram · Webhook]
+  Notify[Desktop Toast · Bark · WeCom · DingTalk<br/>Feishu · Telegram · Web Push · Webhook]
 
   IMAP <--> Sync
   Graph <--> Sync

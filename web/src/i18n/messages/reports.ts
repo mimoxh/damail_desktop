@@ -1,6 +1,7 @@
 const zh = {
   weekdays: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
   title: '日报周报',
+  backToList: '返回列表',
   generate: '生成报告',
   settings: '报告设置',
   all: '全部',
@@ -77,6 +78,7 @@ const zh = {
 const en: typeof zh = {
   weekdays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
   title: 'Reports',
+  backToList: 'Back to list',
   generate: 'Generate report',
   settings: 'Report settings',
   all: 'All',

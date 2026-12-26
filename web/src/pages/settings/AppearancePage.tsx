@@ -1,6 +1,7 @@
 import { BgColorsOutlined, CheckOutlined } from '@ant-design/icons';
 import { Button, ColorPicker, Flex, Segmented, Switch, Tag } from 'antd';
-import type { CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { desktopPermission } from '../../lib/desktopNotifications';
 import {
   ACCENTS,
   BORDER_KEYS,
@@ -11,6 +12,7 @@ import {
   setAccent,
   setBorder,
   setComponentSize,
+  setDesktopNotifications,
   setGlass,
   setMotion,
   setRadius,
@@ -18,6 +20,7 @@ import {
   useAccent,
   useBorder,
   useComponentSize,
+  useDesktopNotifications,
   useGlass,
   useMotion,
   useRadius,
@@ -48,8 +51,57 @@ function ModeThumb({ mode }: { mode: ThemeMode }) {
   );
 }
 
+function DesktopNotifications({ userId }: { userId: number }) {
+  const enabled = useDesktopNotifications(userId);
+  const [permission, setPermission] = useState(desktopPermission);
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    const refresh = () => {
+      const status = desktopPermission();
+      setPermission(status);
+      if (enabled && status !== 'granted') setDesktopNotifications(userId, false);
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [enabled, userId]);
+
+  const toggle = async (on: boolean) => {
+    if (!on) return setDesktopNotifications(userId, false);
+    setPending(true);
+    try {
+      const status = await Notification.requestPermission();
+      setPermission(status);
+      setDesktopNotifications(userId, status === 'granted');
+    } catch {
+      setPermission('unsupported');
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="appearance-row">
+      <span>
+        {t.appearance.desktop}
+        <span id="desktop-hint" className="appearance-row-hint">
+          {t.appearance.desktopHint[permission]}
+        </span>
+      </span>
+      <Switch
+        checked={enabled && permission === 'granted'}
+        disabled={permission !== 'default' && permission !== 'granted'}
+        loading={pending}
+        onChange={toggle}
+        aria-label={t.appearance.desktop}
+        aria-describedby="desktop-hint"
+      />
+    </div>
+  );
+}
+
 /** 基础设置 · 外观：明暗模式、主题色、组件大小、圆角、边框，选了立即生效，保存在本机浏览器 */
-export function AppearancePage() {
+export function AppearancePage({ userId }: { userId: number }) {
   const mode = useThemeMode();
   const accent = useAccent();
   const radius = useRadius();
@@ -80,7 +132,7 @@ export function AppearancePage() {
           ))}
         </div>
 
-        <Flex align="baseline" justify="space-between" className="appearance-label">
+        <Flex align="baseline" justify="space-between" gap={8} wrap className="appearance-label">
           <span>{t.appearance.accent}</span>
           <span className="appearance-current">{accentLabel(accent)}</span>
         </Flex>
@@ -144,6 +196,7 @@ export function AppearancePage() {
             </span>
             <Switch checked={motion} onChange={setMotion} aria-label={t.appearance.motion} />
           </div>
+          <DesktopNotifications userId={userId} />
         </div>
 
         {/* 预览：主题色、圆角、边框在按钮、开关、链接、标签上的样子 */}
@@ -157,7 +210,7 @@ export function AppearancePage() {
           <a>{t.appearance.previewLink}</a>
         </div>
 
-        <Flex align="center" justify="space-between" className="pref-hint">
+        <Flex align="center" justify="space-between" gap={8} wrap className="pref-hint">
           <span>{t.appearance.localOnly}</span>
           {changed && (
             <a

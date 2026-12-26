@@ -105,6 +105,7 @@ export async function listContacts(
   const ids = scope.accountIds;
   const inScope = sql`(${ids === null} OR m.account_id = ANY(${sql.param(ids ?? [])}::int[]))`;
   const q = opts.q?.trim() ? `%${escapeLike(opts.q.trim())}%` : null;
+  // 次数和日期都相同时再按地址排（见 ORDER BY），翻页才不会重复或漏掉
   const order =
     opts.sort === 'recent'
       ? sql`last_date DESC NULLS LAST`
@@ -146,7 +147,7 @@ export async function listContacts(
     WHERE ${q ? sql`(address ILIKE ${q} OR name ILIKE ${q} OR alias ILIKE ${q})` : sql`true`}
       AND ${opts.ignored ? sql`ignored` : sql`true`}
       AND ${opts.people ? sql`NOT ignored AND address !~* ${NOT_A_PERSON}` : sql`true`}
-    ORDER BY ${order}
+    ORDER BY ${order}, address
     LIMIT ${opts.limit} OFFSET ${opts.offset}
   `);
   return {

@@ -1,12 +1,13 @@
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
-import { actorOf, requireAuth, requireScope, type AppEnv } from '../auth/index.js';
+import { actorOf, readSession, requireAuth, requireScope, type AppEnv } from '../auth/index.js';
 import { config } from '../config.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { audit, skipRequestAudit } from '../lib/audit.js';
 import { ActionError, deleteMessages, moveMessages, setFlags, setReplyDismissed, threadMessageIds } from '../services/actions.js';
 import { clearFollowUp, setFollowUp } from '../services/followups.js';
-import { labelNames, listLabels, setMessageLabels, setThreadLabels } from '../services/labels.js';
+import { labelNames, listLabels, setBatchLabels, setMessageLabels } from '../services/labels.js';
 import { listCategories } from '../services/catalog.js';
 import { listSubscriptions, querySubscriptions, unsubscribe } from '../services/subscriptions.js';
 import { semanticSearch } from '../services/semantic.js';
@@ -14,6 +15,8 @@ import { translateMessage } from '../services/translate.js';
 import {
   addAttachment,
   cancelDraft,
+  HOLD_MAX_SEC,
+  holdDraft,
   composeText,
   createDraft,
   deleteDraft,
@@ -27,6 +30,7 @@ import {
   updateDraft,
 } from '../services/drafts.js';
 import { bus, type HubEvent } from '../lib/events.js';
+import { MAX_QUERY_LENGTH, queryTooLong } from '../lib/search-query.js';
 import {
   getAttachment,
   getMessage,
@@ -39,10 +43,12 @@ import {
   unreadMessageIds,
   searchContacts,
   searchMessages,
+  type SearchInclude,
   type View,
 } from '../services/mail.js';
 import { L, pickLocale } from '../i18n/index.js';
-import { addIgnored, isIgnoredSender, listIgnored, removeIgnored } from '../services/contacts.js';
+import { addIgnored, isIgnoredSender, listContacts, listIgnored, removeIgnored } from '../services/contacts.js';
+import { AiBudgetExceeded, checkAiBudget } from '../services/ai-budget.js';
 import { getAiConfig } from '../services/ai.js';
 import { enqueue } from '../services/jobs.js';
 
@@ -64,6 +70,11 @@ const batchAction = z.object({
   ]),
   folderId: z.number().int().optional(),
 });
+
+const labelChange = {
+  add: z.array(z.number().int()).max(50).optional(),
+  remove: z.array(z.number().int()).max(50).optional(),
+};
 
 const threadBatch = z.object({
   threadIds: z.array(z.string().min(1)).min(1).max(500),
@@ -88,7 +99,7 @@ async function body(c: { req: { json: () => Promise<unknown> } }) {
   return c.req.json().catch(() => ({}));
 }
 
-const VIEWS = new Set<View>(['inbox', 'important', 'sent', 'junk', 'starred', 'unread', 'all', 'risky']);
+const VIEWS = new Set<View>(['inbox', 'important', 'sent', 'junk', 'starred', 'unread', 'all', 'risky', 'archive']);
 // 等回复是按会话算的，只给会话列表用
 const THREAD_VIEWS = new Set<View>([...VIEWS, 'waiting']);
 
@@ -119,8 +130,9 @@ const ignoreListRoutes = new Hono<AppEnv>()
   });
 
 function num(v: string | undefined) {
+  if (!v || !/^\d+$/.test(v.trim())) return undefined;
   const n = Number(v);
-  return v && Number.isFinite(n) ? n : undefined;
+  return n > 0 && n <= 2_147_483_647 ? n : undefined;
 }
 
 function contentDisposition(kind: 'inline' | 'attachment', filename: string) {
@@ -134,7 +146,14 @@ const INLINE_SAFE = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|text\/pl
 export const v1Routes = new Hono<AppEnv>()
   .use(requireAuth('read'))
   .route('/ignored-senders', ignoreListRoutes)
-  .get('/accounts', async (c) => c.json(await listAccountsWithStats(c.var.auth.scope)))
+  .get('/me', (c) => {
+    const { kind, scopes, scope, apiKeyId } = c.var.auth;
+    return c.json({ kind, scopes, accountIds: scope.accountIds, ...(apiKeyId ? { keyId: apiKeyId } : {}) });
+  })
+  .get('/accounts', async (c) => {
+    const { scope, kind, userId } = c.var.auth;
+    return c.json(await listAccountsWithStats(scope, kind === 'session' ? userId : undefined));
+  })
   .get('/folders', async (c) => c.json(await listFolders(c.var.auth.scope, num(c.req.query('account')))))
   .get('/stats', async (c) => c.json(await getStats(c.var.auth.scope)))
   .get('/threads', async (c) => {
@@ -142,6 +161,7 @@ export const v1Routes = new Hono<AppEnv>()
     return c.json(
       await listThreads({
         scope: c.var.auth.scope,
+        group: c.req.query('group') === 'message' ? 'message' : 'thread',
         view: view && THREAD_VIEWS.has(view) ? view : undefined,
         accountId: num(c.req.query('account')),
         folderId: num(c.req.query('folder')),
@@ -160,6 +180,8 @@ export const v1Routes = new Hono<AppEnv>()
     return c.json(
       await searchMessages({
         scope: c.var.auth.scope,
+        dedupe: c.req.query('dedupe') === '1',
+        include: c.req.query('include')?.split(',').filter((x): x is SearchInclude => x === 'attachments' || x === 'text'),
         view: view && VIEWS.has(view) ? view : undefined,
         accountId: num(c.req.query('account')),
         folderId: num(c.req.query('folder')),
@@ -175,10 +197,10 @@ export const v1Routes = new Hono<AppEnv>()
     // 搜索是只读操作，网页上的搜索和普通 GET 一样不记录
     if (c.var.auth.kind === 'session') skipRequestAudit();
     try {
-      return c.json(await semanticSearch(c.var.auth.scope, q, { limit }));
+      return c.json(await semanticSearch(c.var.auth.scope, q, { limit, budgetConfirmed: c.req.header('X-DaMail-AI-Budget') === 'confirm' }));
     } catch (err) {
-      if (err instanceof ActionError) throw err;
-      throw new ActionError(L(`AI 搜索失败：${(err as Error).message}`, `AI search failed: ${(err as Error).message}`));
+      if (err instanceof ActionError || err instanceof AiBudgetExceeded) throw err;
+      throw new ActionError(L(`AI 搜索失败：${errorMessage(err)}`, `AI search failed: ${errorMessage(err)}`));
     }
   })
   .get('/messages/:id', async (c) => {
@@ -190,7 +212,9 @@ export const v1Routes = new Hono<AppEnv>()
   // 一键翻译：译文按目标语言保存，再次请求直接返回；force 重新翻译
   .post('/messages/:id/translate', async (c) => {
     const { force } = z.object({ force: z.boolean().optional() }).parse(await c.req.json().catch(() => ({})));
-    const res = await translateMessage(c.var.auth.scope, Number(c.req.param('id')), { force });
+    const res = await translateMessage(c.var.auth.scope, Number(c.req.param('id')), {
+      force, budgetConfirmed: c.req.header('X-DaMail-AI-Budget') === 'confirm',
+    });
     return res ? c.json(res) : c.json({ error: 'not found' }, 404);
   })
   // 重新做一次 AI 分析（分类、摘要、抽取，检测方式选了 AI 时含钓鱼判断）：排进任务队列，完成后事件流通知前端刷新
@@ -201,7 +225,9 @@ export const v1Routes = new Hono<AppEnv>()
     if (await isIgnoredSender(msg.from.address)) {
       throw new ActionError(L('发件人在忽略名单里，不会送给 AI 分析', 'The sender is on the ignore list and is never sent to AI'));
     }
-    await enqueue('process_message', { messageId: msg.id, analyzeOnly: true, reanalyze: true });
+    const budgetConfirmed = c.req.header('X-DaMail-AI-Budget') === 'confirm';
+    await checkAiBudget(budgetConfirmed);
+    await enqueue('process_message', { messageId: msg.id, analyzeOnly: true, reanalyze: true, budgetConfirmed });
     return c.json({ queued: true }, 202);
   })
   .get('/messages/:id/raw', async (c) => {
@@ -236,11 +262,24 @@ export const v1Routes = new Hono<AppEnv>()
     const so = c.req.query('sort');
     const sort = so === 'openRate' || so === 'lastDate' ? so : 'count';
     const order = c.req.query('order') === 'asc' ? 'asc' : 'desc';
-    return c.json(await querySubscriptions(c.var.auth.scope, { days, filter, sort, order, offset: (Math.max(1, page) - 1) * pageSize, limit: pageSize }));
+    return c.json(await querySubscriptions(c.var.auth.scope, { days, filter, sort, order, offset: (page - 1) * pageSize, limit: pageSize }));
   })
   .get('/contacts', async (c) => {
     const q = c.req.query('q')?.trim();
-    return c.json(q ? await searchContacts(c.var.auth.scope, q) : []);
+    const page = num(c.req.query('page'));
+    if (!page) return c.json(q ? await searchContacts(c.var.auth.scope, q) : []);
+    const pageSize = Math.min(Math.max(num(c.req.query('pageSize')) ?? 50, 1), 200);
+    const sort = c.req.query('sort');
+    return c.json(
+      await listContacts(c.var.auth.scope, {
+        q,
+        ignored: c.req.query('ignored') === '1',
+        people: c.req.query('people') === '1',
+        sort: sort === 'recent' || sort === 'sent' ? sort : 'count',
+        offset: (page - 1) * pageSize,
+        limit: pageSize,
+      }),
+    );
   })
 
   // ---- 整理邮件（organize）----
@@ -296,7 +335,7 @@ export const v1Routes = new Hono<AppEnv>()
     c.json(listCategories().map((cat) => ({ key: cat.key, ...pickLocale(cat.i18n), i18n: cat.i18n, color: cat.color, builtin: cat.builtin }))),
   )
   .put('/messages/:id/labels', requireScope('organize'), async (c) => {
-    const input = z.object({ add: z.array(z.number().int()).max(50).optional(), remove: z.array(z.number().int()).max(50).optional() }).parse(await body(c));
+    const input = z.object(labelChange).parse(await body(c));
     const id = Number(c.req.param('id'));
     const labels = await setMessageLabels(c.var.auth.scope, id, input);
     audit(actorOf(c.var.auth), 'message.labels', { target: `message:${id}`, detail: input });
@@ -333,7 +372,7 @@ export const v1Routes = new Hono<AppEnv>()
         view: z.string().optional(),
         account: z.number().int().optional(),
         folder: z.number().int().optional(),
-        q: z.string().max(2000).optional(),
+        q: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional(),
       })
       .parse(await body(c));
     const scope = c.var.auth.scope;
@@ -349,16 +388,18 @@ export const v1Routes = new Hono<AppEnv>()
     return c.json(await setFlags(scope, ids, { seen: true }));
   })
 
-  // 按会话加、去掉标签
+  // 按会话或单封邮件批量加、去掉标签。用明确的目标类型，避免误改同会话的其他邮件。
   .post('/threads/labels', requireScope('organize'), async (c) => {
     const input = z
-      .object({
-        threadIds: z.array(z.string().min(1)).min(1).max(500),
-        add: z.array(z.number().int()).max(50).optional(),
-        remove: z.array(z.number().int()).max(50).optional(),
-      })
+      .object({ threadIds: z.array(z.string().min(1)).min(1).max(500), ...labelChange })
       .parse(await body(c));
-    const res = await setThreadLabels(c.var.auth.scope, input.threadIds, input);
+    const res = await setBatchLabels(c.var.auth.scope, input);
+    audit(actorOf(c.var.auth), 'message.labels', { detail: input });
+    return c.json(res);
+  })
+  .post('/messages/labels', requireScope('organize'), async (c) => {
+    const input = z.object({ ids: z.array(z.number().int().positive()).min(1).max(500), ...labelChange }).parse(await body(c));
+    const res = await setBatchLabels(c.var.auth.scope, input);
     audit(actorOf(c.var.auth), 'message.labels', { detail: input });
     return c.json(res);
   })
@@ -401,6 +442,14 @@ export const v1Routes = new Hono<AppEnv>()
     c.json(await queueDraft(c.var.auth, Number(c.req.param('id')), sendOptions.parse(await body(c)))),
   )
   .post('/drafts/:id/cancel', requireScope('draft'), async (c) => c.json(await cancelDraft(c.var.auth, Number(c.req.param('id')))))
+  .post('/drafts/:id/hold', async (c) => {
+    // 可以把发送时间往前调，只给网页用：否则 Agent 能在用户批准后缩短撤销窗口
+    if (c.var.auth.kind !== 'session') throw new ActionError(L('只能在网页上暂停发送倒计时', 'The send countdown can only be paused on the web'), 403);
+    const { seconds } = z.object({ seconds: z.number().int().min(1).max(HOLD_MAX_SEC) }).parse(await body(c));
+    // 悬停期间每 10 秒续一次，不逐条记审计
+    skipRequestAudit();
+    return c.json(await holdDraft(c.var.auth, Number(c.req.param('id')), seconds));
+  })
   .post('/drafts/:id/reject', async (c) => {
     if (c.var.auth.kind !== 'session') throw new ActionError(L('只能在网页上审批', 'Can only be approved on the web'), 403);
     const { reason } = z.object({ reason: z.string().max(500).optional() }).parse(await body(c));
@@ -409,26 +458,51 @@ export const v1Routes = new Hono<AppEnv>()
 
   .get('/events', (c) => {
     const scope = c.var.auth.scope;
+    // 将浏览器连接绑定到页面载入时的用户，防止重连时 Cookie 已切换。
+    const expected = c.req.query('userId');
+    if (expected !== undefined && expected !== String(c.var.auth.userId)) return c.body(null, 409);
+    const previews = c.var.auth.kind === 'session' && c.req.query('inbox') === '1';
     return streamSSE(c, async (stream) => {
       const queue: HubEvent[] = [];
       let wake: (() => void) | null = null;
       const unsubscribe = bus.subscribe((ev) => {
-        if (scope.accountIds && !scope.accountIds.includes(ev.accountId)) return;
-        queue.push(ev);
+        if (ev.type === 'ai.budget') {
+          if (c.var.auth.kind !== 'session') return;
+        } else if (scope.accountIds && !scope.accountIds.includes(ev.accountId)) return;
+        queue.push(!previews && ev.type === 'messages.new' ? { ...ev, inbox: undefined } : ev);
         wake?.();
       });
-      stream.onAbort(unsubscribe);
+      stream.onAbort(() => {
+        unsubscribe();
+        wake?.();
+      });
       await stream.writeSSE({ event: 'ready', data: '{}' });
       while (!stream.aborted) {
         if (!queue.length) {
-          await Promise.race([new Promise<void>((r) => (wake = r)), stream.sleep(25_000)]);
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 25_000);
+            wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
           wake = null;
+          if (stream.aborted) break;
         }
         if (!queue.length) {
+          // 即使没有邮件摘要，也在心跳时断开已退出或过期的网页会话。
+          if (c.var.auth.kind === 'session' && (await readSession(c)) !== c.var.auth.userId) break;
           await stream.writeSSE({ event: 'ping', data: '{}' });
           continue;
         }
-        for (const ev of queue.splice(0)) await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
+        for (const ev of queue.splice(0)) {
+          // 长连接可能跨过退出登录或会话过期。仅向主动订阅且仍有效的网页会话发送邮件摘要。
+          if (ev.type === 'messages.new' && ev.inbox && !(await readSession(c))) {
+            unsubscribe();
+            return;
+          }
+          await stream.writeSSE({ event: ev.type, data: JSON.stringify(ev) });
+        }
       }
       unsubscribe();
     });

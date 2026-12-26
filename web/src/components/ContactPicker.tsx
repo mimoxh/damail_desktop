@@ -90,10 +90,12 @@ export function ContactPicker({
       footer={
         <div className="contact-picker-foot">
           <span>{picked.size ? t.compose.pickedCount(picked.size) : t.compose.pickHint}</span>
-          <Button onClick={onClose}>{t.common.cancel}</Button>
-          <Button type="primary" disabled={!picked.size} onClick={submit}>
-            {t.compose.addPicked(picked.size)}
-          </Button>
+          <div className="contact-picker-foot-actions">
+            <Button onClick={onClose}>{t.common.cancel}</Button>
+            <Button type="primary" disabled={!picked.size} onClick={submit}>
+              {t.compose.addPicked(picked.size)}
+            </Button>
+          </div>
         </div>
       }
     >

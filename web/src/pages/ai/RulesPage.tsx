@@ -1,17 +1,19 @@
 import { ArrowDownOutlined, ArrowUpOutlined, DeleteOutlined, EditOutlined, ExperimentOutlined, MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Checkbox, Drawer, Empty, Flex, Form, Input, Popconfirm, Radio, Select, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Checkbox, Drawer, Empty, Flex, Form, Input, Popconfirm, Radio, Select, Switch, Table, Tag, Typography } from 'antd';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api, type Rule, type RuleAction, type RuleCondition, type RuleTestResult } from '../../api';
 import { CATEGORY_META, PRIORITY_META } from '../../components/Insight';
 import { useAccounts, useFolders, useLabels } from '../../hooks/data';
+import { useIsMobile } from '../../hooks/viewport';
 import { labelName as nameOf } from '../../components/Labels';
 import { folderLabel, fromNow, shortDate, sortFolders } from '../../lib/format';
 import { horizontalForm } from '../../lib/form';
 import { AccountScope, accountScopeRule } from '../../components/AccountScope';
 import { TableFill } from '../../components/TableFill';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 // 名称按当前界面语言从 t.rules 取
 const FIELDS: { value: string; kind: 'text' | 'category' | 'priority' | 'bool' | 'label'; ai?: boolean }[] = [
@@ -75,6 +77,7 @@ function defaultsFor(field: string): Partial<RuleCondition> {
 export function RulesPage() {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const navigate = useNavigate();
   const accounts = useAccounts();
   const rules = useQuery({ queryKey: ['rules'], queryFn: () => api<Rule[]>('/api/v1/rules') });
@@ -121,9 +124,9 @@ export function RulesPage() {
   };
 
   return (
-    <div style={{ padding: 24, height: '100%', overflow: 'auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
+    <div className="page-pad settings-flex-page">
       <Flex align="center" justify="space-between" style={{ marginBottom: 16 }} gap={16} wrap>
-        <div>
+        <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <Typography.Title level={4} style={{ margin: 0 }}>
             {t.rules.title}
           </Typography.Title>
@@ -231,7 +234,7 @@ export function RulesPage() {
         )}
       </TableFill>
 
-      <Drawer open={!!editing} title={editing === 'new' ? t.rules.create : t.rules.edit} size={720} onClose={() => setEditing(null)} destroyOnHidden>
+      <Drawer open={!!editing} title={editing === 'new' ? t.rules.create : t.rules.edit} size={isMobile ? '100%' : 720} onClose={() => setEditing(null)} destroyOnHidden>
         {editing && (
           <RuleEditor
             rule={editing === 'new' ? null : editing}
@@ -324,7 +327,7 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
         <Card
           size="small"
           title={
-            <Flex align="center" gap={8}>
+            <Flex align="center" gap={8} wrap>
               <span>{t.rules.whenMail}</span>
               <Form.Item name="match" noStyle>
                 <Radio.Group
@@ -347,8 +350,8 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
                   const c = conditions[field.name] ?? {};
                   const kind = FIELD_BY[c.field]?.kind ?? 'text';
                   return (
-                    <Flex key={field.key} gap={8} align="flex-start" wrap>
-                      <Form.Item name={[field.name, 'field']} style={{ width: 150, marginBottom: 8 }}>
+                    <Flex key={field.key} gap={8} align="flex-start" wrap className="rule-builder-row">
+                      <Form.Item name={[field.name, 'field']} className="rule-field-item" style={{ width: 150, marginBottom: 8 }}>
                         <Select
                           options={[
                             { label: t.rules.mailContent, options: fieldOptions(false) },
@@ -357,11 +360,12 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
                           onChange={(v: string) => form.setFieldValue(['conditions', field.name], { field: v, ...defaultsFor(v) })}
                         />
                       </Form.Item>
-                      <Form.Item name={[field.name, 'op']} style={{ width: 110, marginBottom: 8 }}>
+                      <Form.Item name={[field.name, 'op']} className="rule-op-item" style={{ width: 110, marginBottom: 8 }}>
                         <Select options={opOptions(kind === 'text' ? TEXT_OPS : IS_OPS)} />
                       </Form.Item>
                       <Form.Item
                         name={[field.name, 'value']}
+                        className="rule-val-item"
                         style={{ flex: 1, minWidth: 160, marginBottom: 8 }}
                         rules={
                           kind === 'text'
@@ -393,7 +397,13 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
                           />
                         )}
                       </Form.Item>
-                      <Button type="text" icon={<MinusCircleOutlined />} disabled={fields.length === 1} onClick={() => remove(field.name)} />
+                      <Button
+                        type="text"
+                        icon={<MinusCircleOutlined />}
+                        aria-label={t.common.delete}
+                        disabled={fields.length === 1}
+                        onClick={() => remove(field.name)}
+                      />
                     </Flex>
                   );
                 })}
@@ -414,13 +424,14 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
                 {fields.map((field) => {
                   const a = actions[field.name] ?? {};
                   return (
-                    <Flex key={field.key} gap={8} align="flex-start" wrap>
-                      <Form.Item name={[field.name, 'type']} style={{ width: 210, marginBottom: 8 }}>
+                    <Flex key={field.key} gap={8} align="flex-start" wrap className="rule-action-row">
+                      <Form.Item name={[field.name, 'type']} className="rule-action-type" style={{ width: 210, marginBottom: 8 }}>
                         <Select options={ACTIONS.map(({ value }) => ({ value, label: t.rules.actions[value] }))} />
                       </Form.Item>
                       {a.type === 'notify' && (
                         <Form.Item
                           name={[field.name, 'channelId']}
+                          className="rule-action-param"
                           style={{ flex: 1, minWidth: 200, marginBottom: 8 }}
                           rules={[{ required: true, message: t.rules.channelRequired }]}
                         >
@@ -438,6 +449,7 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
                       {a.type === 'move' && (
                         <Form.Item
                           name={[field.name, 'folderId']}
+                          className="rule-action-param"
                           style={{ flex: 1, minWidth: 200, marginBottom: 8 }}
                           rules={[{ required: true, message: t.rules.folderRequired }]}
                           extra={t.rules.folderExtra}
@@ -446,12 +458,19 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
                         </Form.Item>
                       )}
                       {a.type === 'ai_reply' && (
-                        <Form.Item name={[field.name, 'instruction']} style={{ flex: 1, minWidth: 240, marginBottom: 8 }} extra={t.rules.aiReplyExtra}>
+                        <Form.Item name={[field.name, 'instruction']} className="rule-action-param" style={{ flex: 1, minWidth: 240, marginBottom: 8 }} extra={t.rules.aiReplyExtra}>
                           <Input.TextArea autoSize={{ minRows: 1, maxRows: 4 }} placeholder={t.rules.aiReplyPlaceholder} />
                         </Form.Item>
                       )}
-                      {!['notify', 'move', 'ai_reply'].includes(a.type) && <div style={{ flex: 1 }} />}
-                      <Button type="text" icon={<MinusCircleOutlined />} disabled={fields.length === 1} onClick={() => remove(field.name)} />
+                      {!['notify', 'move', 'ai_reply'].includes(a.type) && <div className="rule-action-spacer" style={{ flex: 1 }} />}
+                      <Button
+                        type="text"
+                        className="rule-action-remove"
+                        icon={<MinusCircleOutlined />}
+                        aria-label={t.common.delete}
+                        disabled={fields.length === 1}
+                        onClick={() => remove(field.name)}
+                      />
                     </Flex>
                   );
                 })}
@@ -471,7 +490,7 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
         <Checkbox>{t.rules.enabled}</Checkbox>
       </Form.Item>
 
-      <Flex gap={8} className="form-offset" style={{ marginBottom: 16 }}>
+      <Flex gap={8} wrap className="form-offset" style={{ marginBottom: 16 }}>
         <Button type="primary" loading={saving} onClick={save}>
           {t.common.save}
         </Button>
@@ -492,6 +511,7 @@ function RuleEditor({ rule, channels, onSaved }: { rule: Rule | null; channels: 
               bordered
               rowKey="id"
               pagination={false}
+              scroll={{ x: 420 }}
               dataSource={result.samples}
               columns={[
                 { title: t.rules.from, dataIndex: 'from', width: 140, ellipsis: true },

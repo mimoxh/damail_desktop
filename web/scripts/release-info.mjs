@@ -5,8 +5,8 @@
  * - 每个标签的更新说明取标签附注（git tag -a v0.2.0 -F notes.txt）：不带「- 」的行是简介，紧跟着「- 要点」的那行是小节标题；
  *   第一行如果是标题（含标签名，例如「DaMail v0.2.0」）不显示。含中文的行算中文，其余算英文，
  *   某种语言没写时两种语言都显示写了的那种。没写附注的标签退回显示这段的提交记录。
- * - Docker 镜像里构建时没有 .git：构建镜像前（GitHub Actions 里）先运行本脚本写出 web/release.json，构建时读它；
- *   直接用源码构建镜像时没有这个文件，版本号退回 package.json 里的 version。
+ * - Docker 构建使用发布流程预生成的 web/release.json，普通克隆由 Dockerfile 从 Git 生成。
+ *   没有 Git 和版本文件时显示 dev，根目录 package.json 的版本不随发布更新。
  *
  * 直接运行：
  * - node web/scripts/release-info.mjs：把结果（JSON）输出到标准输出
@@ -69,8 +69,7 @@ export function releaseInfo() {
     return fromGit();
   } catch {
     if (existsSync(SAVED)) return JSON.parse(readFileSync(SAVED, 'utf8'));
-    const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-    return { version, tag: null, commit: null, releases: [], unreleased: [] };
+    return { version: 'dev', tag: null, commit: null, releases: [], unreleased: [] };
   }
 }
 

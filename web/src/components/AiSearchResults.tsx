@@ -64,21 +64,21 @@ export function AiSearchResults({ q, selected, onSelect, onPlain }: Props) {
 
   const r = res.data;
   return (
-    <Flex vertical style={{ height: '100%' }}>
-      <div style={{ padding: '10px 14px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
-        <Typography.Text style={{ fontSize: 13 }}>
+    <Flex vertical className="ai-search-results" style={{ height: '100%', flex: 1, minHeight: 0 }}>
+      <div className="ai-search-head" style={{ padding: '10px 14px', borderBottom: `1px solid ${token.colorSplit}`, flex: 'none' }}>
+        <Typography.Text className="ai-search-intent" style={{ fontSize: 13 }}>
           <BulbOutlined style={{ color: token.colorPrimary, marginRight: 6 }} />
           {r.intent || q}
         </Typography.Text>
         <Flex wrap gap={4} style={{ marginTop: 6 }}>
           {r.filters &&
             r.filters.split(' ').map((f) => (
-              <Tag key={f} color="blue" style={{ marginInlineEnd: 0, fontSize: 12 }}>
+              <Tag key={f} color="blue" className="ai-search-tag" style={{ marginInlineEnd: 0, fontSize: 12 }}>
                 {f}
               </Tag>
             ))}
           {r.keywords.map((g) => (
-            <Tag key={g.join('|')} style={{ marginInlineEnd: 0, fontSize: 12 }}>
+            <Tag key={g.join('|')} className="ai-search-tag" style={{ marginInlineEnd: 0, fontSize: 12 }}>
               {g.join(' / ')}
             </Tag>
           ))}
@@ -93,7 +93,7 @@ export function AiSearchResults({ q, selected, onSelect, onPlain }: Props) {
           </Typography.Link>
         </Typography.Text>
       </div>
-      <div style={{ flex: 1, overflow: 'auto' }}>
+      <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         {r.items.length === 0 ? (
           <EmptyBlock description={t.unsubscribe.noResults} />
         ) : (
@@ -114,13 +114,13 @@ export function AiSearchResults({ q, selected, onSelect, onPlain }: Props) {
                     <Typography.Text strong={!i.seen} className="ellipsis" style={{ flex: 1 }}>
                       {i.fromName || i.fromAddress || t.unsubscribe.unknown}
                     </Typography.Text>
-                    {i.hasAttachments && <PaperClipOutlined style={{ color: token.colorTextTertiary }} />}
+                    {i.hasAttachments && <PaperClipOutlined style={{ color: token.colorTextTertiary, flex: 'none' }} />}
                     <Typography.Text type="secondary" style={{ fontSize: 12, flex: 'none' }}>
                       {shortDate(i.date)}
                     </Typography.Text>
                   </div>
-                  <div className="line" style={{ paddingLeft: 14, marginTop: 2 }}>
-                    <Typography.Text strong={!i.seen} className="ellipsis" style={{ flex: 1 }}>
+                  <div className="line ai-search-subject-line" style={{ paddingLeft: 14, marginTop: 2 }}>
+                    <Typography.Text strong={!i.seen} className="ellipsis thread-subject" style={{ flex: 1 }}>
                       {i.subject || t.unsubscribe.noSubject}
                     </Typography.Text>
                     {multiAccount && acc && (
@@ -130,7 +130,9 @@ export function AiSearchResults({ q, selected, onSelect, onPlain }: Props) {
                       </span>
                     )}
                   </div>
-                  <div style={{ paddingLeft: 14, marginTop: 2, fontSize: 13, color: token.colorTextSecondary }}>{i.reason || i.summary || i.snippet}</div>
+                  <div className="ai-search-reason" style={{ paddingLeft: 14, marginTop: 2, fontSize: 13, color: token.colorTextSecondary }}>
+                    {i.reason || i.summary || i.snippet}
+                  </div>
                 </div>
               </div>
             );

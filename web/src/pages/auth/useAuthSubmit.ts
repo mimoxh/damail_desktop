@@ -1,3 +1,4 @@
+import { publishIdentity } from '../../lib/liveSession';
 import { useQueryClient } from '@tanstack/react-query';
 import { Form } from 'antd';
 import { useEffect, useRef, useState } from 'react';
@@ -78,10 +79,11 @@ export function useAuthSubmit(mode: AuthMode) {
     setError(null);
     const started = Date.now();
     try {
-      await api(mode === 'setup' ? '/api/auth/setup' : '/api/auth/login', {
+      const user = await api<{ id: number }>(mode === 'setup' ? '/api/auth/setup' : '/api/auth/login', {
         method: 'POST',
         body: mode === 'setup' ? { ...values, locale: getLocale() } : values,
       });
+      publishIdentity(user.id);
       await wait(MIN_LOADING_MS - (Date.now() - started));
       setPhase('success');
       await wait(SUCCESS_HOLD_MS);

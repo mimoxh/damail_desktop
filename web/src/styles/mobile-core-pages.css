@@ -1,0 +1,562 @@
+/*
+ * Wave 2 (`core-pages`) — Overview, Reports, Dashboard/Charts, Outbox, Contacts, and Subscriptions responsive styles.
+ * Loaded after styles.css and mobile-foundation.css. Desktop (>= 1024px) remains unchanged.
+ */
+
+/* ---- 页面容器（与 .page-pad 配合；桌面保持 24px 内边距与整高滚动） ---- */
+
+.outbox-page,
+.subscriptions-page {
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.contacts-page {
+  height: 100%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ---- 概览页 KPI 网格（桌面与 HEAD 完全一致，移动端切 2×2） ---- */
+
+.overview-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+/* ---- 通用防溢出保护（不改变桌面布局） ---- */
+
+.overview-grid > .ant-card,
+.dash-grid > .ant-card {
+  min-width: 0;
+}
+
+.overview-page .ant-card-head-title,
+.dashboard-page .ant-card-head-title,
+.reports-detail-body .ant-card-head-title {
+  min-width: 0;
+}
+
+.overview-summary > .ant-card-body {
+  overflow-wrap: break-word;
+}
+
+.gen-kind > span:last-child {
+  min-width: 0;
+}
+
+/* ---- 图表：热力图可横向滚动，375px 下不撑破页面 ---- */
+
+.chart-heatmap-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 2px;
+  margin: -2px;
+}
+
+.chart-heatmap-grid {
+  min-width: 480px;
+}
+
+/* ---- 日报周报：单栏主从导航 (< 1024px) ---- */
+
+.reports-page.is-compact > .reports-side {
+  width: 100%;
+  margin-right: 0;
+}
+
+.reports-back-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ant-color-split);
+  background: color-mix(in srgb, var(--ant-color-bg-container) 92%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+  transition: background 0.15s;
+}
+
+:root[data-glass='off'] .reports-back-bar {
+  background: var(--ant-color-bg-container);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.reports-back-btn.ant-btn {
+  min-height: 36px;
+  padding-inline: 10px;
+  font-weight: 500;
+  color: var(--ant-color-text);
+}
+
+/* ---- 概览页卡片网格（保护矮屏与窄屏，不覆盖桌面 >=768px && >=700px 单行平分） ---- */
+
+@media (max-height: 699px) {
+  .overview-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  }
+}
+
+/* ---- 移动端卡片列表（Outbox / Contacts / Subscriptions，< 768px 渲染） ---- */
+
+.core-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  transition: opacity 0.15s;
+}
+
+.core-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: calc(12px * var(--mh-r));
+  background: var(--ant-color-bg-container);
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.core-card:active {
+  background: var(--ant-color-fill-quaternary);
+}
+
+:root[data-theme='dark'] .core-card {
+  background: var(--ant-color-bg-elevated);
+}
+
+:root[data-glass='off'][data-theme='dark'] .core-card {
+  background: var(--ant-color-bg-container);
+}
+
+.core-card-title {
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.core-card-sub {
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.core-card-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.core-card-stats b {
+  font-weight: 500;
+  color: var(--ant-color-text);
+}
+
+.core-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ant-color-split);
+  cursor: default;
+}
+
+.core-card-actions .ant-btn {
+  min-height: 36px;
+  min-width: 36px;
+}
+
+.outbox-card-actions {
+  justify-content: flex-end;
+}
+
+.contact-card .contact-alias-btn.ant-btn {
+  opacity: 1;
+  min-width: 36px;
+  min-height: 36px;
+  width: 36px;
+  height: 36px;
+}
+
+.contact-card-actions {
+  min-height: 36px;
+}
+
+.subs-card-rate {
+  padding: 6px 8px;
+  border-radius: calc(8px * var(--mh-r));
+  background: var(--ant-color-fill-quaternary);
+}
+
+.subs-card-action {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.subs-card-action .ant-btn {
+  min-height: 36px;
+  padding-inline: 12px;
+  font-size: 13px !important;
+  border: 1px solid var(--ant-color-border);
+  border-radius: var(--ant-border-radius);
+  color: var(--ant-color-text);
+}
+
+/* ---- 平板断点 (768px – 1023px) ---- */
+
+@media (min-width: 768px) and (max-width: 1023px) {
+  .contacts-page .ant-table-cell,
+  .subscriptions-page .ant-table-cell {
+    padding-inline: 10px !important;
+  }
+}
+
+@media (max-width: 1023px) {
+  .contacts-ignore-bar .ant-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: visible;
+  }
+
+  .contacts-ignore-pattern {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .contacts-ignore-bar .ant-tag .ant-tag-close-icon {
+    flex: none;
+    margin-inline-start: 2px;
+  }
+}
+
+/* ---- 移动端断点 (< 768px) ---- */
+
+@media (max-width: 767px) {
+  .overview-page {
+    gap: 12px;
+  }
+
+  .overview-head > div:first-child {
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+
+  .overview-head .ant-typography {
+    word-break: break-word;
+  }
+
+  .overview-tiles {
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 10px;
+  }
+
+  .overview-tile {
+    min-width: 0;
+    width: 100%;
+    padding: 10px 12px;
+  }
+
+  .overview-page .ant-card-extra {
+    flex: none;
+    margin-inline-start: 8px;
+  }
+
+  .overview-summary > .ant-card-body {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .overview-summary .ant-card-head {
+    padding-block: 8px;
+    min-height: 0;
+  }
+
+  .overview-summary .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 8px;
+    align-items: center;
+  }
+
+  .overview-summary .ant-card-head-title {
+    flex: 1 1 auto;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.4;
+    padding-block: 2px;
+  }
+
+  .overview-summary .ant-card-extra {
+    margin-inline-start: auto;
+    padding-block: 2px;
+  }
+
+  .overview-bill-meta,
+  .report-bill-meta {
+    max-width: 45%;
+  }
+
+  .overview-bill-meta .ant-typography,
+  .report-bill-meta .ant-typography {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .report-bill-from {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .reports-detail-head {
+    gap: 12px !important;
+  }
+
+  .reports-detail-head > div:first-child {
+    min-width: 0;
+    flex: 1 1 220px;
+  }
+
+  .reports-detail-head .ant-typography {
+    word-break: break-word;
+  }
+
+  .reports-detail-actions {
+    flex-wrap: wrap;
+  }
+
+  .overview-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+    grid-auto-rows: auto;
+    gap: 12px;
+  }
+
+  .overview-grid > .ant-card > .ant-card-body {
+    max-height: 360px;
+  }
+
+  .overview-page .ant-alert {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .overview-page .ant-alert-section {
+    flex: 1 1 180px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .overview-page .ant-alert-actions {
+    margin-inline-start: auto;
+  }
+
+  .overview-page .ant-alert-actions .ant-btn {
+    height: auto;
+    min-height: 36px;
+    min-width: 44px;
+    padding-inline: 12px;
+  }
+
+  .overview-row-action.ant-btn {
+    opacity: 1;
+    min-width: 36px;
+    min-height: 36px;
+  }
+
+  /* Reports 移动端铺满边到边，去掉桌面玻璃外框与阴影 */
+  .reports-page.is-compact > .reports-side,
+  .reports-page.is-compact > .reports-main {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--ant-color-bg-container);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  .reports-page.is-compact > .reports-side {
+    --mh-nav-hover: var(--ant-color-fill-tertiary);
+    --mh-nav-active: var(--ant-color-primary-bg);
+    --mh-nav-active-shadow: none;
+  }
+
+  .reports-page.is-compact > .reports-side .report-item.active {
+    background: var(--ant-color-primary-bg);
+    box-shadow: none;
+  }
+
+  .reports-side .report-item {
+    padding: 10px 12px;
+    min-height: 44px;
+  }
+
+  .reports-side-btn.ant-btn {
+    min-width: 36px;
+    min-height: 36px;
+    width: 36px;
+    height: 36px;
+  }
+
+  .reports-detail-actions .ant-btn {
+    min-height: 36px;
+    min-width: 36px;
+  }
+
+  /* Dashboard & StatTile */
+  .dashboard-stats {
+    gap: 10px !important;
+  }
+
+  .stat-tile {
+    padding: 10px 12px !important;
+  }
+
+  .dash-grid {
+    gap: 12px;
+  }
+
+  .dashboard-page .ant-card-head-wrapper,
+  .reports-detail-body .ant-card-head-wrapper {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .dashboard-page .ant-card-extra,
+  .reports-detail-body .ant-card-extra {
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  /* Contacts / Subscriptions */
+  .contacts-page {
+    gap: 12px;
+  }
+
+  .contacts-head,
+  .subs-head {
+    gap: 10px !important;
+  }
+
+  .contacts-filters,
+  .subs-filters {
+    width: 100%;
+  }
+
+  .contacts-ignore-bar .ant-tag {
+    min-height: 28px;
+    padding-block: 2px;
+  }
+
+  .contacts-ignore-bar .ant-tag .ant-tag-close-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    min-height: 22px;
+  }
+
+  .contact-alias-actions .ant-btn {
+    min-height: 36px;
+    padding-inline: 12px;
+  }
+}
+
+/* ---- 小屏断点 (< 640px / < 576px) ---- */
+
+@media (max-width: 639px) {
+  .contacts-filters > .ant-input-search {
+    flex: 1 1 100%;
+  }
+
+  .contacts-ignore-add.ant-space-compact {
+    display: flex;
+    width: 100%;
+  }
+
+  .contacts-ignore-add.ant-space-compact > .ant-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto !important;
+    min-height: 36px;
+  }
+
+  .contacts-ignore-add.ant-space-compact > .ant-btn {
+    flex: none;
+    min-height: 36px;
+  }
+}
+
+@media (max-width: 575px) {
+  .gen-kinds {
+    grid-template-columns: 1fr;
+  }
+
+  .report-settings .pref-row {
+    flex-wrap: wrap;
+    padding: 12px;
+    gap: 10px !important;
+  }
+
+  .report-settings .pref-row > .pref-ctrl {
+    box-sizing: border-box;
+    width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    padding-inline-start: 46px;
+    min-height: 36px;
+  }
+}
+
+/* ---- 尊重减弱动态效果与关闭动画设置 ---- */
+
+@media (prefers-reduced-motion: reduce) {
+  .core-card-list,
+  .core-card,
+  .reports-back-bar {
+    transition: none;
+  }
+}
+
+:root[data-motion='off'] .core-card-list,
+:root[data-motion='off'] .core-card,
+:root[data-motion='off'] .reports-back-bar {
+  transition: none !important;
+}

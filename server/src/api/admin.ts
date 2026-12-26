@@ -7,6 +7,7 @@ import { toolCatalog } from '../mcp/server.js';
 import { db } from '../db/index.js';
 import { accounts, apiKeys, folders, proxies, type SendAlias } from '../db/schema.js';
 import { decryptSecret, encryptSecret, generateApiKey, sha256 } from '../lib/crypto.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { syncEngine } from '../sync/engine.js';
 import { describeGraphError, graphJson } from '../sync/graph.js';
 import { testImapConnection } from '../sync/imap.js';
@@ -14,9 +15,11 @@ import { accountCredentials, type Credentials } from '../services/oauth.js';
 import { testSmtpConnection } from '../services/send.js';
 import { accountsUsingProxy, listProxies, proxyInput, proxyUrl, proxyUrlById, proxyValues, publicProxy, testProxy } from '../services/proxy.js';
 import { providers } from '../sync/providers.js';
+import { isGmailAllMail } from '../sync/status.js';
 import { iconDomain, senderIcon } from '../services/sender-icons.js';
 import { L } from '../i18n/index.js';
 import { removeAccountRaw } from '../services/raw-gc.js';
+import { accountOrder, saveAccountOrder } from '../services/account-order.js';
 
 const sendAliasInput = z.object({
   email: z
@@ -59,6 +62,30 @@ const accountInput = z.object({
   proxyId: z.number().int().positive().nullish(),
   enabled: z.boolean().default(true),
 });
+
+// 汇总文件夹里的邮件都是其他文件夹里的副本，批量开启时跳过。
+// Gmail 的「重要」没有识别出用途，但 [Gmail] 下面除了系统文件夹只有它。与 sync/status.ts 的 isAggregateFolder 一致
+const isAggregate = sql`(coalesce(${folders.specialUse}, '') IN ('\\All', '\\Flagged')
+  OR (${folders.specialUse} IS NULL AND ${folders.path} ~ '^\\[(Gmail|Google Mail)\\]/'))`;
+
+// 与 isGmailAllMail 一致
+const isGmailAll = sql`(${folders.specialUse} = '\\All' AND ${folders.path} ~ '^\\[(Gmail|Google Mail)\\]/')`;
+
+/** 开启该邮箱已有的全部文件夹，返回这次开启的数量 */
+async function enableAllFolders(tx: Pick<typeof db, 'update'>, accountId: number) {
+  const rows = await tx
+    .update(folders)
+    .set({ syncEnabled: true })
+    .where(and(eq(folders.accountId, accountId), eq(folders.syncEnabled, false), sql`NOT ${isAggregate}`))
+    .returning({ id: folders.id });
+  // Gmail 没有归档文件夹，已归档的邮件不在上面开启的文件夹里，单独开启
+  const archived = await tx
+    .update(folders)
+    .set({ syncArchived: true })
+    .where(and(eq(folders.accountId, accountId), eq(folders.syncEnabled, false), eq(folders.syncArchived, false), isGmailAll))
+    .returning({ id: folders.id });
+  return rows.length + archived.length;
+}
 
 const API_SCOPES = ['read', 'organize', 'draft', 'send', 'automation'] as const;
 
@@ -118,13 +145,23 @@ export const adminRoutes = new Hono<AppEnv>()
       if (!icon) return c.body(null, 404, { ...headers, 'cache-control': 'private, max-age=86400' });
       return c.body(new Uint8Array(icon.body), 200, { ...headers, 'content-type': icon.type, 'cache-control': 'private, max-age=604800' });
     } catch {
-      return c.body(null, 502, headers);
+      return c.body(null, 502, { ...headers, 'cache-control': 'private, max-age=300' });
     }
   })
 
   .get('/accounts', async (c) => {
-    const rows = await db.select().from(accounts).orderBy(accounts.id);
+    const rows = await db.select().from(accounts).orderBy(...accountOrder(c.var.auth.userId));
     return c.json(rows.map(publicAccount));
+  })
+  .put('/accounts/order', async (c) => {
+    const parsed = z.object({ ids: z.array(z.number().int().positive()) }).safeParse(await c.req.json().catch(() => ({})));
+    if (!parsed.success) return c.json(badRequest(parsed.error), 400);
+    const { ids } = parsed.data;
+    if (new Set(ids).size !== ids.length) return c.json({ error: L('邮箱不能重复', 'Duplicate mail accounts') }, 400);
+    if (!(await saveAccountOrder(c.var.auth.userId, ids))) {
+      return c.json({ error: L('邮箱列表已变更，请重新排序', 'The account list has changed. Please reorder it again.') }, 409);
+    }
+    return c.json({ ok: true });
   })
   .post('/accounts/test', async (c) => {
     const body = await c.req.json().catch(() => ({}));
@@ -148,7 +185,7 @@ export const adminRoutes = new Hono<AppEnv>()
         try {
           creds = await accountCredentials(existing);
         } catch (err) {
-          return c.json({ ok: false, error: (err as Error).message });
+          return c.json({ ok: false, error: errorMessage(err) });
         }
       }
     }
@@ -260,18 +297,51 @@ export const adminRoutes = new Hono<AppEnv>()
     syncEngine.syncNow(Number(c.req.param('id')));
     return c.json({ ok: true });
   })
+  // 一次开启该邮箱的全部文件夹
+  .post('/accounts/:id/folders/enable-all', async (c) => {
+    const id = Number(c.req.param('id'));
+    const account = await db.query.accounts.findFirst({ where: eq(accounts.id, id), columns: { id: true } });
+    if (!account) return c.json({ error: 'not found' }, 404);
+    const enabled = await enableAllFolders(db, id);
+    if (enabled) syncEngine.syncNow(id);
+    return c.json({ enabled });
+  })
+  // 自动同步所有文件夹：打开时开启已有的文件夹，以后新发现的也自动开启；关闭时不改动已有的文件夹
+  .put('/accounts/:id/auto-sync-folders', async (c) => {
+    const id = Number(c.req.param('id'));
+    const body = z.object({ enabled: z.boolean() }).safeParse(await c.req.json().catch(() => ({})));
+    if (!body.success) return c.json(badRequest(body.error), 400);
+    const auto = body.data.enabled;
+    const enabled = await db.transaction(async (tx) => {
+      const [row] = await tx.update(accounts).set({ autoSyncFolders: auto }).where(eq(accounts.id, id)).returning({ id: accounts.id });
+      if (!row) return null;
+      return auto ? enableAllFolders(tx, id) : 0;
+    });
+    if (enabled === null) return c.json({ error: 'not found' }, 404);
+    // 顺便刷新文件夹列表，刚在服务器上新建的不用等下一轮
+    if (auto) syncEngine.syncNow(id);
+    return c.json({ autoSyncFolders: auto, enabled });
+  })
   .patch('/folders/:id', async (c) => {
     const id = Number(c.req.param('id'));
-    const body = z.object({ syncEnabled: z.boolean() }).safeParse(await c.req.json().catch(() => ({})));
+    const body = z
+      .object({ syncEnabled: z.boolean().optional(), syncArchived: z.boolean().optional() })
+      .refine((b) => b.syncEnabled !== undefined || b.syncArchived !== undefined, { error: () => L('参数错误', 'Invalid parameters') })
+      .safeParse(await c.req.json().catch(() => ({})));
     if (!body.success) return c.json(badRequest(body.error), 400);
+    const { syncEnabled, syncArchived } = body.data;
+    if (syncArchived) {
+      const folder = await db.query.folders.findFirst({ where: eq(folders.id, id), columns: { path: true, specialUse: true } });
+      if (folder && !isGmailAllMail(folder)) return c.json({ error: L('只有 Gmail 的「所有邮件」可以只同步已归档的邮件', "Only Gmail's All Mail can sync archived mail alone") }, 400);
+    }
     // 不返回整行：uidValidity / highestModseq 是 BigInt，JSON 序列化不了
     const [row] = await db
       .update(folders)
-      .set({ syncEnabled: body.data.syncEnabled })
+      .set({ syncEnabled, syncArchived })
       .where(eq(folders.id, id))
-      .returning({ id: folders.id, accountId: folders.accountId, syncEnabled: folders.syncEnabled });
+      .returning({ id: folders.id, accountId: folders.accountId, syncEnabled: folders.syncEnabled, syncArchived: folders.syncArchived });
     if (!row) return c.json({ error: 'not found' }, 404);
-    if (body.data.syncEnabled) syncEngine.syncNow(row.accountId);
+    if (syncEnabled || syncArchived) syncEngine.syncNow(row.accountId);
     return c.json(row);
   })
 

@@ -4,9 +4,11 @@ import { z } from 'zod';
 import { requireSession, type AppEnv } from '../auth/index.js';
 import type { AssistantMessage, AssistantStep } from '../db/schema.js';
 import { L } from '../i18n/index.js';
-import { EFFORTS, getAiSettings } from '../services/ai.js';
+import { EFFORTS, getAiSettings, getAssistantAiConfig } from '../services/ai.js';
+import { checkAiBudget } from '../services/ai-budget.js';
 import { runAssistant, type AssistantEvent } from '../services/assistant.js';
 import { getThreadSubject } from '../services/mail.js';
+import { errorMessage } from '../lib/db-errors.js';
 import {
   createConversation,
   deleteConversation,
@@ -51,16 +53,10 @@ export const assistantRoutes = new Hono<AppEnv>()
   .get('/assistant/models', async (c) => {
     // 对话框里的模型下拉：各渠道的模型，以及模型配置里助手默认用的模型
     const s = await getAiSettings();
-    const followDefault = !s.assistantChannelId || s.assistantChannelId === s.channelId;
-    const ch = s.channels.find((x) => x.id === (followDefault ? s.channelId : s.assistantChannelId));
+    const { channelId, model, provider, effort } = await getAssistantAiConfig();
     return c.json({
       channels: s.channels.map(({ id, name, provider, models }) => ({ id, name, provider, models })),
-      default: {
-        channelId: ch?.id ?? null,
-        model: s.assistantModel || (followDefault ? s.model : (ch?.models[0] ?? s.model)),
-        provider: ch?.provider ?? 'anthropic',
-        effort: s.assistantEffort,
-      },
+      default: { channelId, model, provider, effort },
     });
   })
   .get('/assistant/conversations', async (c) => c.json({ items: await listConversations(c.var.auth.userId) }))
@@ -88,6 +84,8 @@ export const assistantRoutes = new Hono<AppEnv>()
     const { conversationId, content, channelId, model, effort, context } = chatInput.parse(await c.req.json());
     const userId = c.var.auth.userId;
     const auth = c.var.auth;
+    // 在创建会话、保存提问、生成标题和开启 SSE 之前拦截，确认重发不会产生重复消息。
+    await checkAiBudget(c.req.header('X-DaMail-AI-Budget') === 'confirm');
     const isNew = !conversationId;
     // 只接受当前登录用户能看到的会话，主题以数据库为准
     const subject = context ? await getThreadSubject(auth.scope, context.threadId) : null;
@@ -113,7 +111,7 @@ export const assistantRoutes = new Hono<AppEnv>()
               await renameConversation(userId, conv.id, title);
               write({ type: 'title', id: conv.id, title });
             })
-            .catch((err) => console.warn('[assistant] 生成标题失败', (err as Error).message))
+            .catch((err) => console.warn('[assistant] 生成标题失败', errorMessage(err)))
         : Promise.resolve();
 
       // 服务端自己拼出完整回答，结束时存库
@@ -148,7 +146,7 @@ export const assistantRoutes = new Hono<AppEnv>()
         await runAssistant(auth, history, emit, ac.signal, { channelId, model, effort }, { conversationId: conv.id });
       } catch (err) {
         if (!ac.signal.aborted) {
-          reply.error = (err as Error).message;
+          reply.error = errorMessage(err);
           write({ type: 'error', message: reply.error });
         }
       }

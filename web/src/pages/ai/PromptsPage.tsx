@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { PromptItem } from '../../api';
 import { TableFill } from '../../components/TableFill';
 import { usePrompts } from '../../hooks/data';
+import { useIsMobile } from '../../hooks/viewport';
 import { LOCALES, pickText, t, useLocale, type Locale } from '../../i18n';
 import { fromNow } from '../../lib/format';
 
@@ -28,6 +29,7 @@ function PromptText({ text }: { text: string }) {
 /** 系统内置的提示词：只读，按语言查看 */
 export function PromptsPage() {
   const locale = useLocale();
+  const isMobile = useIsMobile();
   const prompts = usePrompts();
   const [viewing, setViewing] = useState<PromptItem | null>(null);
   const [tab, setTab] = useState<Locale>(locale);
@@ -39,7 +41,7 @@ export function PromptsPage() {
   };
 
   return (
-    <div style={{ padding: 24, height: '100%', overflow: 'auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="page-pad settings-flex-page-gap">
       <div>
         <Typography.Title level={4} style={{ margin: 0 }}>
           {t.prompts.title}
@@ -124,7 +126,7 @@ export function PromptsPage() {
       <Drawer
         open={!!viewing}
         onClose={() => setViewing(null)}
-        size={760}
+        size={isMobile ? '100%' : 760}
         title={
           viewing && (
             <Space size={8} wrap>

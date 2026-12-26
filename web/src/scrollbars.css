@@ -1,0 +1,42 @@
+/* 主界面、邮件正文和 HTML 预览共用。按会话列表的尺寸绘制，两侧透明留白也能拖动。 */
+:root {
+  --mh-scroll-size: 6px;
+  --mh-scroll-gap: 3px;
+  --mh-scroll-track: calc(var(--mh-scroll-size) + 2 * var(--mh-scroll-gap));
+  --mh-scroll-thumb: rgba(5, 5, 5, 0.06);
+  --mh-scroll-hover: rgba(0, 0, 0, 0.15);
+  --mh-scroll-active: rgba(0, 0, 0, 0.25);
+}
+:root[data-theme='dark'] {
+  --mh-scroll-thumb: rgba(253, 253, 253, 0.12);
+  --mh-scroll-hover: rgba(255, 255, 255, 0.18);
+  --mh-scroll-active: rgba(255, 255, 255, 0.25);
+}
+
+@media (forced-colors: none) {
+  ::-webkit-scrollbar {
+    width: var(--mh-scroll-track) !important;
+    height: var(--mh-scroll-track) !important;
+  }
+  ::-webkit-scrollbar-track,
+  ::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    border: var(--mh-scroll-gap) solid transparent;
+    border-radius: 99px !important;
+    background: var(--ant-color-split, var(--mh-scroll-thumb)) padding-box !important;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--ant-color-fill, var(--mh-scroll-hover)) !important;
+  }
+  ::-webkit-scrollbar-thumb:active {
+    background-color: var(--ant-color-text-quaternary, var(--mh-scroll-active)) !important;
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    * {
+      scrollbar-width: thin;
+      scrollbar-color: var(--ant-color-split, var(--mh-scroll-thumb)) transparent !important;
+    }
+  }
+}

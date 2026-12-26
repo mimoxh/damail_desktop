@@ -1,6 +1,6 @@
 import { ReloadOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Card, Flex, Segmented, Select, Skeleton, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Flex, Segmented, Select, Skeleton, Table, Tag, Typography } from 'antd';
 import dayjs from 'dayjs';
 import { useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
@@ -8,7 +8,9 @@ import { api, type AiChannel, type AiPurpose, type AiSettings, type AiRequestRow
 import { BarList, ColumnChart, StatTile, useChartColors } from '../../components/charts';
 import { TableFill } from '../../components/TableFill';
 import { DEFAULT_PAGE_SIZE, Paging } from '../../components/Paging';
+import { AiBudgetPanel } from './AiBudgetPanel';
 import { intlLocale, t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 /** 用途的名字，按当前界面语言取 */
 export const purposeLabel = (p: string) => t.aiUsage.purpose[p] ?? p;
@@ -32,7 +34,7 @@ type Filter = { purpose?: AiPurpose; model?: string; channelId?: string; status?
 /** 页面外框：标题和说明；scroll 时内容区自己滚动，否则交给内容撑满剩余高度（请求表格要靠它算出滚动高度） */
 function PageFrame({ title, desc, scroll, children }: { title: string; desc: string; scroll?: boolean; children: ReactNode }) {
   return (
-    <div style={{ padding: 24, height: '100%', boxSizing: 'border-box', display: 'flex', flexDirection: 'column' }}>
+    <div className="page-pad settings-flex-page ai-usage-page">
       <div style={{ marginBottom: 16 }}>
         <Typography.Title level={4} style={{ margin: 0 }}>
           {title}
@@ -59,6 +61,7 @@ export function AiRequestsPage() {
 export function AiStatsPage() {
   return (
     <PageFrame title={t.aiUsage.statsTitle} desc={t.aiUsage.statsDesc} scroll>
+      <AiBudgetPanel />
       <AiStats />
     </PageFrame>
   );
@@ -83,7 +86,7 @@ function AiRequests({ channels }: { channels: AiChannel[] }) {
 
   return (
     <>
-      <Flex gap={8} wrap align="center" style={{ marginBottom: 12 }}>
+      <div className="filter-bar" style={{ marginBottom: 12 }}>
         <Select
           allowClear
           placeholder={t.aiUsage.allPurposes}
@@ -123,7 +126,7 @@ function AiRequests({ channels }: { channels: AiChannel[] }) {
         <Button icon={<ReloadOutlined />} loading={q.isFetching} onClick={() => q.refetch()}>
           {t.aiUsage.refresh}
         </Button>
-      </Flex>
+      </div>
       {q.isError && <Alert type="error" showIcon title={q.error.message} style={{ marginBottom: 12 }} />}
       <TableFill>
         {(y) => (
@@ -223,6 +226,7 @@ function AiStats() {
     try {
       const res = await api<{ updated: number }>('/api/admin/ai/requests/recost', { method: 'POST', body: {} });
       message.success(res.updated ? t.aiUsage.recosted(res.updated) : t.aiUsage.nothingToRecost);
+      await qc.invalidateQueries({ queryKey: ['ai-budget'] });
       await qc.invalidateQueries({ queryKey: ['ai-stats'] });
       await qc.invalidateQueries({ queryKey: ['ai-requests'] });
     } catch (e) {
@@ -253,10 +257,14 @@ function AiStats() {
         <Skeleton active paragraph={{ rows: 10 }} />
       ) : (
         <div style={{ opacity: q.isFetching ? 0.6 : 1, transition: 'opacity .2s' }}>
+          {a.totals.missingUsage > 0 && (
+            <Alert type="info" showIcon style={{ marginBottom: 16 }} title={t.aiUsage.missingUsage(a.totals.missingUsage)} />
+          )}
           {a.totals.unpriced > 0 && (
             <Alert
               type="info"
               showIcon
+              className="ai-unpriced-alert"
               style={{ marginBottom: 16 }}
               title={t.aiUsage.unpriced(a.totals.unpriced)}
               description={
@@ -273,7 +281,7 @@ function AiStats() {
               }
             />
           )}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginBottom: 16 }}>
+          <div className="ai-stats-grid">
             <StatTile
               title={t.aiUsage.cost}
               value={a.totals.cost}
@@ -361,7 +369,7 @@ function AiStats() {
                     dataIndex: 'cost',
                     width: 100,
                     align: 'right',
-                    render: (v: number, r) => (r.unpriced === r.requests ? '-' : formatCost(v)),
+                    render: (v: number, r) => (r.unpriced + r.missingUsage === r.requests ? '-' : formatCost(v)),
                   },
                   { title: t.aiUsage.avgDuration, dataIndex: 'avgMs', width: 90, align: 'right', render: seconds },
                 ]}

@@ -4,6 +4,7 @@ import { Alert, App, Button, Card, Flex, Form, InputNumber, Progress, Space, Spi
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { api, type IgnoredSender } from '../../api';
+import { AnalysisBudgetWarning } from './AiBudgetPanel';
 import { AccountScope, accountScopeRule } from '../../components/AccountScope';
 import { SettingRow } from '../../components/SettingsPage';
 import { intlLocale, t } from '../../i18n';
@@ -64,7 +65,12 @@ export function AnalysisPage() {
   }, [loaded, form, qc]);
 
   if (data.isPending) return <Spin style={{ margin: 48 }} />;
-  if (data.isError) return <Alert type="error" showIcon title={t.analysis.loadFailed} description={data.error.message} style={{ margin: 24 }} />;
+  if (data.isError)
+    return (
+      <div className="page-pad">
+        <Alert type="error" showIcon title={t.analysis.loadFailed} description={data.error.message} />
+      </div>
+    );
   const d = data.data;
   const aiReady = d.ai.enabled && d.ai.hasApiKey;
 
@@ -106,10 +112,10 @@ export function AnalysisPage() {
 
   return (
     <Form form={form} component={false} initialValues={{ enabled: true, accountIds: null }}>
-      <div style={{ padding: 24, height: '100%', boxSizing: 'border-box', overflow: 'auto' }}>
+      <div className="page-pad analysis-page">
         <Flex vertical gap={16}>
           <Flex align="center" justify="space-between" gap={16} wrap>
-            <div>
+            <div style={{ minWidth: 0, flex: '1 1 200px' }}>
               <Typography.Title level={4} style={{ margin: 0 }}>
                 {t.analysis.title}
               </Typography.Title>
@@ -120,6 +126,7 @@ export function AnalysisPage() {
             </Button>
           </Flex>
 
+          {aiReady && <AnalysisBudgetWarning />}
           {!aiReady && (
             <Alert
               type="warning"
@@ -211,7 +218,7 @@ export function AnalysisPage() {
 
               <SettingRow title={t.analysis.model} desc={t.analysis.modelDesc}>
                 <Space size={8} wrap>
-                  <Tag style={{ marginInlineEnd: 0 }}>{d.ai.model}</Tag>
+                  {d.ai.model && <Tag style={{ marginInlineEnd: 0 }}>{d.ai.model}</Tag>}
                   {d.ai.channelName && <Typography.Text type="secondary">{d.ai.channelName}</Typography.Text>}
                   <Link to="/ai/models">{t.analysis.change}</Link>
                 </Space>

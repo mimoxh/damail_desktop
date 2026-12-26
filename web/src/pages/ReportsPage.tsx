@@ -1,4 +1,4 @@
-import { BellOutlined, BulbOutlined, CalendarOutlined, DeleteOutlined, ReloadOutlined, ScheduleOutlined, SettingOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, BellOutlined, BulbOutlined, CalendarOutlined, DeleteOutlined, ReloadOutlined, ScheduleOutlined, SettingOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -15,7 +15,6 @@ import {
   Skeleton,
   Switch,
   Tag,
-  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -28,10 +27,14 @@ import { CATEGORY_META } from '../components/Insight';
 import { BarList, ColumnChart, StatTile, useChartColors } from '../components/charts';
 import { shortDate } from '../lib/format';
 import { EmptyBlock } from '../components/EmptyBlock';
+import { Summary } from '../components/Summary';
+import { useIsCompact } from '../hooks/viewport';
+import { Tooltip } from '../components/Tooltip';
 
 export function ReportsPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const compact = useIsCompact();
   const [kind, setKind] = useState<ReportKind | 'all'>('all');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [generateOpen, setGenerateOpen] = useState(false);
@@ -41,86 +44,112 @@ export function ReportsPage() {
     queryFn: () => api<ReportSummary[]>(`/api/v1/reports${kind === 'all' ? '' : `?kind=${kind}`}`),
   });
 
-  // 没选中时打开最新一份
+  // 桌面分栏时没选中则打开最新一份；窄屏单栏保留列表，避免点「返回列表」后自动跳回详情
   useEffect(() => {
-    if (!id && list.data?.[0]) navigate(`/reports/${list.data[0].id}`, { replace: true });
-  }, [id, list.data, navigate]);
+    if (!compact && !id && list.data?.[0]) navigate(`/reports/${list.data[0].id}`, { replace: true });
+  }, [compact, id, list.data, navigate]);
+
+  const showSide = !compact || !id;
+  const showMain = !compact || Boolean(id);
 
   return (
-    <Flex className="reports-page" style={{ height: '100%' }}>
-      <Flex
-        vertical
-        className="reports-side"
-        style={{
-          width: 280,
-          flex: 'none',
-          borderRight: '1px solid var(--ant-color-split)',
-          minHeight: 0,
-        }}
-      >
-        <Flex vertical gap={12} style={{ padding: '16px 16px 8px' }}>
-          <Flex justify="space-between" align="center">
-            <Typography.Title level={5} style={{ margin: 0 }}>
-              {t.reports.title}
-            </Typography.Title>
-            <Flex gap={4}>
-              <Tooltip title={t.reports.generate}>
-                <Button size="small" type="text" icon={<ReloadOutlined />} aria-label={t.reports.generate} onClick={() => setGenerateOpen(true)} />
-              </Tooltip>
-              <Tooltip title={t.reports.settings}>
-                <Button size="small" type="text" icon={<SettingOutlined />} aria-label={t.reports.settings} onClick={() => setSettingsOpen(true)} />
-              </Tooltip>
+    <Flex className={`reports-page${compact ? ' is-compact' : ''}`} style={{ height: '100%' }}>
+      {showSide && (
+        <Flex
+          vertical
+          className="reports-side"
+          style={{
+            width: compact ? '100%' : 280,
+            flex: compact ? 1 : 'none',
+            borderRight: compact ? 'none' : '1px solid var(--ant-color-split)',
+            minHeight: 0,
+            minWidth: 0,
+          }}
+        >
+          <Flex vertical gap={12} style={{ padding: '16px 16px 8px' }}>
+            <Flex justify="space-between" align="center" gap={8}>
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                {t.reports.title}
+              </Typography.Title>
+              <Flex gap={4}>
+                <Tooltip title={t.reports.generate}>
+                  <Button
+                    size="small"
+                    type="text"
+                    className="reports-side-btn"
+                    icon={<ReloadOutlined />}
+                    aria-label={t.reports.generate}
+                    onClick={() => setGenerateOpen(true)}
+                  />
+                </Tooltip>
+                <Tooltip title={t.reports.settings}>
+                  <Button
+                    size="small"
+                    type="text"
+                    className="reports-side-btn"
+                    icon={<SettingOutlined />}
+                    aria-label={t.reports.settings}
+                    onClick={() => setSettingsOpen(true)}
+                  />
+                </Tooltip>
+              </Flex>
             </Flex>
+            <Segmented
+              block
+              value={kind}
+              onChange={(v) => setKind(v as typeof kind)}
+              options={[
+                { label: t.reports.all, value: 'all' },
+                { label: t.reports.daily, value: 'daily' },
+                { label: t.reports.weekly, value: 'weekly' },
+              ]}
+            />
           </Flex>
-          <Segmented
-            block
-            value={kind}
-            onChange={(v) => setKind(v as typeof kind)}
-            options={[
-              { label: t.reports.all, value: 'all' },
-              { label: t.reports.daily, value: 'daily' },
-              { label: t.reports.weekly, value: 'weekly' },
-            ]}
-          />
-        </Flex>
-        <div style={{ flex: 1, overflow: 'auto', padding: '0 8px 16px' }}>
-          {list.isPending ? (
-            <Skeleton active style={{ padding: 8 }} />
-          ) : list.data?.length ? (
-            list.data.map((r) => (
-              <div
-                key={r.id}
-                className={`report-item${String(r.id) === id ? ' active' : ''}`}
-                onClick={() => navigate(`/reports/${r.id}`)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => e.key === 'Enter' && navigate(`/reports/${r.id}`)}
-              >
-                <Flex justify="space-between" align="center" gap={8}>
-                  <Typography.Text ellipsis strong={String(r.id) === id}>
-                    {periodText(r)}
+          <div style={{ flex: 1, overflow: 'auto', padding: '0 8px 16px' }}>
+            {list.isPending ? (
+              <Skeleton active style={{ padding: 8 }} />
+            ) : list.data?.length ? (
+              list.data.map((r) => (
+                <div
+                  key={r.id}
+                  className={`report-item${String(r.id) === id ? ' active' : ''}`}
+                  onClick={() => navigate(`/reports/${r.id}`)}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === 'Enter' && navigate(`/reports/${r.id}`)}
+                >
+                  <Flex justify="space-between" align="center" gap={8} style={{ minWidth: 0 }}>
+                    <Typography.Text ellipsis strong={String(r.id) === id} style={{ minWidth: 0 }}>
+                      {periodText(r)}
+                    </Typography.Text>
+                    <Tag color={r.kind === 'weekly' ? 'blue' : undefined} style={{ marginInlineEnd: 0, flex: 'none' }}>
+                      {r.kind === 'weekly' ? t.reports.weekly : t.reports.daily}
+                    </Tag>
+                  </Flex>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {t.reports.receivedN(r.received)}
                   </Typography.Text>
-                  <Tag color={r.kind === 'weekly' ? 'blue' : undefined} style={{ marginInlineEnd: 0 }}>
-                    {r.kind === 'weekly' ? t.reports.weekly : t.reports.daily}
-                  </Tag>
-                </Flex>
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  {t.reports.receivedN(r.received)}
-                </Typography.Text>
-              </div>
-            ))
-          ) : (
-            <EmptyBlock description={t.reports.none}>
-              <Button size="small" onClick={() => setGenerateOpen(true)}>
-                {t.reports.generateNow}
-              </Button>
-            </EmptyBlock>
-          )}
+                </div>
+              ))
+            ) : (
+              <EmptyBlock description={t.reports.none}>
+                <Button size="small" onClick={() => setGenerateOpen(true)}>
+                  {t.reports.generateNow}
+                </Button>
+              </EmptyBlock>
+            )}
+          </div>
+        </Flex>
+      )}
+      {showMain && (
+        <div className="reports-main" style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
+          {id ? (
+            <ReportDetail id={Number(id)} onBack={compact ? () => navigate('/reports') : undefined} />
+          ) : !list.isPending && !list.data?.length ? (
+            <Intro />
+          ) : null}
         </div>
-      </Flex>
-      <div className="reports-main" style={{ flex: 1, minWidth: 0, overflow: 'auto' }}>
-        {id ? <ReportDetail id={Number(id)} /> : !list.isPending && !list.data?.length ? <Intro /> : null}
-      </div>
+      )}
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       <GenerateModal open={generateOpen} onClose={() => setGenerateOpen(false)} />
     </Flex>
@@ -144,7 +173,7 @@ function periodText(r: Pick<Report, 'kind' | 'periodStart' | 'periodEnd'>) {
   return `${start.format(t.reports.dateLong)} – ${end.format(start.year() === end.year() ? t.reports.dateShort : t.reports.dateLong)}`;
 }
 
-function ReportDetail({ id }: { id: number }) {
+function ReportDetail({ id, onBack }: { id: number; onBack?: () => void }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -176,8 +205,32 @@ function ReportDetail({ id }: { id: number }) {
     onError: (e) => message.error(e.message),
   });
 
-  if (report.isPending) return <Skeleton active style={{ padding: 24 }} />;
-  if (report.isError) return <Alert type="error" showIcon title={report.error.message} style={{ margin: 24 }} />;
+  const backBar = onBack ? (
+    <div className="reports-back-bar">
+      <Button type="text" icon={<ArrowLeftOutlined />} className="reports-back-btn" onClick={onBack}>
+        {t.reports.backToList}
+      </Button>
+    </div>
+  ) : null;
+
+  if (report.isPending)
+    return (
+      <>
+        {backBar}
+        <div className="page-pad">
+          <Skeleton active />
+        </div>
+      </>
+    );
+  if (report.isError)
+    return (
+      <>
+        {backBar}
+        <div className="page-pad">
+          <Alert type="error" showIcon title={report.error.message} />
+        </div>
+      </>
+    );
   const r = report.data;
   const d = r.data;
   const partial = new Date(d.until) < new Date(r.periodEnd);
@@ -185,26 +238,28 @@ function ReportDetail({ id }: { id: number }) {
   const openThread = (threadId: string) => navigate(`/mail?view=all&thread=${encodeURIComponent(threadId)}`);
 
   return (
-    <div style={{ padding: 24, boxSizing: 'border-box' }}>
-      <Flex justify="space-between" align="start" gap={16} wrap style={{ marginBottom: 16 }}>
-        <div>
-          <Typography.Title level={4} style={{ margin: 0 }}>
-            {r.kind === 'weekly' ? t.reports.weekly : t.reports.daily} · {periodText(r)}
-          </Typography.Title>
-          <Typography.Text type="secondary" style={{ fontSize: 13 }}>
-            {t.reports.generatedAt(dayjs(r.createdAt).format(t.reports.dateTime))}
-            {partial && t.reports.partial(dayjs(d.until).format(t.reports.dateTime))}
-          </Typography.Text>
-        </div>
-        <Flex gap={8}>
-          <Button icon={<ReloadOutlined />} loading={regenerate.isPending} onClick={() => regenerate.mutate(r)}>
-            {t.reports.regenerate}
-          </Button>
-          <Popconfirm title={t.reports.deleteTitle} okText={t.common.delete} okButtonProps={{ danger: true }} onConfirm={() => remove.mutate()}>
-            <Button icon={<DeleteOutlined />} aria-label={t.reports.deleteReport} />
-          </Popconfirm>
+    <>
+      {backBar}
+      <div className="page-pad reports-detail-body">
+        <Flex justify="space-between" align="start" gap={16} wrap className="reports-detail-head" style={{ marginBottom: 16 }}>
+          <div>
+            <Typography.Title level={4} style={{ margin: 0 }}>
+              {r.kind === 'weekly' ? t.reports.weekly : t.reports.daily} · {periodText(r)}
+            </Typography.Title>
+            <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+              {t.reports.generatedAt(dayjs(r.createdAt).format(t.reports.dateTime))}
+              {partial && t.reports.partial(dayjs(d.until).format(t.reports.dateTime))}
+            </Typography.Text>
+          </div>
+          <Flex gap={8} className="reports-detail-actions">
+            <Button icon={<ReloadOutlined />} loading={regenerate.isPending} onClick={() => regenerate.mutate(r)}>
+              {t.reports.regenerate}
+            </Button>
+            <Popconfirm title={t.reports.deleteTitle} okText={t.common.delete} okButtonProps={{ danger: true }} onConfirm={() => remove.mutate()}>
+              <Button icon={<DeleteOutlined />} aria-label={t.reports.deleteReport} />
+            </Popconfirm>
+          </Flex>
         </Flex>
-      </Flex>
 
       {(r.summary || r.summaryError) && (
         <Card size="small" title={t.reports.aiBrief} style={{ marginBottom: 16 }}>
@@ -255,7 +310,7 @@ function ReportDetail({ id }: { id: number }) {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))',
           alignItems: 'start',
           gap: 16,
           marginBottom: 16,
@@ -281,11 +336,11 @@ function ReportDetail({ id }: { id: number }) {
                   <Typography.Text ellipsis style={{ display: 'block' }}>
                     {b.subject}
                   </Typography.Text>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  <Typography.Text type="secondary" className="report-bill-from" style={{ fontSize: 12 }}>
                     {b.from}
                   </Typography.Text>
                 </div>
-                <Flex vertical align="end" style={{ flex: 'none' }}>
+                <Flex vertical align="end" className="report-bill-meta" style={{ flex: 'none' }}>
                   {b.amount && <Typography.Text strong>{b.amount}</Typography.Text>}
                   {b.dueDate && (
                     <Typography.Text type={dayjs(b.dueDate).isBefore(dayjs().add(3, 'day')) ? 'danger' : 'secondary'} style={{ fontSize: 12 }}>
@@ -302,7 +357,7 @@ function ReportDetail({ id }: { id: number }) {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))',
           alignItems: 'start',
           gap: 16,
         }}
@@ -342,23 +397,8 @@ function ReportDetail({ id }: { id: number }) {
       <Typography.Paragraph type="secondary" style={{ fontSize: 12, marginTop: 16 }}>
         {t.reports.footnote(d.verificationCount, d.drafts.sent, d.drafts.failed, d.drafts.pending)}
       </Typography.Paragraph>
-    </div>
-  );
-}
-
-export function Summary({ text }: { text: string }) {
-  const lines = text
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const bullets = lines.every((l) => /^[-*•]\s/.test(l));
-  if (!bullets) return <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{text}</Typography.Paragraph>;
-  return (
-    <ul style={{ margin: 0, paddingInlineStart: 20, lineHeight: 1.8 }}>
-      {lines.map((l, i) => (
-        <li key={i}>{l.replace(/^[-*•]\s+/, '')}</li>
-      ))}
-    </ul>
+      </div>
+    </>
   );
 }
 
@@ -448,7 +488,7 @@ function SettingsModal({ open, onClose }: { open: boolean; onClose: () => void }
       {settings.isPending ? (
         <Skeleton active />
       ) : (
-        <Form form={form} onFinish={(v) => save.mutate(v)} className="report-settings">
+        <Form form={form} onFinish={(v) => save.mutate(v)} className="report-settings modal-scroll-body">
           <div className="pref-list">
             <SettingRow
               icon={<CalendarOutlined />}
@@ -545,7 +585,7 @@ function SettingRow({
         <div className="pref-title">{title}</div>
         <div className="pref-desc">{desc}</div>
       </div>
-      <Flex align="center" gap={12} style={{ flex: 'none' }}>
+      <Flex align="center" gap={12} className="pref-ctrl" style={{ flex: 'none' }}>
         {children}
       </Flex>
     </Flex>
@@ -606,62 +646,64 @@ function GenerateModal({ open, onClose }: { open: boolean; onClose: () => void }
       confirmLoading={generate.isPending}
       width={480}
     >
-      <div className="gen-kinds" role="radiogroup" aria-label={t.reports.kind}>
-        {(
-          [
-            { k: 'daily', icon: <CalendarOutlined />, tone: 'blue', title: t.reports.daily, desc: t.reports.dailyCardDesc },
-            { k: 'weekly', icon: <ScheduleOutlined />, tone: 'purple', title: t.reports.weekly, desc: t.reports.weeklyCardDesc },
-          ] as const
-        ).map((o) => (
-          <button
-            key={o.k}
-            type="button"
-            role="radio"
-            aria-checked={kind === o.k}
-            className={`gen-kind${kind === o.k ? ' on' : ''}`}
-            onClick={() => pickKind(o.k)}
-          >
-            <ToneIcon tone={o.tone}>{o.icon}</ToneIcon>
-            <span>
-              <span className="pref-title">{o.title}</span>
-              <span className="pref-desc">{o.desc}</span>
-            </span>
-          </button>
-        ))}
-      </div>
-      <Flex align="center" justify="space-between" style={{ margin: '20px 0 8px' }}>
-        <Typography.Text strong>{kind === 'daily' ? t.reports.whichDay : t.reports.whichWeek}</Typography.Text>
-        <Flex gap={4}>
-          {quick.map((q) => (
-            <Tag.CheckableTag key={q.label} checked={sameAsQuick(q.value)} onChange={() => setDate(q.value)} style={{ marginInlineEnd: 0 }}>
-              {q.label}
-            </Tag.CheckableTag>
+      <div className="modal-scroll-body">
+        <div className="gen-kinds" role="radiogroup" aria-label={t.reports.kind}>
+          {(
+            [
+              { k: 'daily', icon: <CalendarOutlined />, tone: 'blue', title: t.reports.daily, desc: t.reports.dailyCardDesc },
+              { k: 'weekly', icon: <ScheduleOutlined />, tone: 'purple', title: t.reports.weekly, desc: t.reports.weeklyCardDesc },
+            ] as const
+          ).map((o) => (
+            <button
+              key={o.k}
+              type="button"
+              role="radio"
+              aria-checked={kind === o.k}
+              className={`gen-kind${kind === o.k ? ' on' : ''}`}
+              onClick={() => pickKind(o.k)}
+            >
+              <ToneIcon tone={o.tone}>{o.icon}</ToneIcon>
+              <span>
+                <span className="pref-title">{o.title}</span>
+                <span className="pref-desc">{o.desc}</span>
+              </span>
+            </button>
           ))}
+        </div>
+        <Flex align="center" justify="space-between" wrap gap={8} style={{ margin: '20px 0 8px' }}>
+          <Typography.Text strong>{kind === 'daily' ? t.reports.whichDay : t.reports.whichWeek}</Typography.Text>
+          <Flex gap={4} wrap>
+            {quick.map((q) => (
+              <Tag.CheckableTag key={q.label} checked={sameAsQuick(q.value)} onChange={() => setDate(q.value)} style={{ marginInlineEnd: 0 }}>
+                {q.label}
+              </Tag.CheckableTag>
+            ))}
+          </Flex>
         </Flex>
-      </Flex>
-      <DatePicker
-        value={date}
-        onChange={(v) => v && setDate(v)}
-        picker={kind === 'weekly' ? 'week' : 'date'}
-        format={() =>
-          kind === 'weekly'
-            ? `${start.format('YYYY-MM-DD')} ~ ${end.subtract(1, 'day').format('YYYY-MM-DD')}`
-            : `${start.format('YYYY-MM-DD')} ${t.reports.weekdays[start.day()]}`
-        }
-        disabledDate={(d) => d.isAfter(dayjs(), 'day')}
-        allowClear={false}
-        style={{ width: '100%' }}
-      />
-      <Flex vertical gap={4} className={`pref-hint${overwrite ? ' warn' : ''}`}>
-        <span>
-          {t.reports.willSummarize[0]}
-          <b>{range}</b>
-          {t.reports.willSummarize[1]}
-          {ongoing && t.reports.ongoing}
-          {t.reports.period}
-        </span>
-        {overwrite && <span>{t.reports.overwrite}</span>}
-      </Flex>
+        <DatePicker
+          value={date}
+          onChange={(v) => v && setDate(v)}
+          picker={kind === 'weekly' ? 'week' : 'date'}
+          format={() =>
+            kind === 'weekly'
+              ? `${start.format('YYYY-MM-DD')} ~ ${end.subtract(1, 'day').format('YYYY-MM-DD')}`
+              : `${start.format('YYYY-MM-DD')} ${t.reports.weekdays[start.day()]}`
+          }
+          disabledDate={(d) => d.isAfter(dayjs(), 'day')}
+          allowClear={false}
+          style={{ width: '100%' }}
+        />
+        <Flex vertical gap={4} className={`pref-hint${overwrite ? ' warn' : ''}`}>
+          <span>
+            {t.reports.willSummarize[0]}
+            <b>{range}</b>
+            {t.reports.willSummarize[1]}
+            {ongoing && t.reports.ongoing}
+            {t.reports.period}
+          </span>
+          {overwrite && <span>{t.reports.overwrite}</span>}
+        </Flex>
+      </div>
     </Modal>
   );
 }

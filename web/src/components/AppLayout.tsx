@@ -1,3 +1,4 @@
+import { publishIdentity } from '../lib/liveSession';
 import {
   AlertOutlined,
   ApiOutlined,
@@ -5,10 +6,8 @@ import {
   NotificationOutlined,
   BellOutlined,
   ContactsOutlined,
-  ControlOutlined,
   ContainerOutlined,
-  DeleteOutlined,
-  FolderOutlined,
+  ControlOutlined,
   GlobalOutlined,
   WarningOutlined,
   FireOutlined,
@@ -37,8 +36,10 @@ import {
   StarOutlined,
   UserOutlined,
   MenuFoldOutlined,
+  MenuOutlined,
   MessageOutlined,
   MenuUnfoldOutlined,
+  CloseOutlined,
   UnorderedListOutlined,
   AccountBookOutlined,
   CarOutlined,
@@ -54,30 +55,41 @@ import {
   LineChartOutlined,
   InfoCircleOutlined,
   HistoryOutlined,
+  RightOutlined,
 } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Dropdown, Flex, Layout, Menu, Tooltip, theme, type MenuProps } from 'antd';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { App as AntApp, Avatar, Badge, Button, ConfigProvider, Drawer, Dropdown, Flex, Layout, Menu, Spin, theme, type MenuProps } from 'antd';
+import { Fragment, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type AccountSummary, type CurrentUser, type Folder } from '../api';
 import { t } from '../i18n';
 import { useAccounts, useCategories, useDraftList, useFolders, useLabels, useLiveEvents, usePendingDrafts, useStats } from '../hooks/data';
 import { useNewRelease } from '../hooks/updates';
-import { DRAFT_TABS, defaultDraftTab } from '../pages/OutboxPage';
-import { accountIconDomain, colorFor, folderLabel, sortFolders } from '../lib/format';
+import { useViewport } from '../hooks/viewport';
+import { DRAFT_TABS, defaultDraftTab } from '../lib/drafts';
+import { accountIconDomain, colorFor, folderLabel, folderTree } from '../lib/format';
+import { archiveSources, flattenFolderTree, type FolderNode, type FolderTreeRow } from '../lib/folderTree';
+import { defaultSenderId } from '../lib/accountOrder';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '../lib/search';
 import { CATEGORY_META } from './Insight';
 import { labelHasName, labelName } from './Labels';
 import { AccountSettingsModal } from './AccountSettings';
+import { AccountOrderButton } from './AccountOrderButton';
 import { ASSISTANT_EXPANDED_KEY, Assistant, preloadAssistant, readAssistantPref, writeAssistantPref } from './Assistant';
-import { ComposeProvider, useCompose } from './Compose';
+import { ComposeProvider, preloadCompose, useCompose } from './Compose';
+import { LoadBoundary } from './LoadBoundary';
+import { preloadMailPage } from '../lib/loadMailPage';
+import { FolderIcon } from './FolderIcon';
 import { NavContextMenu, type NavMenuTarget } from './NavContextMenu';
 import { SenderAvatar } from './SenderAvatar';
 import { CHANGELOG_PATH, useUpdateNotice } from './UpdateNotice';
 import { APP_VERSION } from '../lib/about';
 import { RADIUS, useComponentSize, useRadius, type SizeKey } from '../lib/theme';
+import { Tooltip } from './Tooltip';
 
 const OPEN_KEYS = 'damail.sider.open';
+// 侧栏里收起的文件夹，存「邮箱 ID:文件夹路径」
+const COLLAPSED_FOLDERS = 'damail.sider.collapsedFolders';
 const WIDTH_KEY = 'damail.sider.width';
 const COLLAPSED_KEY = 'damail.sider.collapsed';
 const RAIL_WIDTH = 68;
@@ -154,17 +166,6 @@ function NavCount({ n, level = 'total' }: { n: number; level?: CountLevel }) {
 // 这些文件夹的未读没意义，垃圾邮件也不该用红点吸引注意，只显示总封数
 const UNREADLESS = ['\\Sent', '\\Drafts', '\\Junk', '\\Trash'];
 
-const FOLDER_ICONS: Record<string, ReactNode> = {
-  '\\Inbox': <InboxOutlined className="inbox-icon" />,
-  '\\Sent': <SendOutlined />,
-  '\\Drafts': <FileTextOutlined />,
-  '\\Archive': <ContainerOutlined />,
-  '\\All': <MailOutlined />,
-  '\\Flagged': <StarOutlined />,
-  '\\Junk': <WarningOutlined />,
-  '\\Trash': <DeleteOutlined />,
-};
-
 const DRAFT_ICONS: Record<(typeof DRAFT_TABS)[number]['key'], ReactNode> = {
   pending: <AuditOutlined />,
   drafts: <FileTextOutlined />,
@@ -204,6 +205,53 @@ function saveWidth(w: number) {
   }
 }
 
+function loadKeys(storageKey: string): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(storageKey) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveKeys(storageKey: string, keys: string[]) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(keys));
+  } catch {
+    // 存不下只影响下次打开时的展开状态
+  }
+}
+
+const isInboxFolder = (f: Folder) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX';
+const collapseKey = (accountId: number, node: FolderNode<Folder>) => `${accountId}:${node.key}`;
+/** 侧栏里文件夹对应的菜单项。没开启同步的点击时提示开启，服务器上没有的只用来分组，点击时展开 / 收起 */
+const folderItemKey = (accountId: number, node: FolderNode<Folder>) => {
+  if (!node.folder) return `folder-parent:${collapseKey(accountId, node)}`;
+  if (isInboxFolder(node.folder)) return `account:${accountId}`;
+  return node.folder.syncEnabled ? `folder:${node.folder.id}` : `folder-off:${node.folder.id}`;
+};
+
+function FolderToggle({ name, collapsed, onToggle }: { name: string; collapsed: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      className="nav-folder-toggle"
+      aria-expanded={!collapsed}
+      aria-label={collapsed ? t.layout.mail.expandFolder(name) : t.layout.mail.collapseFolder(name)}
+      // 只展开 / 收起，不触发菜单项自己的点击（打开文件夹）
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+      }}
+    >
+      <RightOutlined rotate={collapsed ? 0 : 90} />
+    </button>
+  );
+}
+
 function loadCollapsed() {
   try {
     return localStorage.getItem(COLLAPSED_KEY) === '1';
@@ -220,17 +268,30 @@ const STATUS_TOKEN: Record<Exclude<AccountSummary['status'], 'idle'>, 'colorPrim
   disabled: 'colorTextQuaternary',
 };
 
-export function AppLayout({ username }: { username: string }) {
+export function AppLayout({ username, userId }: { username: string; userId: number }) {
   return (
     <ComposeProvider>
-      <Shell username={username} />
+      <Shell userId={userId} username={username} />
     </ComposeProvider>
   );
 }
 
-function Shell({ username }: { username: string }) {
-  useLiveEvents();
+function Shell({ username, userId }: { username: string; userId: number }) {
+  useLiveEvents(userId);
   const compose = useCompose();
+  // 首屏之后空闲时把邮件页和写信窗口先下好
+  useEffect(() => {
+    const run = () => {
+      preloadMailPage();
+      preloadCompose();
+    };
+    if (!window.requestIdleCallback) {
+      const timer = setTimeout(run, 2000);
+      return () => clearTimeout(timer);
+    }
+    const id = window.requestIdleCallback(run, { timeout: 5000 });
+    return () => window.cancelIdleCallback(id);
+  }, []);
   const pending = usePendingDrafts();
   const pendingCount = pending.data?.length ?? 0;
   // GitHub 上有更新的正式版本：设置图标、「更新日志」和头像菜单的版本号上挂红点
@@ -243,11 +304,20 @@ function Shell({ username }: { username: string }) {
     failed: useDraftList('failed').data?.length ?? 0,
   };
   const { token } = theme.useToken();
+  const { isMobile, isTablet, isDesktop } = useViewport();
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
   const qc = useQueryClient();
+  const { message, modal } = AntApp.useApp();
   const [collapsed, setCollapsed] = useState(loadCollapsed);
+  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [tabletDrawerOpen, setTabletDrawerOpen] = useState(false);
+  const keepTabletDrawerRef = useRef(false);
+  const [drawerSection, setDrawerSection] = useState<PanelSection>(() => {
+    const initial = sectionOf(location.pathname);
+    return hasPanel(initial) ? initial : 'mail';
+  });
   // 手动收起/展开记在本地；窗口变窄时自动收起的不记
   const toggleCollapsed = (next: boolean) => {
     setCollapsed(next);
@@ -273,8 +343,9 @@ function Shell({ username }: { username: string }) {
     writeAssistantPref(ASSISTANT_EXPANDED_KEY, v ? '1' : null);
     setAssistantExpanded(v);
   };
-  const assistantFull = assistantOpen && assistantExpanded;
-  // 展开时跳到别的页面（点引用的邮件、点图标栏）就收成小窗，让出内容区
+  // 移动端助手以全屏浮层显示，绝不隐藏底下的 .app-canvas
+  const assistantFull = !isMobile && assistantOpen && assistantExpanded;
+  // 展开时跳到别的页面（点引用的邮件、点图标栏）就收成小窗，让出内容区；同时自动收起移动/平板导航抽屉
   const navKey = location.pathname + location.search;
   const lastNav = useRef(navKey);
   const fullRef = useRef(assistantFull);
@@ -283,7 +354,17 @@ function Shell({ username }: { username: string }) {
     if (lastNav.current === navKey) return;
     lastNav.current = navKey;
     if (fullRef.current) expandAssistant(false);
+    setMobileDrawerOpen(false);
+    if (keepTabletDrawerRef.current) {
+      keepTabletDrawerRef.current = false;
+    } else {
+      setTabletDrawerOpen(false);
+    }
   }, [navKey]);
+  useEffect(() => {
+    if (!isMobile) setMobileDrawerOpen(false);
+    if (!isTablet) setTabletDrawerOpen(false);
+  }, [isMobile, isTablet]);
   const accounts = useAccounts();
   const folders = useFolders();
   const stats = useStats();
@@ -292,22 +373,20 @@ function Shell({ username }: { username: string }) {
   useCategories();
 
   // 邮箱默认收起，展开状态记在本地
-  const [openKeys, setOpenKeys] = useState<string[]>(() => {
-    try {
-      const v = JSON.parse(localStorage.getItem(OPEN_KEYS) ?? '[]') as unknown;
-      return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
-    } catch {
-      return [];
-    }
-  });
+  const [openKeys, setOpenKeys] = useState(() => loadKeys(OPEN_KEYS));
   const onOpenChange = (keys: string[]) => {
     setOpenKeys(keys);
-    try {
-      localStorage.setItem(OPEN_KEYS, JSON.stringify(keys));
-    } catch {
-      // 存不下只影响下次打开时的展开状态
-    }
+    saveKeys(OPEN_KEYS, keys);
   };
+  // 文件夹默认展开，只记收起的
+  const [collapsedFolders, setCollapsedFolders] = useState(() => loadKeys(COLLAPSED_FOLDERS));
+  const toggleFolder = useCallback((key: string) => {
+    setCollapsedFolders((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      saveKeys(COLLAPSED_FOLDERS, next);
+      return next;
+    });
+  }, []);
 
   const totalUnread = (accounts.data ?? []).reduce((s, a) => s + a.inboxUnread, 0);
   const importantUnread = stats.data?.importantUnread ?? 0;
@@ -318,6 +397,7 @@ function Shell({ username }: { username: string }) {
     (f) => f.syncEnabled && f.path.toUpperCase() !== 'INBOX' && !['\\Inbox', '\\Sent', '\\Drafts', '\\Trash', '\\Junk'].includes(f.specialUse ?? ''),
   );
 
+  const hasArchive = archiveSources(accounts.data ?? [], folders.data ?? []).length > 0;
   const hasJunk = (folders.data ?? []).some((f) => f.syncEnabled && f.specialUse === '\\Junk');
 
   const selectedKey = useMemo(() => {
@@ -347,8 +427,44 @@ function Shell({ username }: { username: string }) {
     lastPath.current[section] = location.pathname + location.search;
   }, [section, location.pathname, location.search]);
   const openSection = (next: Section) => {
+    if (isTablet) {
+      if (hasPanel(next)) {
+        if (next === section) {
+          setTabletDrawerOpen((v) => !v);
+        } else {
+          keepTabletDrawerRef.current = true;
+          setTabletDrawerOpen(true);
+          navigate(lastPath.current[next]);
+        }
+        return;
+      }
+      setTabletDrawerOpen(false);
+      if (next !== section) navigate(lastPath.current[next]);
+      return;
+    }
     if (collapsed && hasPanel(next)) toggleCollapsed(false);
     if (next !== section) navigate(lastPath.current[next]);
+  };
+
+  // 每个邮箱在侧栏里显示的文件夹
+  const folderRows = useMemo(
+    () =>
+      new Map(
+        (accounts.data ?? []).map((a): [number, FolderTreeRow<Folder>[]] => {
+          const own = (folders.data ?? []).filter((f) => f.accountId === a.id);
+          return [a.id, flattenFolderTree(folderTree(own), (f) => f.syncEnabled, (n) => collapsedFolders.includes(collapseKey(a.id, n)))];
+        }),
+      ),
+    [accounts.data, folders.data, collapsedFolders],
+  );
+  // 正在看的文件夹被收起时，高亮收起它的上级
+  const visibleKey = (key: string) => {
+    if (!key.startsWith('folder:')) return key;
+    for (const [accountId, rows] of folderRows) {
+      const row = rows.find((r) => r.hidden.some((f) => key === `folder:${f.id}`));
+      if (row) return folderItemKey(accountId, row.node);
+    }
+    return key;
   };
 
   const items: Record<PanelSection, MenuProps['items']> = useMemo(() => {
@@ -357,18 +473,25 @@ function Shell({ username }: { username: string }) {
     // 有未读显示未读（深色加粗）；没有未读或者未读没意义（已发送、草稿、垃圾邮件、已删除）的显示总封数，浅灰
     const folderCount = (unread: number, total: number, unreadless = false) =>
       !unreadless && unread > 0 ? (
-        <Tooltip title={t.layout.unreadCount(unread)} placement="right">
+        <Tooltip inControl title={t.layout.unreadCount(unread)} placement="right">
           {unreadMark(unread)}
         </Tooltip>
       ) : total > 0 ? (
-        <Tooltip title={t.layout.totalCount(total)} placement="right">
+        <Tooltip inControl title={t.layout.totalCount(total)} placement="right">
           <NavCount n={total} />
         </Tooltip>
       ) : null;
-    const isInboxFolder = (f: Folder) => f.specialUse === '\\Inbox' || f.path.toUpperCase() === 'INBOX';
+    // 收起后看不到的下级文件夹里的未读，合计到上级
+    const hiddenUnread = (row?: FolderTreeRow<Folder>) =>
+      (row?.hidden ?? []).reduce((n, f) => n + (UNREADLESS.includes(f.specialUse ?? '') ? 0 : f.unreadCount), 0);
+    const folderToggle = (accountId: number, name: string, row?: FolderTreeRow<Folder>) =>
+      row?.expandable && <FolderToggle name={name} collapsed={row.hidden.length > 0} onToggle={() => toggleFolder(collapseKey(accountId, row.node))} />;
     const accountItems = (accounts.data ?? []).map((a) => {
-      const syncedFolders = sortFolders((folders.data ?? []).filter((f) => f.accountId === a.id && f.syncEnabled));
-      const inboxTotal = syncedFolders.filter(isInboxFolder).reduce((n, f) => n + f.localCount, 0);
+      const own = (folders.data ?? []).filter((f) => f.accountId === a.id);
+      const inboxTotal = own.filter((f) => f.syncEnabled && isInboxFolder(f)).reduce((n, f) => n + f.localCount, 0);
+      const allRows = folderRows.get(a.id) ?? [];
+      const inboxRow = allRows.find(({ node }) => node.folder && isInboxFolder(node.folder));
+      const rows = allRows.filter((r) => r !== inboxRow);
       return {
         key: `acc:${a.id}`,
         icon: (
@@ -386,7 +509,7 @@ function Shell({ username }: { username: string }) {
           </span>
         ),
         label: (
-          <Tooltip title={`${a.email} · ${t.layout.accountStatus[a.status]}${a.lastError ? `：${a.lastError}` : ''}`} placement="right">
+          <Tooltip inControl title={`${a.email} · ${t.layout.accountStatus[a.status]}${a.lastError ? `：${a.lastError}` : ''}`} placement="right">
             <Flex justify="space-between" align="center" gap={8}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.name}</span>
               {!openKeys.includes(`acc:${a.id}`) && a.inboxUnread > 0 && <span style={{ marginInlineEnd: 18 }}>{unreadMark(a.inboxUnread)}</span>}
@@ -396,26 +519,43 @@ function Shell({ username }: { username: string }) {
         children: [
           {
             key: `account:${a.id}`,
-            icon: <InboxOutlined className="inbox-icon" />,
+            icon: (
+              <span className="anticon nav-folder-icon">
+                {folderToggle(a.id, t.layout.mail.inbox, inboxRow)}
+                <InboxOutlined className="inbox-icon" />
+              </span>
+            ),
             label: (
               <Flex justify="space-between" align="center" gap={8}>
                 <span>{t.layout.mail.inbox}</span>
-                {folderCount(a.inboxUnread, inboxTotal)}
+                {folderCount(a.inboxUnread + hiddenUnread(inboxRow), inboxTotal)}
               </Flex>
             ),
           },
-          ...syncedFolders
-            .filter((f) => !isInboxFolder(f))
-            .map((f) => ({
-              key: `folder:${f.id}`,
-              icon: (f.specialUse && FOLDER_ICONS[f.specialUse]) || <FolderOutlined />,
+          ...rows.map((r) => {
+            const { node, depth } = r;
+            const f = node.folder?.syncEnabled ? node.folder : null;
+            // 侧栏较窄，缩进太大名字会显示不下；层级很深时不再继续缩进
+            const indent = Math.min(depth, 4) * 8;
+            return {
+              key: folderItemKey(a.id, node),
+              className: f || !node.folder ? undefined : 'nav-folder-off',
+              icon: (
+                <span className="anticon nav-folder-icon" style={{ marginInlineStart: indent }}>
+                  {folderToggle(a.id, node.name, r)}
+                  <FolderIcon folder={node.folder} />
+                </span>
+              ),
               label: (
                 <Flex justify="space-between" align="center" gap={8}>
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{folderLabel(f)}</span>
-                  {folderCount(f.unreadCount, f.localCount, UNREADLESS.includes(f.specialUse ?? ''))}
+                  <span title={node.folder && !f ? t.layout.mail.folderOff(node.name) : node.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {node.name}
+                  </span>
+                  {folderCount((f && !UNREADLESS.includes(f.specialUse ?? '') ? f.unreadCount : 0) + hiddenUnread(r), f?.localCount ?? 0)}
                 </Flex>
               ),
-            })),
+            };
+          }),
         ],
       };
     });
@@ -429,7 +569,9 @@ function Shell({ username }: { username: string }) {
     const lblsOpen = openKeys.includes('lbls') || selectedKey.startsWith('lbl:');
     const lblUnread = pinnedLabels.reduce((sum, l) => sum + labelCount(l.id).unread, 0);
     const count = (n: number, level: CountLevel = 'total') => (n > 0 ? <NavCount n={n} level={level} /> : null);
-    const group = (label: string, children: NonNullable<MenuProps['items']>) => [{ type: 'group' as const, label, children }];
+    const group = (label: ReactNode, children: NonNullable<MenuProps['items']>, key?: string) => [
+      { type: 'group' as const, ...(key ? { key } : {}), label, children },
+    ];
     const row = (text: string, extra: ReactNode) => (
       <Flex justify="space-between" align="center" gap={8}>
         <span>{text}</span>
@@ -445,7 +587,7 @@ function Shell({ username }: { username: string }) {
           key: 'view:waiting',
           icon: <HourglassOutlined />,
           label: (
-            <Tooltip title={followUpsDue ? t.layout.mail.followUpsDue(followUpsDue) : t.layout.mail.waitingHint} placement="right">
+            <Tooltip inControl title={followUpsDue ? t.layout.mail.followUpsDue(followUpsDue) : t.layout.mail.waitingHint} placement="right">
               {row(t.layout.mail.waiting, followUpsDue ? count(followUpsDue, 'unread') : count(st?.waitingTotal ?? 0))}
             </Tooltip>
           ),
@@ -453,6 +595,8 @@ function Shell({ username }: { username: string }) {
         { key: 'view:unread', icon: <ReadOutlined />, label: row(t.layout.mail.unread, count(st?.unreadTotal ?? 0)) },
         { key: 'view:starred', icon: <StarOutlined />, label: row(t.layout.mail.starred, count(st?.starredTotal ?? 0)) },
         { key: 'view:sent', icon: <SendOutlined />, label: row(t.layout.mail.sent, count(st?.sentTotal ?? 0)) },
+        // 有的邮箱没有归档文件夹；都没有时不显示
+        ...(hasArchive ? [{ key: 'view:archive', icon: <ContainerOutlined />, label: row(t.layout.mail.archive, count(st?.archiveTotal ?? 0)) }] : []),
         ...(hasExtraFolders ? [{ key: 'view:all', icon: <MailOutlined />, label: row(t.layout.mail.all, count(st?.allTotal ?? 0)) }] : []),
         // 所有邮箱的垃圾邮件：「全部邮件」等视图不含垃圾邮件，误判进去的邮件在这里集中看
         ...(hasJunk ? [{ key: 'view:junk', icon: <WarningOutlined />, label: row(t.layout.mail.junk, count(st?.junkTotal ?? 0)) }] : []),
@@ -510,7 +654,9 @@ function Shell({ username }: { username: string }) {
             })),
           ],
         },
-        ...(accountItems.length ? group(t.layout.mail.accounts, accountItems) : []),
+        ...(accountItems.length
+          ? group(row(t.layout.mail.accounts, <AccountOrderButton accounts={accounts.data ?? []} compact />), accountItems, 'accounts')
+          : []),
       ],
       drafts: DRAFT_TABS.map((tab) => ({
         key: `/outbox?tab=${tab.key}`,
@@ -590,8 +736,11 @@ function Shell({ username }: { username: string }) {
     followUpsDue,
     hasExtraFolders,
     hasJunk,
+    hasArchive,
     labels.data,
     openKeys,
+    folderRows,
+    toggleFolder,
     selectedKey,
     token,
     pendingCount,
@@ -609,6 +758,7 @@ function Shell({ username }: { username: string }) {
     if (kind === 'view' && value !== 'inbox') next.set('view', value!);
     if (kind === 'account' || kind === 'acc') next.set('account', value!);
     if (kind === 'folder') next.set('folder', value!);
+    if (kind === 'folder-off' || kind === 'folder-parent') return null;
     if (kind === 'cat') {
       next.set('view', 'all');
       next.set('q', categoryQuery(value!));
@@ -625,11 +775,38 @@ function Shell({ username }: { username: string }) {
   // 点击时先单独把高亮切过去（普通更新，立即提交），页面随后渲染
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   useEffect(() => setPendingKey(null), [location.key]);
+  const offerFolderSync = (id: string) => {
+    const f = folders.data?.find((x) => String(x.id) === id);
+    if (!f) return;
+    modal.confirm({
+      title: t.layout.mail.folderOffTitle(folderLabel(f)),
+      content: t.layout.mail.folderOffDesc,
+      okText: t.layout.mail.folderOffEnable,
+      onOk: async () => {
+        try {
+          await api(`/api/admin/folders/${f.id}`, { method: 'PATCH', body: { syncEnabled: true } });
+          await qc.invalidateQueries({ queryKey: ['folders'] });
+          navigate(`/mail?folder=${f.id}`);
+        } catch (e) {
+          message.error((e as Error).message);
+        }
+      },
+    });
+  };
   const onClick: MenuProps['onClick'] = ({ key }) => {
+    if (key.startsWith('folder-parent:')) return toggleFolder(key.slice('folder-parent:'.length));
+    if (key.startsWith('folder-off:')) return offerFolderSync(key.slice('folder-off:'.length));
     const url = urlOf(key);
     if (!url) return;
     if (key !== selectedKey) setPendingKey(key);
     navigate(url);
+  };
+  const onDrawerMenuClick: MenuProps['onClick'] = (info) => {
+    onClick(info);
+    // 只是展开 / 收起，还没选好要看的文件夹
+    if (info.key.startsWith('folder-parent:')) return;
+    setMobileDrawerOpen(false);
+    setTabletDrawerOpen(false);
   };
 
   // 侧栏右键菜单：按菜单项算出名称、筛选条件、未读数
@@ -642,7 +819,7 @@ function Shell({ username }: { username: string }) {
     if (kind === 'view') {
       if (value === 'sent' || value === 'waiting' || value === 'junk') return null;
       const unread: Record<string, number | undefined> = { inbox: totalUnread, important: importantUnread, unread: st?.unreadTotal, risky: st?.riskyUnread };
-      const name = t.layout.mail[value as 'inbox' | 'important' | 'unread' | 'starred' | 'all' | 'risky'];
+      const name = t.layout.mail[value as 'inbox' | 'important' | 'unread' | 'starred' | 'archive' | 'all' | 'risky'];
       return { name, url, unreadFilter: value !== 'unread', markRead: { body: { view: value }, unread: unread[value] } };
     }
     if (kind === 'cat')
@@ -698,13 +875,13 @@ function Shell({ username }: { username: string }) {
 
   const componentSize = useComponentSize();
   const radiusScale = RADIUS[useRadius()].scale;
-  const { message } = AntApp.useApp();
   useUpdateNotice();
   // 先把登录状态改成未登录，界面立即切到登录页；再清掉其余缓存的数据。
   // 不能直接 qc.clear()：登录状态的查询也会被删掉，页面收不到变化，看起来点了没反应
   const logout = async () => {
     try {
       await api('/api/auth/logout', { method: 'POST' });
+      publishIdentity(null);
     } catch (e) {
       message.error((e as Error).message);
       return;
@@ -714,10 +891,164 @@ function Shell({ username }: { username: string }) {
   };
 
   const panelHidden = collapsed || !hasPanel(section) || assistantFull;
+  const panelVisible = isDesktop ? !panelHidden : isTablet ? tabletDrawerOpen && hasPanel(section) : false;
   // 在别的分区或者面板收起时看不到未读数，在「邮件」图标上挂个红点
-  const mailDot = (panelHidden || section !== 'mail') && totalUnread > 0;
-  const startCompose = () => compose({ mode: 'new', accountId: Number(params.get('account')) || accounts.data?.[0]?.id });
+  const mailDot = (!panelVisible || section !== 'mail') && totalUnread > 0;
+  const mobileMenuDot = (section !== 'mail' && totalUnread > 0) || pendingCount > 0 || Boolean(newRelease);
+  // 移动端查看单封会话时由 ThreadView 接管顶部返回栏，隐藏壳层顶栏避免双顶栏
+  const hideMobileTopbar = isMobile && location.pathname === '/mail' && Boolean(params.get('thread'));
+  const startCompose = () => compose({ mode: 'new', accountId: Number(params.get('account')) || defaultSenderId(accounts.data) });
   const current = SECTIONS.find((x) => x.key === section)!;
+
+  const mobileTitle = useMemo(() => {
+    const subpageTitles: Record<string, string> = {
+      '/ai/models': t.layout.ai.models,
+      '/ai/analysis': t.layout.ai.mailAnalysis,
+      '/ai/labels': t.layout.ai.labels,
+      '/ai/rules': t.layout.ai.rules,
+      '/ai/prompts': t.layout.ai.prompts,
+      '/ai/requests': t.layout.ai.requests,
+      '/ai/stats': t.layout.ai.stats,
+      '/security': t.layout.security.mode,
+      '/security/rules': t.layout.security.rules,
+      '/security/brands': t.layout.security.brands,
+      '/security/trusted': t.layout.security.trusted,
+      '/notify/channels': t.layout.notify.channels,
+      '/notify/deliveries': t.layout.notify.deliveries,
+      '/settings/appearance': t.layout.settings.appearance,
+      '/settings/language': t.layout.settings.language,
+      '/settings/accounts': t.layout.settings.accounts,
+      '/settings/oauth': t.layout.settings.oauthApps,
+      '/settings/proxies': t.layout.settings.proxies,
+      '/settings/mcp': t.layout.settings.mcp,
+      '/settings/api': t.layout.settings.apiKey,
+      '/settings/mcp-oauth': t.layout.settings.oauthSettings,
+      '/settings/mcp-authorizations': t.layout.settings.oauthGrants,
+      '/settings/about': t.layout.settings.about,
+      '/settings/changelog': t.layout.settings.changelog,
+    };
+    const subpage = subpageTitles[location.pathname];
+    if (subpage) return subpage;
+    if (location.pathname === '/outbox') {
+      const tab = (params.get('tab') ?? defaultDraftTab(pendingCount)) as (typeof DRAFT_TABS)[number]['key'];
+      return t.outbox.tabs[tab] ?? t.layout.sections.drafts;
+    }
+    if (location.pathname === '/mail') {
+      const folderId = params.get('folder');
+      if (folderId) {
+        const f = folders.data?.find((x) => String(x.id) === folderId);
+        if (f) {
+          const acc = accounts.data?.find((a) => a.id === f.accountId);
+          return acc ? `${acc.name} · ${folderLabel(f)}` : folderLabel(f);
+        }
+      }
+      const q = params.get('q') ?? '';
+      const aiMode = params.get('ai') === '1' && Boolean(q);
+      const accountId = params.get('account');
+      if (!aiMode && !accountId) {
+        const category = categoryOfQuery(q);
+        if (category) return CATEGORY_META[category]?.label ?? category;
+        const lblName = labelOfQuery(q);
+        if (lblName) {
+          const label = labels.data?.find((l) => labelHasName(l, lblName));
+          return label ? labelName(label) : lblName;
+        }
+      }
+      if (accountId) {
+        const acc = accounts.data?.find((a) => String(a.id) === accountId);
+        if (acc) return acc.name;
+      }
+      const view = params.get('view') ?? 'inbox';
+      const mailViews: Record<string, string> = {
+        inbox: t.layout.mail.inbox,
+        important: t.layout.mail.important,
+        waiting: t.layout.mail.waiting,
+        unread: t.layout.mail.unread,
+        starred: t.layout.mail.starred,
+        sent: t.layout.mail.sent,
+        archive: t.layout.mail.archive,
+        junk: t.layout.mail.junk,
+        risky: t.layout.mail.risky,
+        all: t.layout.mail.all,
+      };
+      return mailViews[view] ?? t.layout.sections.mail;
+    }
+    return t.layout.sections[section];
+  }, [location.pathname, params, pendingCount, folders.data, accounts.data, labels.data, section]);
+
+  const effectiveOpenKeys = [
+    ...openKeys,
+    ...(selectedKey.startsWith('cat:') && !openKeys.includes('cats') ? ['cats'] : []),
+    ...(selectedKey.startsWith('lbl:') && !openKeys.includes('lbls') ? ['lbls'] : []),
+  ];
+
+  const accountDropdownMenu: MenuProps = {
+    items: [
+      { type: 'group', label: t.layout.admin(username) },
+      { key: 'settings', icon: <UserOutlined />, label: t.layout.accountSettings },
+      { type: 'divider' },
+      { key: 'logout', icon: <LogoutOutlined />, label: t.layout.logout, danger: true },
+      { type: 'divider' },
+      // 版本号和更新日志入口，点了去「关于」页的更新日志
+      {
+        key: 'changelog',
+        icon: <InfoCircleOutlined />,
+        label: (
+          <>
+            <span className="menu-version">{t.layout.versionItem(APP_VERSION)}</span>
+            {newDot}
+          </>
+        ),
+      },
+    ],
+    onClick: ({ key }) => {
+      if (key === 'logout') void logout();
+      else if (key === 'changelog') navigate(CHANGELOG_PATH);
+      else setSettingsOpen(true);
+    },
+  };
+
+  const openMobileDrawer = () => {
+    setDrawerSection(hasPanel(section) ? section : 'mail');
+    setMobileDrawerOpen(true);
+  };
+
+  const mobileRailItem = (x: (typeof SECTIONS)[number]) => {
+    const panel = hasPanel(x.key);
+    const isActive = panel && x.key === drawerSection;
+    const isCurrent = x.key === section;
+    return (
+      <button
+        key={x.key}
+        type="button"
+        className={`mobile-drawer-rail-item${isActive ? ' active' : ''}${isCurrent ? ' is-current' : ''}`}
+        title={t.layout.sections[x.key]}
+        aria-current={isCurrent ? 'page' : undefined}
+        onClick={() => {
+          if (hasPanel(x.key)) {
+            setDrawerSection(x.key);
+          } else {
+            setMobileDrawerOpen(false);
+            if (x.key !== section) navigate(lastPath.current[x.key]);
+          }
+        }}
+      >
+        <Badge
+          dot={(x.key === 'mail' && totalUnread > 0) || (x.key === 'settings' && Boolean(newRelease))}
+          count={x.key === 'drafts' ? pendingCount : undefined}
+          color={x.key === 'drafts' && pendingCount ? token.colorWarning : undefined}
+          size="small"
+          title={x.key === 'drafts' && pendingCount ? t.layout.pendingApproval(pendingCount) : undefined}
+          offset={x.key === 'drafts' ? [4, 0] : [-1, 2]}
+        >
+          <span className="rail-icon">{x.icon}</span>
+        </Badge>
+        <span className="rail-label">
+          {(x.key === 'subscriptions' || x.key === 'contacts' || x.key === 'notify' ? t.layout.railShort[x.key] : null) ?? t.layout.sections[x.key]}
+        </span>
+      </button>
+    );
+  };
 
   const railItem = (x: (typeof SECTIONS)[number]) => (
     <button
@@ -799,7 +1130,7 @@ function Shell({ username }: { username: string }) {
 
   useLayoutEffect(() => {
     measureRail();
-  }, [railCompact, measureRail]);
+  }, [railCompact, isMobile, measureRail]);
 
   useEffect(() => {
     const el = railScrollRef.current;
@@ -807,143 +1138,280 @@ function Shell({ username }: { username: string }) {
     const ro = new ResizeObserver(measureRail);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [measureRail]);
+  }, [measureRail, isMobile]);
+
+  const settingsSection = SECTIONS.find((x) => x.key === 'settings')!;
 
   return (
-    <Layout hasSider className="app-shell" style={{ height: '100%' }}>
-      <Flex
-        vertical
-        align="center"
-        component="nav"
-        aria-label={t.layout.mainNav}
-        className={`app-rail${railCompact ? ' rail-compact' : ''}`}
-        style={{ width: RAIL_WIDTH, flex: 'none', height: '100%' }}
-      >
-        <Flex align="center" justify="center" style={{ height: 56, flex: 'none' }}>
-          <Link to="/" className="app-logo" aria-label={t.layout.backHome} title={t.layout.sections.home}>
-            <MailFilled />
-          </Link>
+    <Layout hasSider={!isMobile} className={`app-shell${isMobile ? ' is-mobile' : ''}${isTablet ? ' is-tablet' : ''}`} style={{ height: '100%' }}>
+      {!isMobile && (
+        <Flex
+          vertical
+          align="center"
+          component="nav"
+          aria-label={t.layout.mainNav}
+          className={`app-rail${railCompact ? ' rail-compact' : ''}`}
+          style={{ width: RAIL_WIDTH, flex: 'none', height: '100%' }}
+        >
+          <Flex align="center" justify="center" style={{ height: 56, flex: 'none' }}>
+            <Link
+              to="/"
+              className="app-logo"
+              aria-label={t.layout.backHome}
+              title={t.layout.sections.home}
+              onClick={() => isTablet && setTabletDrawerOpen(false)}
+            >
+              <MailFilled />
+            </Link>
+          </Flex>
+          {/* 面板收起或平板模式下写邮件按钮挪到图标栏 */}
+          {(collapsed || isTablet) && section === 'mail' && (
+            <Tooltip title={t.layout.compose} placement="right">
+              <Button
+                type="primary"
+                aria-label={t.layout.compose}
+                icon={<EditOutlined />}
+                disabled={!accounts.data?.length}
+                style={{ width: 40, height: 40, marginBottom: 8, flex: 'none' }}
+                onClick={() => {
+                  if (isTablet) setTabletDrawerOpen(false);
+                  startCompose();
+                }}
+                onPointerEnter={preloadCompose}
+              />
+            </Tooltip>
+          )}
+          {/* 入口多，窗口矮时这一段可以滚动，设置和头像始终在底部 */}
+          <Flex ref={railScrollRef} vertical align="center" gap={4} className="rail-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}>
+            {railSections.map((x) => (
+              <Fragment key={x.key}>
+                {GROUP_START.includes(x.key) && <div className="rail-sep" role="separator" />}
+                {railItem(x)}
+              </Fragment>
+            ))}
+          </Flex>
+          {((isDesktop && collapsed) || isTablet) && hasPanel(section) && (
+            <Tooltip title={isTablet && tabletDrawerOpen ? t.layout.collapseMenu : t.layout.expandMenu} placement="right">
+              <Button
+                type="text"
+                aria-label={isTablet && tabletDrawerOpen ? t.layout.collapseMenu : t.layout.expandMenu}
+                aria-expanded={isTablet ? tabletDrawerOpen : undefined}
+                icon={isTablet && tabletDrawerOpen ? <MenuFoldOutlined style={{ fontSize: 16 }} /> : <MenuUnfoldOutlined style={{ fontSize: 16 }} />}
+                onClick={() => (isTablet ? setTabletDrawerOpen((v) => !v) : toggleCollapsed(false))}
+              />
+            </Tooltip>
+          )}
+          {/* AI 助手入口放在图标栏，不再浮在内容上挡住分页和按钮 */}
+          <Flex ref={railBottomRef} vertical align="center" gap={4} style={{ paddingTop: 4, flex: 'none' }}>
+            <button
+              type="button"
+              className={`rail-item${assistantOpen ? ' active' : ''}`}
+              title={t.layout.assistantTitle}
+              aria-pressed={assistantOpen}
+              onClick={() => {
+                if (isTablet) setTabletDrawerOpen(false);
+                setAssistantOpen(!assistantOpen);
+              }}
+              onPointerEnter={preloadAssistant}
+            >
+              <span className="rail-icon">
+                <MessageOutlined />
+              </span>
+              <span className="rail-label">{t.layout.railShort.assistant ?? t.layout.assistant}</span>
+            </button>
+            {railItem(settingsSection)}
+          </Flex>
+          <Dropdown trigger={['click']} placement="topLeft" menu={accountDropdownMenu}>
+            <Button type="text" aria-label={t.layout.accountMenu(username)} style={{ width: 44, height: 44, padding: 0, margin: '8px 0 12px', flex: 'none' }}>
+              <Avatar size={30} style={{ background: colorFor(username) }}>
+                {username.slice(0, 1).toUpperCase()}
+              </Avatar>
+            </Button>
+          </Dropdown>
         </Flex>
-        {/* 面板收起时写邮件按钮挪到图标栏 */}
-        {collapsed && section === 'mail' && (
-          <Tooltip title={t.layout.compose} placement="right">
-            <Button
-              type="primary"
-              aria-label={t.layout.compose}
-              icon={<EditOutlined />}
-              disabled={!accounts.data?.length}
-              style={{ width: 40, height: 40, marginBottom: 8, flex: 'none' }}
-              onClick={startCompose}
+      )}
+      {isDesktop && (
+        <Layout.Sider
+          width={siderWidth}
+          collapsedWidth={0}
+          collapsible
+          trigger={null}
+          collapsed={panelHidden}
+          onCollapse={(next, type) => (type === 'responsive' ? setCollapsed(next) : toggleCollapsed(next))}
+          breakpoint="lg"
+          theme="light"
+          className="app-sider"
+          style={{ transition: resizing ? 'none' : undefined }}
+        >
+          {/* 固定内容宽度，收起动画时菜单不被挤压换行；按分区重建，切换分区或面板出现时菜单淡入滑入 */}
+          <Flex key={section} vertical className="app-sider-inner" style={{ height: '100%', width: siderWidth }}>
+            <Flex align="center" style={{ height: 56, padding: '0 10px 0 18px', flex: 'none' }}>
+              <span className="app-nav-title" style={{ flex: 1 }}>
+                {t.layout.sections[current.key]}
+              </span>
+              <Tooltip title={t.layout.collapseMenu}>
+                <Button
+                  type="text"
+                  size="small"
+                  aria-label={t.layout.collapseMenu}
+                  icon={<MenuFoldOutlined />}
+                  onClick={() => toggleCollapsed(true)}
+                  style={{ color: token.colorTextTertiary }}
+                />
+              </Tooltip>
+            </Flex>
+            {section === 'mail' && (
+              <Button
+                type="primary"
+                icon={<EditOutlined />}
+                disabled={!accounts.data?.length}
+                onClick={startCompose}
+                onPointerEnter={preloadCompose}
+                className="compose-button"
+                style={{ margin: '0 8px 8px', flex: 'none' }}
+              >
+                {t.layout.compose}
+              </Button>
+            )}
+            <ConfigProvider theme={{ components: { Menu: navMenuTokens(componentSize, radiusScale) } }}>
+              <Menu
+                // 固定 id：菜单项的 data-menu-id 是「app-nav-<key>」，右键菜单靠它找到点的是哪一项
+                id="app-nav"
+                className="app-nav"
+                onContextMenu={onNavContextMenu}
+                mode="inline"
+                items={hasPanel(section) ? items[section] : []}
+                selectedKeys={[visibleKey(pendingKey ?? selectedKey)]}
+                // 选中某个分类 / 标签时自动展开对应的分组
+                openKeys={effectiveOpenKeys}
+                onOpenChange={onOpenChange}
+                onClick={onClick}
+                style={{ borderInlineEnd: 0, flex: 1, minHeight: 0, overflow: 'auto' }}
+              />
+            </ConfigProvider>
+          </Flex>
+          {!panelHidden && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={t.layout.resizeMenu}
+              aria-valuemin={SIDER_MIN}
+              aria-valuemax={SIDER_MAX}
+              aria-valuenow={siderWidth}
+              tabIndex={0}
+              title={t.layout.resizeHint}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                const left = e.currentTarget.parentElement!.getBoundingClientRect().left;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                setResizing(true);
+                const el = e.currentTarget;
+                const move = (ev: PointerEvent) => setSiderWidth(clampWidth(ev.clientX - left));
+                const up = (ev: PointerEvent) => {
+                  el.removeEventListener('pointermove', move);
+                  el.removeEventListener('pointerup', up);
+                  el.removeEventListener('pointercancel', up);
+                  setResizing(false);
+                  resize(ev.clientX - left);
+                };
+                el.addEventListener('pointermove', move);
+                el.addEventListener('pointerup', up);
+                el.addEventListener('pointercancel', up);
+              }}
+              onDoubleClick={() => resize(SIDER_DEFAULT)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                  e.preventDefault();
+                  resize(siderWidth + (e.key === 'ArrowRight' ? 16 : -16));
+                }
+              }}
+              // 悬停交给 CSS :hover；不用 pointerenter/leave 记状态，否则鼠标停在拖动条上时面板被隐藏（切到没有子菜单的页面），
+              // 收不到 pointerleave，面板再出现时细线会一直亮着
+              className={`sider-resize${resizing ? ' active' : ''}`}
             />
-          </Tooltip>
-        )}
-        {/* 入口多，窗口矮时这一段可以滚动，设置和头像始终在底部 */}
-        <Flex ref={railScrollRef} vertical align="center" gap={4} className="rail-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', width: '100%' }}>
-          {railSections.map((x) => (
-            <Fragment key={x.key}>
-              {GROUP_START.includes(x.key) && <div className="rail-sep" role="separator" />}
-              {railItem(x)}
-            </Fragment>
-          ))}
-        </Flex>
-        {collapsed && hasPanel(section) && (
-          <Tooltip title={t.layout.expandMenu} placement="right">
+          )}
+        </Layout.Sider>
+      )}
+      {isMobile && !hideMobileTopbar && (
+        <header className="mobile-topbar">
+          <Button
+            type="text"
+            className="mobile-topbar-btn mobile-topbar-menu"
+            aria-label={t.layout.openMenu}
+            aria-expanded={mobileDrawerOpen}
+            onClick={openMobileDrawer}
+          >
+            <Badge dot={mobileMenuDot} offset={[-2, 3]}>
+              <MenuOutlined style={{ fontSize: 18 }} />
+            </Badge>
+          </Button>
+          <span className="mobile-topbar-title" title={mobileTitle}>
+            {mobileTitle}
+          </span>
+          <div className="mobile-topbar-actions">
+            {Boolean(accounts.data?.length) && (
+              <Button
+                type="text"
+                className="mobile-topbar-btn"
+                aria-label={t.layout.compose}
+                icon={<EditOutlined style={{ fontSize: 17 }} />}
+                onClick={startCompose}
+              />
+            )}
             <Button
               type="text"
-              aria-label={t.layout.expandMenu}
-              icon={<MenuUnfoldOutlined style={{ fontSize: 16 }} />}
-              onClick={() => toggleCollapsed(false)}
+              className={`mobile-topbar-btn${assistantOpen ? ' is-active' : ''}`}
+              aria-label={t.layout.assistantTitle}
+              aria-pressed={assistantOpen}
+              icon={<MessageOutlined style={{ fontSize: 17 }} />}
+              onClick={() => setAssistantOpen(!assistantOpen)}
+              onPointerEnter={preloadAssistant}
             />
-          </Tooltip>
-        )}
-        {/* AI 助手入口放在图标栏，不再浮在内容上挡住分页和按钮 */}
-        <Flex ref={railBottomRef} vertical align="center" gap={4} style={{ paddingTop: 4, flex: 'none' }}>
-          <button
-            type="button"
-            className={`rail-item${assistantOpen ? ' active' : ''}`}
-            title={t.layout.assistantTitle}
-            aria-pressed={assistantOpen}
-            onClick={() => setAssistantOpen(!assistantOpen)}
-            onPointerEnter={preloadAssistant}
-          >
-            <span className="rail-icon">
-              <MessageOutlined />
-            </span>
-            <span className="rail-label">{t.layout.railShort.assistant ?? t.layout.assistant}</span>
-          </button>
-          {railItem(SECTIONS.find((x) => x.key === 'settings')!)}
-        </Flex>
-        <Dropdown
-          trigger={['click']}
-          placement="topLeft"
-          menu={{
-            items: [
-              { type: 'group', label: t.layout.admin(username) },
-              { key: 'settings', icon: <UserOutlined />, label: t.layout.accountSettings },
-              { type: 'divider' },
-              { key: 'logout', icon: <LogoutOutlined />, label: t.layout.logout, danger: true },
-              { type: 'divider' },
-              // 版本号和更新日志入口，点了去「关于」页的更新日志
-              {
-                key: 'changelog',
-                icon: <InfoCircleOutlined />,
-                label: (
-                  <>
-                    <span className="menu-version">{t.layout.versionItem(APP_VERSION)}</span>
-                    {newDot}
-                  </>
-                ),
-              },
-            ],
-            onClick: ({ key }) => {
-              if (key === 'logout') void logout();
-              else if (key === 'changelog') navigate(CHANGELOG_PATH);
-              else setSettingsOpen(true);
-            },
+            <Dropdown trigger={['click']} placement="bottomRight" menu={accountDropdownMenu}>
+              <Button type="text" className="mobile-topbar-btn" aria-label={t.layout.accountMenu(username)}>
+                <Avatar size={28} style={{ background: colorFor(username) }}>
+                  {username.slice(0, 1).toUpperCase()}
+                </Avatar>
+              </Button>
+            </Dropdown>
+          </div>
+        </header>
+      )}
+      {isTablet && (
+        <Drawer
+          placement="left"
+          size={280}
+          open={tabletDrawerOpen && hasPanel(section)}
+          onClose={() => setTabletDrawerOpen(false)}
+          closable={false}
+          focusable={{ trap: false }}
+          rootClassName="tablet-nav-drawer"
+          styles={{
+            header: { display: 'none' },
+            body: { padding: 0, display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' },
           }}
         >
-          <Button type="text" aria-label={t.layout.accountMenu(username)} style={{ width: 44, height: 44, padding: 0, margin: '8px 0 12px', flex: 'none' }}>
-            <Avatar size={30} style={{ background: colorFor(username) }}>
-              {username.slice(0, 1).toUpperCase()}
-            </Avatar>
-          </Button>
-        </Dropdown>
-      </Flex>
-      <Layout.Sider
-        width={siderWidth}
-        collapsedWidth={0}
-        collapsible
-        trigger={null}
-        collapsed={panelHidden}
-        onCollapse={(next, type) => (type === 'responsive' ? setCollapsed(next) : toggleCollapsed(next))}
-        breakpoint="lg"
-        theme="light"
-        className="app-sider"
-        style={{ overflow: 'hidden', transition: resizing ? 'none' : undefined }}
-      >
-        {/* 固定内容宽度，收起动画时菜单不被挤压换行；按分区重建，切换分区或面板出现时菜单淡入滑入 */}
-        <Flex key={section} vertical className="app-sider-inner" style={{ height: '100%', width: siderWidth }}>
-          <Flex align="center" style={{ height: 56, padding: '0 10px 0 18px', flex: 'none' }}>
+          <div className="tablet-nav-head">
             <span className="app-nav-title" style={{ flex: 1 }}>
               {t.layout.sections[current.key]}
             </span>
-            <Tooltip title={t.layout.collapseMenu}>
-              <Button
-                type="text"
-                size="small"
-                aria-label={t.layout.collapseMenu}
-                icon={<MenuFoldOutlined />}
-                onClick={() => toggleCollapsed(true)}
-                style={{ color: token.colorTextTertiary }}
-              />
-            </Tooltip>
-          </Flex>
+            <Button
+              type="text"
+              className="mobile-drawer-close"
+              aria-label={t.layout.closeMenu}
+              icon={<CloseOutlined />}
+              onClick={() => setTabletDrawerOpen(false)}
+            />
+          </div>
           {section === 'mail' && (
             <Button
               type="primary"
               icon={<EditOutlined />}
               disabled={!accounts.data?.length}
-              onClick={startCompose}
+              onClick={() => {
+                setTabletDrawerOpen(false);
+                startCompose();
+              }}
               className="compose-button"
               style={{ margin: '0 8px 8px', flex: 'none' }}
             >
@@ -952,70 +1420,110 @@ function Shell({ username }: { username: string }) {
           )}
           <ConfigProvider theme={{ components: { Menu: navMenuTokens(componentSize, radiusScale) } }}>
             <Menu
-              // 固定 id：菜单项的 data-menu-id 是「app-nav-<key>」，右键菜单靠它找到点的是哪一项
               id="app-nav"
               className="app-nav"
               onContextMenu={onNavContextMenu}
               mode="inline"
               items={hasPanel(section) ? items[section] : []}
-              selectedKeys={[pendingKey ?? selectedKey]}
-              // 选中某个分类 / 标签时自动展开对应的分组
-              openKeys={[
-                ...openKeys,
-                ...(selectedKey.startsWith('cat:') && !openKeys.includes('cats') ? ['cats'] : []),
-                ...(selectedKey.startsWith('lbl:') && !openKeys.includes('lbls') ? ['lbls'] : []),
-              ]}
+              selectedKeys={[visibleKey(pendingKey ?? selectedKey)]}
+              openKeys={effectiveOpenKeys}
               onOpenChange={onOpenChange}
-              onClick={onClick}
+              onClick={onDrawerMenuClick}
               style={{ borderInlineEnd: 0, flex: 1, minHeight: 0, overflow: 'auto' }}
             />
           </ConfigProvider>
-        </Flex>
-        {!panelHidden && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t.layout.resizeMenu}
-            aria-valuemin={SIDER_MIN}
-            aria-valuemax={SIDER_MAX}
-            aria-valuenow={siderWidth}
-            tabIndex={0}
-            title={t.layout.resizeHint}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              const left = e.currentTarget.parentElement!.getBoundingClientRect().left;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              setResizing(true);
-              const el = e.currentTarget;
-              const move = (ev: PointerEvent) => setSiderWidth(clampWidth(ev.clientX - left));
-              const up = (ev: PointerEvent) => {
-                el.removeEventListener('pointermove', move);
-                el.removeEventListener('pointerup', up);
-                el.removeEventListener('pointercancel', up);
-                setResizing(false);
-                resize(ev.clientX - left);
-              };
-              el.addEventListener('pointermove', move);
-              el.addEventListener('pointerup', up);
-              el.addEventListener('pointercancel', up);
-            }}
-            onDoubleClick={() => resize(SIDER_DEFAULT)}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-                e.preventDefault();
-                resize(siderWidth + (e.key === 'ArrowRight' ? 16 : -16));
-              }
-            }}
-            // 悬停交给 CSS :hover；不用 pointerenter/leave 记状态，否则鼠标停在拖动条上时面板被隐藏（切到没有子菜单的页面），
-            // 收不到 pointerleave，面板再出现时细线会一直亮着
-            className={`sider-resize${resizing ? ' active' : ''}`}
-          />
-        )}
-      </Layout.Sider>
+        </Drawer>
+      )}
+      {isMobile && (
+        <Drawer
+          placement="left"
+          size="min(340px, 90vw)"
+          open={mobileDrawerOpen}
+          onClose={() => setMobileDrawerOpen(false)}
+          closable={false}
+          rootClassName="mobile-nav-drawer"
+          styles={{
+            header: { display: 'none' },
+            body: { padding: 0, display: 'flex', flexDirection: 'row', height: '100%', overflow: 'hidden' },
+          }}
+        >
+          <nav className="mobile-drawer-rail" aria-label={t.layout.mainNav}>
+            <div className="mobile-drawer-logo">
+              <Link to="/" className="app-logo" aria-label={t.layout.backHome} onClick={() => setMobileDrawerOpen(false)}>
+                <MailFilled />
+              </Link>
+            </div>
+            <div className="mobile-drawer-rail-scroll">
+              {railSections.map((x) => (
+                <Fragment key={x.key}>
+                  {GROUP_START.includes(x.key) && <div className="rail-sep" role="separator" />}
+                  {mobileRailItem(x)}
+                </Fragment>
+              ))}
+            </div>
+            <div className="mobile-drawer-rail-foot">{mobileRailItem(settingsSection)}</div>
+          </nav>
+          <div className="mobile-drawer-pane">
+            <div className="mobile-drawer-head">
+              <span className="app-nav-title" style={{ flex: 1 }}>
+                {t.layout.sections[drawerSection]}
+              </span>
+              <Button
+                type="text"
+                className="mobile-drawer-close"
+                aria-label={t.layout.closeMenu}
+                icon={<CloseOutlined />}
+                onClick={() => setMobileDrawerOpen(false)}
+              />
+            </div>
+            {drawerSection === 'mail' && (
+              <Button
+                type="primary"
+                icon={<EditOutlined />}
+                disabled={!accounts.data?.length}
+                onClick={() => {
+                  setMobileDrawerOpen(false);
+                  startCompose();
+                }}
+                className="compose-button"
+                style={{ margin: '0 8px 8px', flex: 'none' }}
+              >
+                {t.layout.compose}
+              </Button>
+            )}
+            <ConfigProvider
+              theme={{
+                components: {
+                  Menu: {
+                    ...navMenuTokens(componentSize, radiusScale),
+                    itemHeight: Math.max(40, NAV_ITEM_HEIGHT[componentSize]),
+                  },
+                },
+              }}
+            >
+              <Menu
+                id="app-nav"
+                className="app-nav"
+                mode="inline"
+                items={items[drawerSection]}
+                selectedKeys={[visibleKey(pendingKey ?? selectedKey)]}
+                openKeys={effectiveOpenKeys}
+                onOpenChange={onOpenChange}
+                onClick={onDrawerMenuClick}
+                style={{ borderInlineEnd: 0, flex: 1, minHeight: 0, overflow: 'auto' }}
+              />
+            </ConfigProvider>
+          </div>
+        </Drawer>
+      )}
       <Layout.Content className="app-canvas" style={{ minWidth: 0, display: assistantFull ? 'none' : undefined }}>
         {/* 按分区重建：切换分区时新页面淡入、轻轻上移，避免整块内容瞬间替换显得闪 */}
         <div key={section} className="app-page">
-          <Outlet />
+          <LoadBoundary>
+            <Suspense fallback={<Spin size="large" style={{ display: 'block', margin: '30vh auto 0' }} />}>
+              <Outlet />
+            </Suspense>
+          </LoadBoundary>
         </div>
       </Layout.Content>
       <Assistant open={assistantOpen} expanded={assistantExpanded} username={username} onClose={() => setAssistantOpen(false)} onExpand={expandAssistant} />

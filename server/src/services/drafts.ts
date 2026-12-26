@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { and, desc, eq, gt, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lte, sql, type SQL } from 'drizzle-orm';
 import { convert as htmlToText } from 'html-to-text';
 import addressparser from 'nodemailer/lib/addressparser/index.js';
 import { z } from 'zod';
@@ -633,6 +633,23 @@ export async function cancelDraft(auth: AuthContext, id: number) {
   if (!row) throw new ActionError(L('邮件已开始发送，无法撤销', 'Sending has already started and cannot be undone'), 409);
   audit(actorOf(auth), 'draft.cancel', { accountId: row.accountId, target: `draft:${id}` });
   publish(row);
+  return row;
+}
+
+/** 撤销倒计时里鼠标停在提示上时，网页每隔一会儿调用一次，把发送时间往后推（单次最多 HOLD_MAX_SEC 秒）。
+ * 网页断开后不再续期，最多再等 HOLD_MAX_SEC 秒就照常发出，邮件不会卡在队列里。
+ * 只作用于撤销窗口内的邮件：定时发送的发送时间远在之后，不受影响。 */
+export const HOLD_MAX_SEC = 60;
+
+export async function holdDraft(auth: AuthContext, id: number, seconds: number) {
+  await loadOwned(auth, id);
+  const now = Date.now();
+  const [row] = await db
+    .update(drafts)
+    .set({ sendAt: new Date(now + seconds * 1000) })
+    .where(and(eq(drafts.id, id), eq(drafts.status, 'queued'), lte(drafts.sendAt, new Date(now + (HOLD_MAX_SEC + 5) * 1000))))
+    .returning({ sendAt: drafts.sendAt });
+  if (!row) throw new ActionError(L('邮件不在撤销窗口内，无法暂停', 'The message is not in the undo window and cannot be paused'), 409);
   return row;
 }
 

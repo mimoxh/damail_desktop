@@ -2,7 +2,9 @@ import { and, count, desc, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { aiRequests } from '../db/schema.js';
 import { acquireAiSlot, noteAiSuccess, noteRateLimited, RateLimitError } from './ai-limit.js';
+import { checkAiBudget, recordBudgetedRequest } from './ai-budget.js';
 import type { AiConfig, ModelPrice } from './ai.js';
+import { DeferredError, RetryableError } from './jobs.js';
 import { TZ, addDays, rows, startOfDay } from './reports.js';
 
 export const AI_PURPOSES = ['classify', 'reply', 'report', 'search', 'title', 'assistant', 'translate', 'labels', 'test'] as const;
@@ -10,7 +12,7 @@ export type AiPurpose = (typeof AI_PURPOSES)[number];
 
 export type AiUsage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
 
-type CallInfo = Pick<AiConfig, 'channelId' | 'channelName' | 'provider' | 'model' | 'price'> & { concurrency?: number | null };
+type CallInfo = Pick<AiConfig, 'channelId' | 'channelName' | 'provider' | 'model' | 'price'> & { concurrency?: number | null; budgetConfirmed?: boolean };
 
 // 记录保留 180 天，写入时偶尔顺手清理
 const RETENTION_DAYS = 180;
@@ -25,9 +27,9 @@ export function costOf(price: ModelPrice | null | undefined, u: AiUsage | undefi
 }
 
 /** 记一次模型调用；写库失败不影响业务 */
-export function recordAiRequest(c: CallInfo, purpose: AiPurpose, r: { started: number; error?: string | null; usage?: AiUsage }) {
-  db.insert(aiRequests)
-    .values({
+export async function recordAiRequest(c: CallInfo, purpose: AiPurpose, r: { started: number; error?: string | null; usage?: AiUsage }) {
+  try {
+    await recordBudgetedRequest({
       purpose,
       channelId: c.channelId,
       channelName: c.channelName,
@@ -41,38 +43,54 @@ export function recordAiRequest(c: CallInfo, purpose: AiPurpose, r: { started: n
       cacheReadTokens: r.usage?.cacheReadTokens ?? null,
       cacheWriteTokens: r.usage?.cacheWriteTokens ?? null,
       cost: costOf(c.price, r.usage),
-    })
-    .then(() => {
-      if (Math.random() < 0.01) return db.delete(aiRequests).where(lt(aiRequests.createdAt, addDays(new Date(), -RETENTION_DAYS)));
-    })
-    .catch((err) => console.error('[ai-usage] 记录失败', err));
+    });
+    if (Math.random() < 0.01) await db.delete(aiRequests).where(lt(aiRequests.createdAt, addDays(new Date(), -RETENTION_DAYS)));
+  } catch (err) {
+    console.error('[ai-usage] 记录失败', err);
+  }
 }
 
-// 被限流时，等渠道暂停结束后再试几次
-const RATE_LIMIT_RETRIES = 2;
+// 限流和预算检查接管的瞬态重试共用上限，避免交替报错时反复请求。
+const MAX_RETRIES = 2;
 
 /**
  * 包一层调用：run 里把接口返回的用量写进 usage，成功失败都会记一条。
  * 按渠道的并发上限排队；被限流（429）时暂停整个渠道，等暂停结束后自动重试。
  */
-export async function trackAi<T>(c: CallInfo, purpose: AiPurpose, run: (usage: AiUsage) => Promise<T>): Promise<T> {
+export async function trackAi<T>(c: CallInfo, purpose: AiPurpose, run: (usage: AiUsage, maxRetries?: number) => Promise<T>): Promise<T> {
+  // 后台分析包括补做队列。每轮都先检查，避免已暂停的邮件还要等限流解除。
+  const guarded = !c.budgetConfirmed && ['classify', 'reply', 'report', 'labels'].includes(purpose);
   for (let attempt = 0; ; attempt++) {
+    if (guarded) await checkAiBudget();
     const release = await acquireAiSlot(c);
-    const started = Date.now();
+    let started: number | undefined;
+    let limited = false;
+    let retryDelay = 0;
     const usage: AiUsage = {};
     try {
-      const out = await run(usage);
+      // 等到渠道名额后再检查。预算生效时由外层处理重试，避免 SDK 内部重试绕过检查。
+      limited = guarded && await checkAiBudget();
+      started = Date.now();
+      const out = await run(usage, limited ? 0 : undefined);
       noteAiSuccess(c.channelId);
-      recordAiRequest(c, purpose, { started, usage });
+      await recordAiRequest(c, purpose, { started, usage });
       return out;
     } catch (err) {
-      recordAiRequest(c, purpose, { started, usage, error: (err as Error).message || String(err) });
-      if (!(err instanceof RateLimitError)) throw err;
-      noteRateLimited(c.channelId, err.retryAfterMs);
-      if (attempt >= RATE_LIMIT_RETRIES) throw err;
+      if (started === undefined) throw err;
+      await recordAiRequest(c, purpose, { started, usage, error: (err as Error).message || String(err) });
+      if (err instanceof RateLimitError) {
+        noteRateLimited(c.channelId, err.retryAfterMs);
+      } else if (limited && err instanceof RetryableError && !(err instanceof DeferredError)) {
+        // 只补回本轮禁用的 SDK 重试。网络和 5xx 故障不暂停整个渠道。
+        retryDelay = 500 * 2 ** attempt;
+      } else {
+        throw err;
+      }
+      if (attempt >= MAX_RETRIES) throw err;
     } finally {
       release();
     }
+    if (retryDelay) await new Promise((resolve) => setTimeout(resolve, retryDelay));
   }
 }
 
@@ -139,11 +157,14 @@ type Agg = {
   avg_ms: string | null;
   cost: number | string | null;
   unpriced: string;
+  missing_usage: string;
 };
 
 const AGG = sql`count(*) AS requests, count(*) FILTER (WHERE NOT ok) AS errors,
   sum(input_tokens) AS input, sum(output_tokens) AS output, sum(cache_read_tokens) AS cache, avg(duration_ms) AS avg_ms,
-  sum(cost) AS cost, count(*) FILTER (WHERE cost IS NULL AND input_tokens IS NOT NULL) AS unpriced`;
+  sum(cost) AS cost,
+  count(*) FILTER (WHERE cost IS NULL AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL) AS unpriced,
+  count(*) FILTER (WHERE input_tokens IS NULL OR output_tokens IS NULL) AS missing_usage`;
 
 const num = (v: number | string | null | undefined) => Number(v ?? 0);
 const agg = (r: Agg | undefined) => ({
@@ -156,6 +177,7 @@ const agg = (r: Agg | undefined) => ({
   cost: num(r?.cost),
   // 有用量但没有价格、没算进费用的请求数
   unpriced: num(r?.unpriced),
+  missingUsage: num(r?.missing_usage),
 });
 
 /** 最近 N 天的用量：总数、和上一周期对比、按天 / 按小时趋势、按模型 / 用途 / 渠道汇总 */

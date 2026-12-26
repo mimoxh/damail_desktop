@@ -70,7 +70,7 @@ export function SecurityTrustedPage() {
           return (
             <>
               <Card size="small" style={{ flex: 'none' }}>
-                <Flex gap={8} align="flex-start">
+                <Flex gap={8} align="flex-start" className="mobile-input-action-row">
                   <Input.TextArea
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
@@ -90,7 +90,7 @@ export function SecurityTrustedPage() {
                 </Flex>
               </Card>
 
-              <Flex justify="space-between" align="center" gap={12} style={{ flex: 'none', margin: '12px 0 8px', minHeight: 32 }}>
+              <Flex justify="space-between" align="center" gap={8} wrap className="filter-bar" style={{ flex: 'none', margin: '12px 0 8px', minHeight: 32 }}>
                 <Typography.Text type="secondary">{p.trustedTotal(current.length)}</Typography.Text>
                 {current.length > 0 && (
                   <Input
@@ -112,7 +112,7 @@ export function SecurityTrustedPage() {
                     rowKey="sender"
                     dataSource={rows}
                     pagination={false}
-                    scroll={{ y }}
+                    scroll={{ x: 480, y }}
                     locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={p.trustedEmpty} /> }}
                     columns={[
                       { title: p.trustedCol, dataIndex: 'sender' },

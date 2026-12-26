@@ -1,9 +1,10 @@
 import { CheckOutlined, StopOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { App, Button, Tag, Tooltip } from 'antd';
+import { App, Button, Tag } from 'antd';
 import { api, type UnsubscribeMethod, type UnsubscribeResult } from '../api';
 import { fullDate } from '../lib/format';
 import { t } from '../i18n';
+import { Tooltip } from './Tooltip';
 
 /** 退订方式的名字和说明，按当前界面语言取；正文里找到的链接单独说明 */
 export const unsubscribeMethod = (m: UnsubscribeMethod, fromBody?: boolean) => (m === 'link' && fromBody ? t.unsubscribe.bodyLink : t.unsubscribe.methods[m]);

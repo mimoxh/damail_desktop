@@ -7,7 +7,7 @@ import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 
 DaMail syncs all your mailboxes — Gmail, Outlook, iCloud, QQ, 163, company mail and more — into a **server you own**. You read, write and organize everything in one web app, and AI agents get safe access through **MCP** and a **REST API**.
 
-The name sounds like *dame* (だめ), Japanese for “nope”: no agent sends a single email without your OK, given per email or by granting it `send`.
+“Da” is Chinese for “big” (大): DaMail is one big mailbox for all your mail.
 
 ## What it solves
 
@@ -32,6 +32,7 @@ The name sounds like *dame* (だめ), Japanese for “nope”: no agent sends a 
 |---|---|
 | Sync and reading | Real-time IMAP IDLE, threading, cross-folder dedup, legacy encodings and CJK search, sandboxed HTML rendering |
 | Compose and organize | Rich-text compose, signatures, undo send, scheduled send, draft approval, subscription management — all written back to your mail server |
+| Security | [Phishing detection (Beta)](/docs/phishing/), remote image blocking, encrypted mailbox credentials |
 | AI features | Mail analysis, categories and labels, AI search, the AI assistant, translation, usage and cost tracking |
 | Automation | Inbox rules, notification channels, daily and weekly reports, analytics, awaiting-reply tracking and follow-ups |
 | Open API | MCP (Streamable HTTP), REST API, scoped API keys, MCP OAuth for ChatGPT, Claude Duet, Grok Bot, Meta Muse and others, webhooks |
@@ -42,7 +43,7 @@ DaMail is a Node.js service plus a PostgreSQL database, shipped as one Docker im
 
 - **Server**: Hono, Drizzle ORM and imapflow — sync, sending, the AI job queue, MCP and the REST API
 - **Web app**: React and Ant Design, served by the server
-- **Data**: the mail index and settings live in PostgreSQL, raw messages and attachments in the data directory; mailbox credentials are encrypted with `MASTER_KEY`
+- **Data**: the mail index and settings live in PostgreSQL, raw messages and attachments in the data directory; mailbox credentials are encrypted with `MASTER_KEY`, mail content is not (see [Data encryption](/docs/quick-start/#data-encryption))
 
 ## Start here
 

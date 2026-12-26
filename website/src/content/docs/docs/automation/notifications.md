@@ -1,11 +1,11 @@
 ---
 title: Notification channels
-description: Push to Bark, WeCom, DingTalk, Feishu, Telegram and custom webhooks
+description: Push to Bark, WeCom, DingTalk, Feishu, Telegram, Web Push (UnifiedPush) and custom webhooks
 ---
 
 Notification channels push what matters to your phone or team chat: verification codes, important mail, drafts awaiting approval, mailbox connection problems, daily and weekly reports.
 
-Go to **AI → Notification channels**. A channel can be used in two ways:
+Go to **Notifications → Channels** (the navigation bar shows it as **Alerts**). A channel can be used in two ways:
 
 - **Subscribe to events**: pushed automatically when the event happens
 - **Called by rules**: the **Send notification** action in [inbox rules](/docs/automation/rules/)
@@ -56,6 +56,18 @@ Push to your own service (n8n, Home Assistant and so on):
 
 See [REST API · Webhook](/docs/rest-api/#webhook) for the format and a verification example.
 
+### Web Push (UnifiedPush)
+
+Real-time notifications for Android and other clients without FCM. DaMail encrypts each message with the Web Push protocol (RFC 8030, 8291, 8292) and posts it to the address the client registered, for example through a [UnifiedPush](https://unifiedpush.org/) distributor such as [ntfy](https://ntfy.sh/).
+
+- The channel is **created automatically** when the client registers; you can't add one by hand in the web app. Existing ones can be renamed, re-subscribed to events, enabled or disabled, tested and deleted
+- Pick a distributor to receive the pushes: [ntfy](https://ntfy.sh/) works on any phone but keeps its own background connection; [gCompat-UP](https://codeberg.org/UnifiedPush/fcm-distributor) (`org.unifiedpush.distributor.fcm`) delivers through FCM on phones with Google Play services, with no extra background connection
+- A client first calls `GET /api/admin/channels/webpush/vapid` with a web session to get the instance's VAPID public key, then creates the `webpush` channel; see [REST API · Web Push](/docs/rest-api/#web-push)
+- The VAPID key pair is generated the first time it is needed and stored in the database with the private key encrypted. It is never rotated automatically, because that would invalidate every existing subscription
+- The content is the same as for webhooks; above 3800 bytes, `data` is dropped first, then `body` is shortened
+- When the push service answers 404 / 410 (app uninstalled or unsubscribed), the channel is deleted automatically
+- The private-address rule below applies too: set `ALLOW_PRIVATE_WEBHOOKS=true` if the push service (a self-hosted ntfy, for example) is on an internal network
+
 :::note[Private addresses]
 Pushing to private addresses (`10.x`, `192.168.x`, `localhost` and so on) is blocked by default, so channels can't be used to probe your network. Set `ALLOW_PRIVATE_WEBHOOKS=true` if you really need to push to an internal service.
 :::
@@ -82,8 +94,9 @@ A channel with no events ticked is only used by inbox rules.
 ## Delivery
 
 - **One push per message per channel**: if several events apply, the most specific wins (verification > important > new mail); a channel already notified by a rule isn't notified again by events
+- **Disabled channels are skipped**: events and inbox rules don't push to them, and nothing is added to the delivery history
 - **Retries**: failed pushes are retried after 30 seconds, 1 minute and 2 minutes — 4 attempts in total
-- **Delivery history**: each channel's delivery history shows every push with its content, status and error
+- **Delivery history**: **Notifications → Delivery log** lists pushes across all channels, filterable by channel, status and event, with content and any error. Each channel also has its own **Delivery history**
 - **Send test**: check that it arrives before saving
 
 ## Suggested setups

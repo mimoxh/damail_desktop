@@ -1,15 +1,17 @@
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Alert, App, Button, Checkbox, Flex, Form, Input, InputNumber, Modal, Popconfirm, Radio, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Checkbox, Flex, Form, Input, InputNumber, Modal, Popconfirm, Radio, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { api, type McpAuthorization, type McpOAuthClient, type McpOAuthClientDoc, type McpOAuthInfo, type McpOAuthSettings } from '../../api';
 import { ProxyField } from '../../components/ProxyField';
 import { SettingsPage } from '../../components/SettingsPage';
 import { TagList } from '../../components/TagList';
 import { TableFill } from '../../components/TableFill';
+import { useIsMobile } from '../../hooks/viewport';
 import { fromNow } from '../../lib/format';
 import { horizontalForm, tip } from '../../lib/form';
 import { t } from '../../i18n';
+import { Tooltip } from '../../components/Tooltip';
 
 const SCOPE_COLOR: Record<string, string> = { 'mail:organize': 'blue', 'mail:draft': 'gold', 'mail:send': 'red' };
 
@@ -90,6 +92,7 @@ function AddClientModal({
       okButtonProps={{ disabled: !canAdd }}
       width={640}
       destroyOnHidden
+      styles={{ body: { maxHeight: 'calc(100dvh - 200px)', overflowY: 'auto' } }}
     >
       <Flex vertical gap={16} style={{ marginTop: 16 }}>
         <Radio.Group
@@ -107,7 +110,7 @@ function AddClientModal({
         {type === 'cimd' ? (
           <>
             <Typography.Text type="secondary">{t.mcpOAuth.cimdHint}</Typography.Text>
-            <Flex gap={8}>
+            <Flex gap={8} className="mobile-input-action-row">
               <Input
                 value={clientId}
                 onChange={(e) => {
@@ -177,6 +180,7 @@ function AddClientModal({
 function SettingsPanel({ info }: { info: McpOAuthInfo }) {
   const { message } = App.useApp();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
   const [form] = Form.useForm<SettingsValues>();
   const [clients, setClients] = useState<McpOAuthClient[]>(info.settings.clients);
   const [adding, setAdding] = useState(false);
@@ -219,7 +223,7 @@ function SettingsPanel({ info }: { info: McpOAuthInfo }) {
   };
 
   return (
-    <Form form={form} {...horizontalForm(120)} requiredMark={false} onValuesChange={() => setDirty(true)} style={{ maxWidth: 960 }}>
+    <Form form={form} className="mcp-oauth-form" {...horizontalForm(120)} requiredMark={false} onValuesChange={() => setDirty(true)} style={{ maxWidth: 960 }}>
       {info.settings.source === 'env' && (
         <Alert type="info" showIcon style={{ marginBottom: 16 }} title={t.mcpOAuth.envTitle} description={t.mcpOAuth.envDesc} />
       )}
@@ -227,7 +231,7 @@ function SettingsPanel({ info }: { info: McpOAuthInfo }) {
         <Switch />
       </Form.Item>
       <Form.Item label={t.mcpOAuth.mcpUrl}>
-        <Typography.Text copyable code>
+        <Typography.Text copyable code style={{ wordBreak: 'break-all' }}>
           {info.resource}
         </Typography.Text>
       </Form.Item>
@@ -303,17 +307,18 @@ function SettingsPanel({ info }: { info: McpOAuthInfo }) {
         tooltip={tip(t.mcpOAuth.sendLimitTip)}
         rules={[{ required: true, message: t.mcpOAuth.required }]}
       >
-        <InputNumber min={0} max={1000} precision={0} suffix={t.mcpOAuth.perHour} style={{ width: 180 }} />
+        <InputNumber min={0} max={1000} precision={0} suffix={t.mcpOAuth.perHour} style={{ width: isMobile ? '100%' : 180 }} />
       </Form.Item>
       <Form.Item name="scopeChallenge" label={t.mcpOAuth.challenge} tooltip={tip(t.mcpOAuth.challengeTip)}>
         <Radio.Group
+          className="mobile-radio-wrap"
           options={[
             { value: 'http', label: t.mcpOAuth.challengeHttp },
             { value: 'tool', label: t.mcpOAuth.challengeTool },
           ]}
         />
       </Form.Item>
-      <Flex justify="flex-end" align="center" gap={12}>
+      <Flex justify="flex-end" align="center" gap={12} wrap>
         {dirty && <Typography.Text type="secondary">{t.mcpOAuth.unsaved}</Typography.Text>}
         <Button type="primary" loading={saving} onClick={save}>
           {t.common.save}

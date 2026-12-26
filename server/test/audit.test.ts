@@ -186,6 +186,139 @@ describe('开放接口：MCP', () => {
   });
 });
 
+describe('开放接口：MCP 批量请求', () => {
+  type Msg = { id?: number | string; method: string; params?: Record<string, unknown> };
+  const call = (id: number | string, name: string, args: Record<string, unknown> = {}): Msg => ({ id, method: 'tools/call', params: { name, arguments: args } });
+
+  async function batch(messages: Msg[], signal?: AbortSignal) {
+    const res = await fetch(`${env.base}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${env.apiKey.value}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-06-18',
+      },
+      body: JSON.stringify(messages.map((m) => ({ jsonrpc: '2.0', ...m }))),
+      signal,
+    });
+    return { status: res.status, text: await res.text() };
+  }
+
+  /** 等到至少有 count 条新记录，再多等一会儿，确认没有重复补记 */
+  async function added(since: number, count: number) {
+    const fresh = async () => (await rows()).filter((r) => r.id > since);
+    for (let i = 0; i < 50 && (await fresh()).length < count; i++) await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 200));
+    const out = await fresh();
+    assert.equal(out.length, count, JSON.stringify(out, null, 2));
+    return out;
+  }
+
+  test('批量 100 个调用：每个都有记录，参数各自对应，一次写入', async () => {
+    // 不用 search_emails：搜索有并发和排队上限，一次 50 条会被拒绝一部分
+    const since = await lastId();
+    const res = await batch(Array.from({ length: 100 }, (_, i) => (i % 2 ? call(i, 'get_stats') : call(i, 'list_contacts', { query: `batch-${i}` }))));
+    assert.equal(res.status, 200, res.text);
+    const list = await added(since, 100);
+    list.forEach((r, i) => {
+      assert.equal(r.action, 'mcp.call');
+      assert.equal(r.target, i % 2 ? 'get_stats' : 'list_contacts');
+      assert.equal(r.status, 200);
+      assert.equal(r.source, 'mcp');
+      assert.equal(r.actor, `key:${env.apiKey.row.id}`);
+      assert.equal(r.detail?.error, undefined);
+      if (i % 2 === 0) assert.equal((r.detail?.args as { query: string }).query, `batch-${i}`);
+    });
+    // 同一条 insert 里的 now() 相同
+    assert.equal(new Set(list.map((r) => r.createdAt.getTime())).size, 1);
+  });
+
+  test('部分失败：执行出错、参数校验失败、工具不存在各记一条，状态和错误各自正确', async () => {
+    const since = await lastId();
+    const res = await batch([
+      call(1, 'get_email', { id: 999999 }),
+      call('1', 'search_emails', { query: 'ok', limit: 1 }),
+      call(2, 'get_email', { id: 'not-a-number', token: 'batch-secret' }),
+      { id: 3, method: 'tools/list' },
+      call(4, 'mark_emails', { ids: [env.messages.work.id], action: 'read' }),
+      call(5, 'no_such_tool', { body: '批量机密正文' }),
+      call(6, 'get_stats'),
+    ]);
+    assert.equal(res.status, 200, res.text);
+    const list = await added(since, 6);
+    assert.deepEqual(
+      list.map((r) => [r.action, r.target, r.status]),
+      [
+        ['mcp.call', 'get_email', 400],
+        ['mcp.call', 'search_emails', 200],
+        ['mcp.call', 'get_email', 400],
+        ['mcp.call', 'mark_emails', 400],
+        ['mcp.call', 'no_such_tool', 400],
+        ['mcp.call', 'get_stats', 200],
+      ],
+    );
+    const [missing, ok, invalid, denied, unknown, stats] = list.map((r) => r.detail as { args?: Record<string, unknown>; error?: string });
+    assert.equal(missing!.args?.id, 999999);
+    assert.ok(missing!.error);
+    assert.doesNotMatch(missing!.error, /validation/i);
+    assert.equal(ok!.error, undefined);
+    assert.match(String(invalid!.error), /validation/i);
+    assert.deepEqual(invalid!.args, { id: 'not-a-number', token: '[已隐藏]' });
+    assert.match(String(denied!.error), /mark_emails/);
+    assert.match(String(unknown!.error), /no_such_tool/);
+    assert.deepEqual(unknown!.args, { body: '[6 字]' });
+    assert.equal(stats!.error, undefined);
+    assert.doesNotMatch(JSON.stringify(await rows()), /batch-secret|批量机密正文/);
+  });
+
+  test('读写混合：业务记录对应产生它的工具调用，只读调用照常记录', async () => {
+    const since = await lastId();
+    const draft = (subject: string) => ({ account_id: env.accounts.work.id, to: ['z@example.com'], subject, body: '批量机密正文' });
+    const res = await batch([
+      call(1, 'create_draft', draft('batch-1')),
+      call(2, 'search_emails', { query: 'mixed', limit: 1 }),
+      call(3, 'delete_draft', { id: env.drafts.key.id }),
+      call(4, 'create_draft', draft('batch-2')),
+      call(5, 'get_email', { id: 999999 }),
+    ]);
+    assert.equal(res.status, 200, res.text);
+    const list = await added(since, 5);
+    assert.deepEqual(
+      list.map((r) => [r.action, r.action === 'mcp.call' ? r.target : r.detail?.tool, r.status]),
+      [
+        ['draft.create', 'create_draft', 200],
+        ['mcp.call', 'search_emails', 200],
+        ['draft.delete', 'delete_draft', 200],
+        ['draft.create', 'create_draft', 200],
+        ['mcp.call', 'get_email', 400],
+      ],
+    );
+    assert.ok(list.every((r) => r.source === 'mcp' && r.ip && typeof r.durationMs === 'number'));
+    assert.doesNotMatch(JSON.stringify(list), /批量机密正文/);
+  });
+
+  test('批量里 id 重复：响应提前返回后才跑完的调用也要记录', async () => {
+    const since = await lastId();
+    await batch([call(1, 'no_such_tool'), call(1, 'search_emails', { query: 'dup', limit: 1 }), call(1, 'get_stats'), call(1, 'create_draft', { account_id: env.accounts.work.id, to: ['z@example.com'], subject: 'dup', body: 'x' })]);
+    const list = await added(since, 4);
+    assert.deepEqual(list.map((r) => (r.action === 'mcp.call' ? `${r.target}:${r.status}` : `${r.action}:${r.detail?.tool}:${r.status}`)).sort(), [
+      'draft.create:create_draft:200',
+      'get_stats:200',
+      'no_such_tool:400',
+      'search_emails:200',
+    ]);
+  });
+
+  test('批量里带取消消息：请求正常返回，调用照常记录', async () => {
+    const since = await lastId();
+    const res = await batch([call(1, 'get_stats'), { method: 'notifications/cancelled', params: { requestId: 1 } }], AbortSignal.timeout(5000));
+    assert.equal(res.status, 200, res.text);
+    const [r] = await added(since, 1);
+    assert.equal(r!.target, 'get_stats');
+  });
+});
+
 describe('网页后台', () => {
   test('写操作记录，密码等敏感字段隐藏；只读请求不记录', async () => {
     const before = await lastId();

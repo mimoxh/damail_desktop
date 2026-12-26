@@ -176,6 +176,30 @@ describe('GET /api/admin/notify/deliveries', () => {
     );
   });
 
+  test('渠道停用而跳过的任务没有推送，不算推送记录', async () => {
+    const [job] = await env.db
+      .insert(env.schema.jobs)
+      .values({
+        type: 'notify',
+        payload: { channelId: ch1Id, notice: { event: 'rule.matched', title: '跳过 5', body: 'body 5' } },
+        status: 'done',
+        attempts: 1,
+        result: { skipped: '渠道已停用' },
+        finishedAt: new Date(),
+      })
+      .returning();
+    const all = (await (await getDeliveries()).json()) as DeliveryPage;
+    assert.deepEqual(
+      all.items.map((x) => x.id),
+      [...insertedIds].reverse(),
+    );
+    const res = await web.request(`/api/admin/channels/${ch1Id}/deliveries`, { headers: { 'x-damail': '1' } });
+    assert.equal(res.status, 200);
+    const one = (await res.json()) as DeliveryItem[];
+    assert.equal(one.length, 2);
+    assert.ok(one.every((x) => x.id !== job!.id));
+  });
+
   test('非法 status 参数返回 400', async () => {
     const res = await getDeliveries('status=unknown');
     assert.equal(res.status, 400);

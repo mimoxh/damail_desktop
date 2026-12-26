@@ -1,5 +1,11 @@
+import { App } from 'antd';
+import { openLiveSession } from '../lib/liveSession';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useEffectEvent, useRef } from 'react';
+import { useNavigate } from 'react-router';
+import { t } from '../i18n';
+import { desktopPermission, notifyInbox, trackForeground } from '../lib/desktopNotifications';
+import { useDesktopNotifications } from '../lib/theme';
 import { api, type AccountSummary, type Category, type DraftSummary, type Folder, type Label, type PromptItem, type ProxyItem } from '../api';
 import { setCategoryCatalog } from '../components/Insight';
 
@@ -20,6 +26,7 @@ export type Stats = {
   starredTotal: number;
   sentTotal: number;
   junkTotal: number;
+  archiveTotal: number;
   riskyTotal: number;
   riskyUnread: number;
   allTotal: number;
@@ -78,15 +85,34 @@ export function useDraftList(status: string) {
 }
 
 /** 订阅服务端 SSE：有新邮件或状态变化时刷新相关查询 */
-export function useLiveEvents() {
+export function useLiveEvents(userId: number) {
   const qc = useQueryClient();
+  const { notification } = App.useApp();
+  const onBudget = useEffectEvent((raw: string) => {
+    const { period, percent, reached } = JSON.parse(raw) as { period: 'daily' | 'monthly'; percent: number; reached: boolean };
+    const labels = t.aiUsage.budget;
+    notification.warning({
+      key: `ai-budget-${period}`,
+      title: labels.notification(labels[period], percent),
+      description: reached ? labels.paused : labels.details,
+      onClick: () => navigate('/ai/stats'),
+      style: { cursor: 'pointer' },
+    });
+    void qc.invalidateQueries({ queryKey: ['ai-budget'] });
+    void qc.invalidateQueries({ queryKey: ['ai-stats'] });
+  });
+  const desktop = useDesktopNotifications(userId) && desktopPermission() === 'granted';
+  const previousDesktop = useRef(desktop);
+  const navigate = useNavigate();
+  const onInbox = useEffectEvent((signal: AbortSignal, data: string) => {
+    if (desktop) void notifyInbox(userId, signal, data, t, navigate);
+  });
   useEffect(() => {
-    let es: EventSource | null = null;
+    // 切换开关会替换连接。新连接就绪后补刷旧连接尚未刷新的查询和断开期间的变化。
+    const switched = previousDesktop.current !== desktop;
+    previousDesktop.current = desktop;
+    const release = desktop ? trackForeground(userId) : undefined;
     let timer: number | undefined;
-    let retryTimer: number | undefined;
-    let retries = 0;
-    let connected = false;
-    let disposed = false;
     const pending = new Set<string>();
     const schedule = (...keys: string[]) => {
       keys.forEach((k) => pending.add(k));
@@ -97,53 +123,31 @@ export function useLiveEvents() {
       }, 600);
     };
 
-    // 服务端每 25 秒发一次 ping；代理没把断开传过来时连接看着还在，其实已经收不到事件
-    let lastSeen = Date.now();
-    const seen = () => (lastSeen = Date.now());
-    const watchdog = window.setInterval(() => {
-      if (es && es.readyState !== EventSource.CLOSED && Date.now() - lastSeen > 60_000) {
-        es.close();
-        connect();
-      }
-    }, 15_000);
-
-    const connect = () => {
-      seen();
-      es = new EventSource('/api/v1/events');
-      es.addEventListener('ping', seen);
-      es.addEventListener('message', seen);
-      es.addEventListener('ready', () => {
-        seen();
-        // 断开期间漏掉的事件没法补发，重连上以后整体刷新一次
-        if (connected || retries) schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft');
-        connected = true;
-        retries = 0;
+    const stop = openLiveSession(userId, desktop, (es, signal, reconnect) => {
+      if (switched || reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft'));
+      es.addEventListener('messages.new', (e) => {
+        schedule('threads', 'thread', 'accounts', 'folders', 'stats');
+        onInbox(signal, (e as MessageEvent).data);
       });
-      // 服务重启时代理会返回 502，浏览器收到错误状态就不再自动重连，这里自己重建
-      es.addEventListener('error', () => {
-        if (es?.readyState !== EventSource.CLOSED || disposed) return;
-        es.close();
-        window.clearTimeout(retryTimer);
-        retryTimer = window.setTimeout(connect, Math.min(30_000, 1000 * 2 ** retries++));
-      });
-      es.addEventListener('messages.new', () => (seen(), schedule('threads', 'thread', 'accounts', 'folders', 'stats')));
-      es.addEventListener('messages.updated', () => (seen(), schedule('threads', 'thread', 'accounts', 'folders', 'stats')));
-      es.addEventListener('account.status', () => (seen(), schedule('accounts', 'folders')));
-      es.addEventListener('followups.updated', () => (seen(), schedule('threads', 'thread', 'stats')));
+      es.addEventListener('ai.budget', (e) => onBudget((e as MessageEvent).data));
+      es.addEventListener('messages.updated', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats'));
+      es.addEventListener('account.status', () => schedule('accounts', 'folders'));
+      es.addEventListener('followups.updated', () => schedule('threads', 'thread', 'stats'));
       es.addEventListener('drafts.updated', (e) => {
-        seen();
         schedule('drafts', 'draft', 'stats');
         // 写信组件据此提示「已发送 / 发送失败」
         window.dispatchEvent(new CustomEvent('damail:draft', { detail: JSON.parse((e as MessageEvent).data) }));
       });
-    };
-    connect();
-    return () => {
-      disposed = true;
-      window.clearInterval(watchdog);
+    }, () => {
       window.clearTimeout(timer);
-      window.clearTimeout(retryTimer);
-      es?.close();
+      release?.();
+      qc.clear();
+      window.location.reload();
+    });
+    return () => {
+      stop();
+      release?.();
+      window.clearTimeout(timer);
     };
-  }, [qc]);
+  }, [qc, desktop, userId]);
 }

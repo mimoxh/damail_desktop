@@ -5,20 +5,20 @@ description: 环境变量说明
 
 DaMail 的大部分设置都在网页上完成（邮箱、模型、规则、通知渠道、OAuth 设置等），环境变量只负责启动所需的基础配置。
 
-使用仓库里的 `docker-compose.yml` 时，在同目录的 `.env` 里填写下面的变量。
+使用仓库里的 `docker-compose.yml` 时，在同目录的 `.env` 里填写下面的变量。不用 Docker 时怎么配置，见[不用 Docker 部署](/zh/docs/manual-install/#3-填写配置)。
 
 ## 基础
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `MASTER_KEY` | — | **必填**。32 字节密钥（`openssl rand -hex 32`），加密邮箱凭证、签发会话。务必备份 |
+| `MASTER_KEY` | — | **必填**。32 字节密钥（`openssl rand -hex 32`），加密邮箱凭证、签发会话。务必备份。不用于加密邮件内容，见[数据加密](/zh/docs/quick-start/#数据加密) |
 | `POSTGRES_PASSWORD` | `damail` | Compose 里 PostgreSQL 的密码 |
 | `PUBLIC_URL` | `http://localhost:8787` | 对外访问地址，用于 OAuth 回调、MCP 地址等 |
 | `COOKIE_SECURE` | `false` | 通过 HTTPS 访问时设为 `true` |
 | `DAMAIL_BIND` | `127.0.0.1` | Compose 映射端口时监听的地址；不经反向代理直接对外提供服务时设为 `0.0.0.0` |
 | `DAMAIL_PORT` | `8787` | Compose 映射到宿主机的端口 |
 | `DAMAIL_VERSION` | `latest` | 使用的镜像版本，例如 `v0.2.0` |
-| `DATABASE_URL` | — | 不用 Compose 自带的数据库时，指向自己的 PostgreSQL（需要 `pg_trgm` 扩展） |
+| `DATABASE_URL` | — | 不用 Compose 自带的数据库时，指向自己的 PostgreSQL（15 或更高版本，需要 `pg_trgm` 扩展） |
 
 ## 同步与发信
 
@@ -27,6 +27,7 @@ DaMail 的大部分设置都在网页上完成（邮箱、模型、规则、通�
 | `POLL_INTERVAL_SEC` | `300` | 默认轮询间隔（秒），每个邮箱可以单独设置；收件箱走 IDLE 实时推送，按此间隔兜底 |
 | `MAX_MESSAGE_MB` | `30` | 后台只同步超大邮件的前 2MB 预览；读取详情或下载时按需补齐并缓存完整原件 |
 | `SEND_DELAY_SEC` | `10` | 点击发送后延迟多少秒才真正发出，期间可撤销 |
+| `SEARCH_TIMEOUT_SEC` | `15` | 单次搜索在数据库里最多执行多少秒，超时取消；`0` 表示不限 |
 | `MAX_ATTACHMENT_MB` | `25` | 写信时附件总大小上限 |
 | `ALLOW_PRIVATE_WEBHOOKS` | `false` | 允许通知渠道推送到内网地址（如自建 n8n） |
 

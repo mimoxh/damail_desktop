@@ -8,9 +8,11 @@ import { db } from '../db/index.js';
 import { messages, messageTranslations, type MessageTranslation } from '../db/schema.js';
 import { L } from '../i18n/index.js';
 import { prompt } from './catalog.js';
+import { checkAiBudget } from './ai-budget.js';
 import { ActionError } from './actions.js';
 import { generateJson, getAiSettings, getTranslateAiConfig } from './ai.js';
 import { inScope, type Scope } from './mail.js';
+import { errorMessage } from '../lib/db-errors.js';
 
 type TranslateConfig = Awaited<ReturnType<typeof getTranslateAiConfig>>;
 
@@ -52,7 +54,7 @@ async function run<T>(fn: () => Promise<T>) {
   try {
     return await fn();
   } catch (err) {
-    throw new ActionError(L(`翻译失败：${(err as Error).message}`, `Translation failed: ${(err as Error).message}`));
+    throw new ActionError(L(`翻译失败：${errorMessage(err)}`, `Translation failed: ${errorMessage(err)}`));
   }
 }
 
@@ -155,7 +157,7 @@ async function translateHtml(cfg: TranslateConfig, subject: string, html: string
 }
 
 /** 翻译一封邮件并保存；已经翻译过的直接返回，force 时重新翻译 */
-export async function translateMessage(scope: Scope, messageId: number, opts: { force?: boolean } = {}) {
+export async function translateMessage(scope: Scope, messageId: number, opts: { force?: boolean; budgetConfirmed?: boolean } = {}) {
   const m = await db.query.messages.findFirst({ where: eq(messages.id, messageId) });
   if (!m || !inScope(scope, m.accountId)) return null;
   const cfg = await getTranslateAiConfig();
@@ -168,6 +170,7 @@ export async function translateMessage(scope: Scope, messageId: number, opts: { 
   if (!cfg.enabled) throw new ActionError(L('AI 未启用，请先在「智能 › 模型配置」里启用', 'AI is not enabled. Turn it on under AI › Models'), 400);
   if (!cfg.apiKey) throw new ActionError(L('翻译用的渠道还没有 API Key', 'The translation channel has no API key'), 400);
 
+  await checkAiBudget(opts.budgetConfirmed);
   const res = m.htmlBody ? await translateHtml(cfg, m.subject, m.htmlBody) : await translateText(cfg, m.subject, (m.textBody ?? '').trim());
   const row = { messageId: m.id, language: cfg.language, ...res, model: cfg.model, createdAt: new Date() };
   await db

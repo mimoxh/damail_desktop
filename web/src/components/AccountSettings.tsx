@@ -57,7 +57,7 @@ export function AccountSettingsModal({ open, username, onClose }: { open: boolea
         onFinish={save}
       >
         <Form.Item name="username" label={t.auth.username} rules={[{ required: true, whitespace: true, message: t.auth.usernameEmpty }, { max: 64 }]}>
-          <Input autoComplete="username" />
+          <Input autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} />
         </Form.Item>
         <Form.Item
           name="currentPassword"

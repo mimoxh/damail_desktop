@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import OpenAI from 'openai';
 import { z } from 'zod';
 import { db } from '../db/index.js';
@@ -9,10 +9,12 @@ import type { AiPhishing } from '../lib/phishing.js';
 import { decryptSecret, encryptSecret, stableUuid } from '../lib/crypto.js';
 import { truncateCodePoints } from '../lib/strip-nul.js';
 import { setAnthropicUsage, setOpenAIResponsesUsage, setOpenAIUsage, trackAi, type AiPurpose } from './ai-usage.js';
+import { ActionError } from './actions.js';
 import { RetryableError } from './jobs.js';
 import { parseRetryAfter, RateLimitError } from './ai-limit.js';
 import { getSystemLocale, L, t } from '../i18n/index.js';
 import { CATEGORIES, categoryLines, categoryName, prompt } from './catalog.js';
+import { TZ } from './reports.js';
 
 export { CATEGORIES } from './catalog.js';
 
@@ -69,6 +71,8 @@ export type AiSettings = {
 
 /** 解析好渠道后实际调用用的配置 */
 export type AiConfig = {
+  // 仅对用户明确确认的本次操作有效，不写入模型设置。
+  budgetConfirmed?: boolean;
   enabled: boolean;
   channelId: string | null;
   channelName: string | null;
@@ -203,6 +207,25 @@ export async function saveAiSettings(
     channels: Array<Omit<AiChannel, 'apiKey' | 'headers' | 'concurrency'> & { apiKey?: string; headers?: Record<string, string>; concurrency?: number | null }>;
   },
 ) {
+  // 模型列表只提供候选，不能根据旧配置推断最终提交的名称是否为手填。
+  const ids = new Set(next.channels.map((ch) => ch.id));
+  const channelId = ids.size ? next.channelId : '';
+  const model = ids.size ? next.model.trim() : '';
+  if (ids.size && !ids.has(channelId)) throw new ActionError(L('请选择默认渠道', 'Choose a default channel'));
+  if (ids.size && !model) throw new ActionError(L('请选择默认模型', 'Choose a default model'));
+
+  function secondary(id: string | null, name: string | null) {
+    // 失效引用的模型不能直接交给默认渠道调用。
+    if (!ids.size || (id && !ids.has(id))) return { id: null, model: null };
+    const selected = name?.trim() || null;
+    if (id && id !== channelId && !selected) {
+      throw new ActionError(L('请为单独指定的渠道选择模型', 'Choose a model for each separate channel'));
+    }
+    return { id: id || null, model: selected };
+  }
+
+  const assistant = secondary(next.assistantChannelId, next.assistantModel);
+  const translate = secondary(next.translateChannelId, next.translateModel);
   const current = await getAiSettings();
   const channels: StoredChannel[] = next.channels.map(({ apiKey, headers, ...ch }) => {
     const existing = current.channels.find((c) => c.id === ch.id);
@@ -214,7 +237,16 @@ export async function saveAiSettings(
       ...(Object.keys(mergedHeaders).length ? { headersEnc: encryptSecret(JSON.stringify(mergedHeaders)) } : {}),
     };
   });
-  const value = { ...next, channels };
+  const value = {
+    ...next,
+    channels,
+    channelId,
+    model,
+    assistantChannelId: assistant.id,
+    assistantModel: assistant.model,
+    translateChannelId: translate.id,
+    translateModel: translate.model,
+  };
   await db
     .insert(settings)
     .values({ key: 'ai', value })
@@ -225,8 +257,16 @@ export async function saveAiSettings(
 
 /** 只改自动分析的开关和范围，渠道、模型和 Key 保持不变 */
 export async function saveAnalysisSettings(next: Pick<AiSettings, 'analysisEnabled' | 'accountIds'>) {
-  const cur = await getAiSettings();
-  return saveAiSettings({ ...cur, ...next, channels: cur.channels.map(({ apiKey: _k, headers: _h, ...ch }) => ch) });
+  const patch = { analysisEnabled: next.analysisEnabled, accountIds: next.accountIds };
+  await db
+    .insert(settings)
+    .values({ key: 'ai', value: { channels: [], ...patch } })
+    .onConflictDoUpdate({
+      target: settings.key,
+      set: { value: sql`${settings.value} || ${JSON.stringify(patch)}::jsonb`, updatedAt: new Date() },
+    });
+  cached = null;
+  return getAiSettings();
 }
 
 function resolve(s: AiSettings, channelId: string | null, model: string, effort: Effort): AiConfig {
@@ -263,6 +303,14 @@ export async function getAiConfig(): Promise<AiConfig> {
   return resolve(s, s.channelId, s.model, s.effort);
 }
 
+// 旧配置可能引用已经删除的渠道，或给独立渠道留了空模型。回退时渠道和模型必须一起切换。
+function resolveSecondary(s: AiSettings, id: string | null, model: string | null) {
+  if (!id || id === s.channelId) return resolve(s, s.channelId, model || s.model, s.effort);
+  const channel = s.channels.find((ch) => ch.id === id);
+  const selected = model || channel?.models[0];
+  return channel && selected ? resolve(s, id, selected, s.effort) : resolve(s, s.channelId, s.model, s.effort);
+}
+
 export type AssistantOverride = { channelId?: string; model?: string; effort?: Effort };
 
 /**
@@ -274,19 +322,18 @@ export async function getAssistantAiConfig(override: AssistantOverride = {}) {
   if (override.model) {
     const picked = s.channels.find((c) => c.id === override.channelId);
     if (!picked) throw new AiError(t().ai.errors.channelMissing);
-    return { ...resolve(s, picked.id, override.model, s.effort), effort: override.effort ?? s.assistantEffort };
+    // 对话框只能临时选择列表项，旧缓存里的选项移除后使用当前助手配置。
+    if (picked.models.includes(override.model)) {
+      return { ...resolve(s, picked.id, override.model, s.effort), effort: override.effort ?? s.assistantEffort };
+    }
   }
-  const ch = s.assistantChannelId && s.assistantChannelId !== s.channelId ? s.channels.find((c) => c.id === s.assistantChannelId) : undefined;
-  const model = s.assistantModel || (ch ? (ch.models[0] ?? s.model) : s.model);
-  return { ...resolve(s, ch?.id ?? s.channelId, model, s.effort), effort: override.effort ?? s.assistantEffort };
+  return { ...resolveSecondary(s, s.assistantChannelId, s.assistantModel), effort: override.effort ?? s.assistantEffort };
 }
 
-/** 翻译用的配置：和助手一样可以单独选渠道和模型，换了渠道又没选模型时用那个渠道的第一个模型 */
+/** 翻译和助手使用相同的渠道、模型回退规则。 */
 export async function getTranslateAiConfig() {
   const s = await getAiSettings();
-  const ch = s.translateChannelId && s.translateChannelId !== s.channelId ? s.channels.find((c) => c.id === s.translateChannelId) : undefined;
-  const model = s.translateModel || (ch ? (ch.models[0] ?? s.model) : s.model);
-  return { ...resolve(s, ch?.id ?? s.channelId, model, s.effort), language: s.translateLanguage };
+  return { ...resolveSecondary(s, s.translateChannelId, s.translateModel), language: s.translateLanguage };
 }
 
 export function publicAiSettings(s: AiSettings) {
@@ -393,12 +440,37 @@ const classifySystem = () => prompt('classify', { categories: categoryLines() })
 
 const MAX_BODY_CHARS = 20_000;
 
-/** 中和邮件内容里伪造的分界标签，防止正文或主题闭合 </email_body> 或冒充 <security_facts> */
+/** 中和邮件内容里伪造的分界标签，防止正文或主题闭合 </email_body> 或冒充 <security_facts>、<analysis_time> */
 export function neutralizePromptTags(text: string): string {
-  return text.replace(/<(?=\/?(?:security_facts|email_body))/gi, '‹');
+  return text.replace(/<(?=\/?(?:security_facts|email_body|analysis_time))/gi, '‹');
 }
 
-export function describeEmail(m: Message, accountEmail: string, securityFacts?: string | null) {
+/** 服务器时区的时间，带 UTC 偏移（如 2026-01-02 09:30 GMT+08:00），模型不用自己换算 */
+function promptTime(d: Date) {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'longOffset',
+  }).format(d);
+}
+
+/** 邮件发出多久了。直接算好给模型：小模型自己算时间差容易出错，会把刚到的验证邮件当成过期 */
+function elapsed(from: Date, to: Date) {
+  const minutes = Math.max(0, Math.floor((to.getTime() - from.getTime()) / 60_000));
+  if (minutes < 60) return `${minutes} 分钟`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`;
+  return `${Math.floor(minutes / 1440)} 天`;
+}
+
+/**
+ * 发给模型的邮件内容。analyzedAt：分析邮件时传入当前时间，用来判断事项是否已经过期；
+ * 放在这里而不是系统提示里，系统提示保持不变才能命中提示缓存
+ */
+export function describeEmail(m: Message, accountEmail: string, securityFacts?: string | null, analyzedAt?: Date) {
   const fmt = (a: { name?: string; address?: string }) => (a.name ? `${a.name} <${a.address}>` : (a.address ?? ''));
   const rawBody = m.textBody ?? '';
   const body = neutralizePromptTags(
@@ -406,13 +478,14 @@ export function describeEmail(m: Message, accountEmail: string, securityFacts?: 
   );
   const files = m.attachments.filter((a) => !a.inline).map((a) => neutralizePromptTags(a.filename ?? '未命名'));
   return [
-    // 可信的系统安全事实放在攻击者可控的邮件头和正文之前
+    // 系统提供的可信内容放在攻击者可控的邮件头和正文之前
+    ...(analyzedAt ? ['<analysis_time>', `当前时间：${promptTime(analyzedAt)}`, `时区：${TZ}`, `距邮件发送：${elapsed(m.date, analyzedAt)}`, '</analysis_time>', ''] : []),
     ...(securityFacts ? ['<security_facts>', neutralizePromptTags(securityFacts), '</security_facts>', ''] : []),
     `收件邮箱：${accountEmail}`,
     `发件人：${neutralizePromptTags(fmt({ name: m.fromName ?? undefined, address: m.fromAddress ?? undefined }))}`,
     `收件人：${neutralizePromptTags(m.to.map(fmt).join(', '))}`,
     ...(m.cc.length ? [`抄送：${neutralizePromptTags(m.cc.map(fmt).join(', '))}`] : []),
-    `日期：${m.date.toISOString()}`,
+    `日期：${promptTime(m.date)}`,
     `主题：${neutralizePromptTags(m.subject)}`,
     ...(files.length ? [`附件：${files.join('、')}`] : []),
     '',
@@ -481,14 +554,14 @@ export function channelHeaders(c: ClientTarget, session = 'default'): Record<str
   };
 }
 
-export function anthropicClient(c: ClientTarget, opts: Pick<ClientOpts, 'session'> = {}) {
+export function anthropicClient(c: ClientTarget, opts: Pick<ClientOpts, 'session' | 'maxRetries'> = {}) {
   if (!c.apiKey) throw new AiError(t().ai.errors.noApiKey);
   const headers = channelHeaders(c, opts.session);
   return new Anthropic({
     apiKey: c.apiKey,
     baseURL: c.baseUrl || undefined,
     timeout: 120_000,
-    maxRetries: 2,
+    maxRetries: opts.maxRetries ?? 2,
     ...(Object.keys(headers).length ? { defaultHeaders: headers } : {}),
   });
 }
@@ -545,8 +618,8 @@ async function classifyWithAnthropic(c: AiConfig, content: string, purpose: AiPu
   const keys = labels.map((l) => labelKey(l.id));
   const withLabels = keys.length ? InsightSchema.extend({ labels: z.array(z.enum(keys as [string, ...string[]])) }) : InsightSchema;
   const schema = phishing ? withLabels.extend({ phishing: PhishingSchema }) : withLabels;
-  return trackAi(c, purpose, async (usage) => {
-    const client = anthropicClient(c, { session: purpose });
+  return trackAi(c, purpose, async (usage, maxRetries) => {
+    const client = anthropicClient(c, { session: purpose, maxRetries });
     let res;
     try {
       res = await client.beta.messages.parse({
@@ -574,8 +647,8 @@ async function classifyWithAnthropic(c: AiConfig, content: string, purpose: AiPu
 
 /** OpenAI 兼容接口（DeepSeek、通义千问、Kimi、本地 Ollama 等）：用 JSON 模式输出，再用同一个 schema 校验 */
 async function chatCompletions(c: AiConfig, system: string, user: string, json: boolean, purpose: AiPurpose): Promise<string> {
-  const client = openaiClient(c, { session: purpose });
-  return trackAi(c, purpose, async (usage) => {
+  return trackAi(c, purpose, async (usage, maxRetries) => {
+    const client = openaiClient(c, { session: purpose, maxRetries });
     let res: OpenAI.Chat.Completions.ChatCompletion;
     try {
       res = await client.chat.completions.create({
@@ -598,8 +671,8 @@ async function chatCompletions(c: AiConfig, system: string, user: string, json: 
 
 /** OpenAI Responses API（POST {baseUrl}/responses）：非流式单轮文本或 JSON 输出 */
 async function openaiResponses(c: AiConfig, system: string, user: string, json: boolean, purpose: AiPurpose): Promise<string> {
-  const client = openaiClient(c, { session: purpose });
-  return trackAi(c, purpose, async (usage) => {
+  return trackAi(c, purpose, async (usage, maxRetries) => {
+    const client = openaiClient(c, { session: purpose, maxRetries });
     let res: OpenAI.Responses.Response;
     try {
       res = await client.responses.create({
@@ -692,7 +765,7 @@ export async function classifyMessage(
   const c = config ?? (await getAiConfig());
   const account = await db.query.accounts.findFirst({ where: eq(accounts.id, m.accountId) });
   const facts = opts.securityFacts ?? null;
-  const content = describeEmail(m, account?.email ?? '', facts);
+  const content = describeEmail(m, account?.email ?? '', facts, new Date());
   const out =
     c.provider === 'anthropic'
       ? await classifyWithAnthropic(c, content, 'classify', labels, !!facts)
@@ -706,8 +779,8 @@ export async function generateText(system: string, user: string, opts: { purpose
   if (!c.enabled) throw new AiError(t().ai.errors.disabled);
   if (c.provider !== 'anthropic') return (await openaiText(c, system, user, false, opts.purpose)).trim();
 
-  return trackAi(c, opts.purpose, async (usage) => {
-    const client = anthropicClient(c, { session: opts.purpose });
+  return trackAi(c, opts.purpose, async (usage, maxRetries) => {
+    const client = anthropicClient(c, { session: opts.purpose, maxRetries });
     let res;
     try {
       res = await client.beta.messages.create({
@@ -721,7 +794,6 @@ export async function generateText(system: string, user: string, opts: { purpose
     } catch (err) {
       mapAnthropicError(err);
     }
-    setAnthropicUsage(usage, res.usage);
     setAnthropicUsage(usage, res.usage);
     if (res.stop_reason === 'refusal') throw new AiError(t().ai.errors.refused);
     const text = res.content
@@ -745,6 +817,8 @@ export async function draftReplyBody(m: Message, instruction: string): Promise<s
 
 /** 用一封虚构邮件测试配置是否可用 */
 export async function testAiConfig(c: AiConfig) {
+  const now = new Date();
+  const due = new Intl.DateTimeFormat('sv-SE', { timeZone: TZ }).format(new Date(now.getTime() + 10 * 86400_000));
   const sample = {
     accountId: 0,
     fromName: '招商银行',
@@ -752,12 +826,12 @@ export async function testAiConfig(c: AiConfig) {
     to: [{ address: 'me@example.com' }],
     cc: [],
     subject: '您的信用卡账单已出',
-    date: new Date(),
+    date: now,
     attachments: [],
-    textBody: '尊敬的客户：您本期信用卡账单金额为 ¥3,280.50，最后还款日为 2026-11-25，请按时还款。如需验证请输入动态码 482913。',
+    textBody: `尊敬的客户：您本期信用卡账单金额为 ¥3,280.50，最后还款日为 ${due}，请按时还款。如需验证请输入动态码 482913。`,
   } as unknown as Message;
   const started = Date.now();
-  const content = describeEmail(sample, 'me@example.com');
+  const content = describeEmail(sample, 'me@example.com', null, now);
   const out = c.provider === 'anthropic' ? await classifyWithAnthropic(c, content, 'test', [], false) : await classifyWithOpenAI(c, content, 'test', [], false);
   return { ms: Date.now() - started, insight: toInsight(out, c.model) };
 }
@@ -793,8 +867,8 @@ export async function generateJson<T>(
     return parsed.data;
   }
 
-  return trackAi(c, opts.purpose, async (usage) => {
-    const client = anthropicClient(c, { session: opts.purpose });
+  return trackAi(c, opts.purpose, async (usage, maxRetries) => {
+    const client = anthropicClient(c, { session: opts.purpose, maxRetries });
     let res;
     try {
       res = await client.beta.messages.parse({
@@ -808,6 +882,7 @@ export async function generateJson<T>(
     } catch (err) {
       mapAnthropicError(err);
     }
+    setAnthropicUsage(usage, res.usage);
     if (res.stop_reason === 'refusal') throw new AiError(t().ai.errors.refused);
     if (res.stop_reason === 'max_tokens') throw new AiError(t().ai.errors.truncated);
     if (!res.parsed_output) throw new AiError(t().ai.errors.unparsable);

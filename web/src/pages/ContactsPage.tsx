@@ -1,14 +1,17 @@
 import { EditOutlined, PlusOutlined } from '@ant-design/icons';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Flex, Input, Popover, Segmented, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { App, Button, Flex, Input, Popover, Segmented, Skeleton, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { api, type ContactRow, type IgnoredSender } from '../api';
+import { EmptyBlock } from '../components/EmptyBlock';
 import { SenderAvatar } from '../components/SenderAvatar';
 import { TableFill } from '../components/TableFill';
 import { DEFAULT_PAGE_SIZE, Paging } from '../components/Paging';
+import { useIsMobile, useIsTablet } from '../hooks/viewport';
 import { fromNow, fullDate } from '../lib/format';
 import { t } from '../i18n';
+import { Tooltip } from '../components/Tooltip';
 
 type Filter = 'all' | 'ignored';
 type Sort = 'count' | 'recent';
@@ -29,6 +32,8 @@ export function ContactsPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { message } = App.useApp();
+  const isMobile = useIsMobile();
+  const isTablet = useIsTablet();
   const [input, setInput] = useState('');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
@@ -79,16 +84,18 @@ export function ContactsPage() {
   });
   const busy = add.isPending || remove.isPending;
 
+  const emptyText = search ? t.people.noMatch : filter === 'ignored' ? t.people.noIgnored : t.people.noContacts;
+
   return (
-    <div style={{ padding: 24, height: '100%', overflow: 'auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 16 }}>
-      <Flex align="center" justify="space-between" gap={16} wrap>
-        <div>
+    <div className="page-pad contacts-page">
+      <Flex align="center" justify="space-between" gap={16} wrap className="contacts-head">
+        <div style={{ minWidth: 0, flex: '1 1 200px' }}>
           <Typography.Title level={4} style={{ margin: 0 }}>
             {t.people.contactsTitle}
           </Typography.Title>
           <Typography.Text type="secondary">{t.people.contactsDesc}</Typography.Text>
         </div>
-        <Flex gap={8} wrap>
+        <div className="filter-bar contacts-filters">
           <Input.Search allowClear placeholder={t.people.searchContacts} value={input} onChange={(e) => setInput(e.target.value)} style={{ width: 220 }} />
           <Segmented<Filter>
             value={filter}
@@ -106,18 +113,20 @@ export function ContactsPage() {
               { value: 'recent', label: t.people.byRecent },
             ]}
           />
-        </Flex>
+        </div>
       </Flex>
 
-      <Flex align="center" gap={8} wrap>
+      <Flex align="center" gap={8} wrap className="contacts-ignore-bar">
         <Typography.Text type="secondary">{t.people.ignoreList}</Typography.Text>
         {(ignored.data ?? []).map((r) => (
           <Tag key={r.pattern} closable onClose={(e) => (e.preventDefault(), remove.mutate(r.pattern))} style={{ marginInlineEnd: 0 }}>
-            {r.pattern}
+            <span className="contacts-ignore-pattern" title={r.pattern}>
+              {r.pattern}
+            </span>
           </Tag>
         ))}
         {ignored.data?.length === 0 && <Typography.Text type="secondary">{t.people.ignoreEmpty}</Typography.Text>}
-        <Space.Compact size="small">
+        <Space.Compact size={isMobile ? 'middle' : 'small'} className="contacts-ignore-add">
           <Input
             placeholder={t.people.ignorePlaceholder}
             value={adding}
@@ -131,31 +140,27 @@ export function ContactsPage() {
         </Space.Compact>
       </Flex>
 
-      <TableFill>
-        {(y) => (
-          <Table<ContactRow>
-            // 只渲染看得见的行，行多时切换页面不卡
-            virtual
-            rowKey="address"
-            bordered
-            loading={list.isPending}
-            dataSource={list.data?.items}
-            pagination={false}
-            scroll={{ x: 760, y }}
-            locale={{ emptyText: search ? t.people.noMatch : filter === 'ignored' ? t.people.noIgnored : t.people.noContacts }}
-            onRow={(r) => ({
-              style: { cursor: 'pointer' },
-              onClick: () => navigate(`/mail?view=all&q=${encodeURIComponent(`from:${r.address}`)}`),
-            })}
-            columns={[
-              {
-                title: t.people.contact,
-                render: (_, r) => (
-                  <Flex align="center" gap={10} style={{ minWidth: 0 }}>
-                    <SenderAvatar address={r.address} name={r.name || r.address} size={32} />
-                    <div style={{ minWidth: 0 }}>
-                      <Flex align="center" gap={4} className="contact-name-line">
-                        <Typography.Text strong ellipsis>
+      {isMobile ? (
+        list.isPending && !list.data ? (
+          <Skeleton active paragraph={{ rows: 4 }} />
+        ) : !list.data?.items.length ? (
+          <EmptyBlock description={emptyText} />
+        ) : (
+          <div className="core-card-list contacts-mobile-list" style={{ opacity: list.isPlaceholderData && list.isFetching ? 0.6 : 1 }}>
+            {list.data.items.map((r) => {
+              const p = matchedPattern(r.address, patterns);
+              const byDomain = !!p && p !== r.address;
+              return (
+                <article
+                  key={r.address}
+                  className="core-card contact-card"
+                  onClick={() => navigate(`/mail?view=all&q=${encodeURIComponent(`from:${r.address}`)}`)}
+                >
+                  <Flex align="flex-start" gap={10} style={{ minWidth: 0 }}>
+                    <SenderAvatar address={r.address} name={r.name || r.address} size={36} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <Flex align="center" gap={4} className="contact-name-line" style={{ minWidth: 0 }}>
+                        <Typography.Text strong ellipsis style={{ minWidth: 0 }}>
                           {r.alias || r.name || r.address.split('@')[0]}
                         </Typography.Text>
                         <AliasEditor row={r} />
@@ -165,50 +170,129 @@ export function ContactsPage() {
                       </Typography.Text>
                     </div>
                   </Flex>
-                ),
-              },
-              { title: t.people.received, dataIndex: 'received', width: 90, align: 'right', render: (n: number) => (n ? t.people.emails(n) : '-') },
-              { title: t.people.sent, dataIndex: 'sent', width: 90, align: 'right', render: (n: number) => (n ? t.people.emails(n) : '-') },
-              {
-                title: t.people.lastContact,
-                dataIndex: 'lastDate',
-                width: 120,
-                render: (d: string | null) =>
-                  d ? (
-                    <Tooltip title={fullDate(d)}>
-                      <span style={{ whiteSpace: 'nowrap' }}>{fromNow(d)}</span>
-                    </Tooltip>
-                  ) : (
-                    '-'
-                  ),
-              },
-              {
-                title: t.people.noAnalysis,
-                width: 90,
-                align: 'center',
-                fixed: 'right',
-                render: (_, r) => {
-                  const p = matchedPattern(r.address, patterns);
-                  // 通过整个域名忽略的，要去忽略名单里移除域名
-                  const byDomain = !!p && p !== r.address;
-                  return (
-                    <span onClick={(e) => e.stopPropagation()}>
-                      <Tooltip title={byDomain ? t.people.domainIgnored(p) : undefined}>
-                        <Switch
-                          size="small"
-                          checked={!!p || r.ignored}
-                          disabled={byDomain || busy}
-                          onChange={(on) => (on ? add.mutate(r.address) : remove.mutate(r.address))}
-                        />
-                      </Tooltip>
+                  <div className="core-card-stats">
+                    <span>
+                      {t.people.received} <b>{r.received ? t.people.emails(r.received) : '-'}</b>
                     </span>
-                  );
+                    <span>
+                      {t.people.sent} <b>{r.sent ? t.people.emails(r.sent) : '-'}</b>
+                    </span>
+                    <span>
+                      {t.people.lastContact}{' '}
+                      <b>
+                        {r.lastDate ? (
+                          <Tooltip title={fullDate(r.lastDate)}>
+                            <span>{fromNow(r.lastDate)}</span>
+                          </Tooltip>
+                        ) : (
+                          '-'
+                        )}
+                      </b>
+                    </span>
+                  </div>
+                  <div className="core-card-actions contact-card-actions" onClick={(e) => e.stopPropagation()}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <Typography.Text type="secondary" style={{ fontSize: 13 }}>
+                        {t.people.noAnalysis}
+                      </Typography.Text>
+                      {byDomain && (
+                        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 11 }}>
+                          {t.people.domainIgnored(p)}
+                        </Typography.Text>
+                      )}
+                    </div>
+                    <Switch
+                      checked={!!p || r.ignored}
+                      disabled={byDomain || busy}
+                      aria-label={t.people.noAnalysis}
+                      onChange={(on) => (on ? add.mutate(r.address) : remove.mutate(r.address))}
+                    />
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )
+      ) : (
+        <TableFill>
+          {(y) => (
+            <Table<ContactRow>
+              // 只渲染看得见的行，行多时切换页面不卡
+              virtual
+              rowKey="address"
+              bordered
+              loading={list.isPending}
+              dataSource={list.data?.items}
+              pagination={false}
+              scroll={{ x: isTablet ? 600 : 760, y }}
+              locale={{ emptyText }}
+              onRow={(r) => ({
+                style: { cursor: 'pointer' },
+                onClick: () => navigate(`/mail?view=all&q=${encodeURIComponent(`from:${r.address}`)}`),
+              })}
+              columns={[
+                {
+                  title: t.people.contact,
+                  render: (_, r) => (
+                    <Flex align="center" gap={10} style={{ minWidth: 0 }}>
+                      <SenderAvatar address={r.address} name={r.name || r.address} size={32} />
+                      <div style={{ minWidth: 0 }}>
+                        <Flex align="center" gap={4} className="contact-name-line">
+                          <Typography.Text strong ellipsis>
+                            {r.alias || r.name || r.address.split('@')[0]}
+                          </Typography.Text>
+                          <AliasEditor row={r} />
+                        </Flex>
+                        <Typography.Text type="secondary" ellipsis style={{ display: 'block', fontSize: 12 }}>
+                          {r.alias && r.name ? `${r.name} · ${r.address}` : r.address}
+                        </Typography.Text>
+                      </div>
+                    </Flex>
+                  ),
                 },
-              },
-            ]}
-          />
-        )}
-      </TableFill>
+                { title: t.people.received, dataIndex: 'received', width: isTablet ? 82 : 90, align: 'right', render: (n: number) => (n ? t.people.emails(n) : '-') },
+                { title: t.people.sent, dataIndex: 'sent', width: isTablet ? 70 : 90, align: 'right', render: (n: number) => (n ? t.people.emails(n) : '-') },
+                {
+                  title: t.people.lastContact,
+                  dataIndex: 'lastDate',
+                  width: isTablet ? 104 : 120,
+                  render: (d: string | null) =>
+                    d ? (
+                      <Tooltip title={fullDate(d)}>
+                        <span style={{ whiteSpace: 'nowrap' }}>{fromNow(d)}</span>
+                      </Tooltip>
+                    ) : (
+                      '-'
+                    ),
+                },
+                {
+                  title: t.people.noAnalysis,
+                  width: isTablet ? 96 : 90,
+                  align: 'center',
+                  fixed: isTablet ? undefined : 'right',
+                  render: (_, r) => {
+                    const p = matchedPattern(r.address, patterns);
+                    // 通过整个域名忽略的，要去忽略名单里移除域名
+                    const byDomain = !!p && p !== r.address;
+                    return (
+                      <span onClick={(e) => e.stopPropagation()}>
+                        <Tooltip title={byDomain ? t.people.domainIgnored(p) : undefined}>
+                          <Switch
+                            size="small"
+                            checked={!!p || r.ignored}
+                            disabled={byDomain || busy}
+                            onChange={(on) => (on ? add.mutate(r.address) : remove.mutate(r.address))}
+                          />
+                        </Tooltip>
+                      </span>
+                    );
+                  },
+                },
+              ]}
+            />
+          )}
+        </TableFill>
+      )}
       <Paging
         page={page}
         pageSize={pageSize}
@@ -253,7 +337,7 @@ function AliasEditor({ row }: { row: ContactRow }) {
         trigger="click"
         title={t.people.aliasTitle}
         content={
-          <div style={{ width: 260 }}>
+          <div style={{ width: 'min(260px, calc(100vw - 48px))' }}>
             <Input
               autoFocus
               maxLength={100}
@@ -266,7 +350,7 @@ function AliasEditor({ row }: { row: ContactRow }) {
             <Typography.Paragraph type="secondary" style={{ margin: '8px 0', fontSize: 12 }}>
               {t.people.aliasHint}
             </Typography.Paragraph>
-            <Flex justify="end" gap={8}>
+            <Flex justify="end" gap={8} wrap className="contact-alias-actions">
               {row.alias && (
                 <Button size="small" type="text" danger onClick={() => void save('')} disabled={saving} style={{ marginInlineEnd: 'auto' }}>
                   {t.people.aliasClear}

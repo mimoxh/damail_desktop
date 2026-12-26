@@ -17,6 +17,7 @@ import {
   startLabelSuggestions,
   updateLabel,
 } from '../services/labels.js';
+import { checkAiBudget } from '../services/ai-budget.js';
 import { listPrompts } from '../services/catalog.js';
 
 const id = (v: string) => z.coerce.number().int().positive().parse(v);
@@ -47,11 +48,15 @@ export const labelAdminRoutes = new Hono<AppEnv>()
   })
   .post('/labels/:id/backfill', async (c) => {
     const { days } = z.object({ days: z.number().int().min(1).max(365).default(30) }).parse(await c.req.json().catch(() => ({})));
-    return c.json(await backfillLabel(id(c.req.param('id')), days));
+    const confirmed = c.req.header('X-DaMail-AI-Budget') === 'confirm';
+    await checkAiBudget(confirmed);
+    return c.json(await backfillLabel(id(c.req.param('id')), days, confirmed));
   })
   .get('/label-suggestions', async (c) => c.json(await listSuggestions(c.var.auth.scope)))
   .post('/label-suggestions/run', async (c) => {
-    const res = await startLabelSuggestions();
+    const confirmed = c.req.header('X-DaMail-AI-Budget') === 'confirm';
+    await checkAiBudget(confirmed);
+    const res = await startLabelSuggestions(confirmed);
     audit(actorOf(c.var.auth), 'label.suggest', {});
     return c.json(res, 202);
   })

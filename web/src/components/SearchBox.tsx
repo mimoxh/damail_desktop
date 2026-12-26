@@ -1,9 +1,10 @@
 import { BulbOutlined, ClockCircleOutlined, CloseOutlined, QuestionCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Button, Flex, Input, Popover, Tag, Tooltip, Typography, type InputRef } from 'antd';
+import { Button, Flex, Input, Popover, Tag, Typography, type InputRef } from 'antd';
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { api, type Address } from '../api';
 import { useAccounts, useFolders, useLabels } from '../hooks/data';
+import { useIsCoarsePointer, useIsMobile } from '../hooks/viewport';
 import { t, useLocale } from '../i18n';
 import { folderLabel } from '../lib/format';
 import {
@@ -33,6 +34,7 @@ import {
 import { CATEGORY_META, PRIORITY_META } from './Insight';
 import { labelName } from './Labels';
 import { SenderAvatar } from './SenderAvatar';
+import { Tooltip } from './Tooltip';
 
 /** 快捷筛选：点一下加上或去掉这个条件并立即搜索 */
 const QUICK = ['is:unread', 'is:starred', 'has:attachment', 'is:needs-reply', 'after:today', 'after:7d', 'after:30d'];
@@ -93,26 +95,46 @@ const dot = (color: string) => <span className="search-dot" style={{ background:
 /** 语法速查：每一项点一下插入到光标处 */
 function SearchHelp({ onInsert }: { onInsert: (insert: string) => void }) {
   const s = t.mail.search;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [hasMore, setHasMore] = useState(false);
+
+  const syncScrollCue = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setHasMore(el.scrollHeight - el.scrollTop - el.clientHeight > 6);
+  };
+
+  useLayoutEffect(() => {
+    syncScrollCue();
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncScrollCue);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [s]);
+
   return (
-    <div className="search-help">
-      <div className="search-help-grid">
-        {s.help.map((g) => (
-          <div key={g.title}>
-            <div className="search-group-title">{g.title}</div>
-            {g.items.map((it) => (
-              <button key={it.insert} type="button" className="search-help-item" onClick={() => onInsert(it.insert)}>
-                <Typography.Text code>{it.label ?? it.insert}</Typography.Text>
-                {it.desc && <span className="search-item-desc">{it.desc}</span>}
-              </button>
-            ))}
-          </div>
-        ))}
+    <div className={`search-help-wrap${hasMore ? ' has-more' : ''}`}>
+      <div ref={scrollRef} className="search-help" onScroll={syncScrollCue}>
+        <div className="search-help-grid">
+          {s.help.map((g) => (
+            <div key={g.title}>
+              <div className="search-group-title">{g.title}</div>
+              {g.items.map((it) => (
+                <button key={it.insert} type="button" className="search-help-item" onClick={() => onInsert(it.insert)}>
+                  <Typography.Text code>{it.label ?? it.insert}</Typography.Text>
+                  {it.desc && <span className="search-item-desc">{it.desc}</span>}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+        <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 8 }}>
+          {s.alt}
+          <br />
+          {s.quoteTip}
+        </Typography.Text>
       </div>
-      <Typography.Text type="secondary" style={{ display: 'block', fontSize: 12, marginTop: 8 }}>
-        {s.alt}
-        <br />
-        {s.quoteTip}
-      </Typography.Text>
     </div>
   );
 }
@@ -133,6 +155,8 @@ type Props = {
  */
 export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
   const lang = searchLang(useLocale());
+  const isMobile = useIsMobile();
+  const isCoarsePointer = useIsCoarsePointer();
   const s = t.mail.search;
   const accounts = useAccounts();
   const folders = useFolders();
@@ -443,7 +467,10 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
 
   let index = 0;
   return (
-    <div className="mail-search-box" style={{ flex: 1, minWidth: 0, maxWidth: 600, marginLeft: 'auto', position: 'relative' }}>
+    <div
+      className={`mail-search-box${isMobile ? ' is-mobile' : ''}${isCoarsePointer ? ' is-coarse' : ''}`}
+      style={{ flex: narrow ? '1 1 170px' : 1, minWidth: 0, maxWidth: isMobile ? 'none' : 600, marginLeft: isMobile ? 0 : 'auto', position: 'relative' }}
+    >
       <Input
         ref={ref}
         className="mail-search"
@@ -535,7 +562,7 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
               {g.hint && <div className="search-hint">{g.hint}</div>}
             </div>
           ))}
-          {!narrow && (
+          {!narrow && !isCoarsePointer && (
             <div className="search-footer">
               <span>
                 <kbd>↑</kbd>

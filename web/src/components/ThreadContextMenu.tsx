@@ -21,7 +21,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { App, theme, type MenuProps } from 'antd';
 import dayjs from 'dayjs';
 import { useNavigate } from 'react-router';
-import { api, withCopies, type ThreadBatchAction, type ThreadSummary } from '../api';
+import { api, withCopies, type ThreadBatchAction } from '../api';
+import type { MailRow } from '../lib/mailLayout';
 import { useLabels } from '../hooks/data';
 import { t } from '../i18n';
 import { formatSendAt } from '../lib/format';
@@ -29,7 +30,7 @@ import { useCompose } from './Compose';
 import { ContextMenu } from './ContextMenu';
 import { labelName } from './Labels';
 
-export type ThreadMenuTarget = { x: number; y: number; threads: ThreadSummary[]; multi: boolean };
+export type ThreadMenuTarget = { x: number; y: number; threads: MailRow[]; multi: boolean };
 
 const FOLLOW_UP_PRESETS = ['1', '3', '7'] as const;
 
@@ -39,18 +40,20 @@ const FOLLOW_UP_PRESETS = ['1', '3', '7'] as const;
  */
 export function ThreadContextMenu({
   target,
+  single,
   inTrash,
-  inJunk,
+  toInbox,
   onClose,
   onOpen,
   runBatch,
 }: {
   target: ThreadMenuTarget | null;
+  single: boolean;
   inTrash?: boolean;
-  inJunk?: boolean;
+  toInbox?: boolean;
   onClose: () => void;
-  onOpen: (threadId: string) => void;
-  runBatch: (action: ThreadBatchAction, threadIds: string[]) => void;
+  onOpen: (row: MailRow) => void;
+  runBatch: (action: ThreadBatchAction, rows: MailRow[]) => void;
 }) {
   const { token } = theme.useToken();
   const { message } = App.useApp();
@@ -61,7 +64,7 @@ export function ThreadContextMenu({
   if (!target) return null;
 
   const { threads, multi } = target;
-  const ids = threads.map((x) => x.threadId);
+  const wording = single ? t.threads.individual : t.threads;
   const one = threads[0]!;
   const anyUnread = threads.some((x) => x.unread);
   const anyUnstarred = threads.some((x) => !x.flagged);
@@ -89,7 +92,7 @@ export function ThreadContextMenu({
   const followUpActive = waiting?.followUp?.status === 'open' || waiting?.followUp?.status === 'due';
 
   const items: MenuProps['items'] = [
-    ...(multi ? [{ key: 'title', type: 'group' as const, label: t.threads.selected(threads.length) }] : []),
+    ...(multi ? [{ key: 'title', type: 'group' as const, label: wording.selected(threads.length) }] : []),
     ...(!multi
       ? [
           { key: 'open', label: t.threads.ctx.open, icon: <FolderOpenOutlined /> },
@@ -134,7 +137,7 @@ export function ThreadContextMenu({
         ]
       : []),
     { type: 'divider' },
-    inJunk
+    toInbox
       ? { key: 'inbox', label: t.threads.moveToInbox, icon: <InboxOutlined /> }
       : { key: 'archive', label: t.threads.archive, icon: <ContainerOutlined /> },
     inTrash
@@ -147,8 +150,13 @@ export function ThreadContextMenu({
     if (!l) return;
     const has = threads.every((x) => x.labels.some((b) => b.id === id));
     try {
-      await api('/api/v1/threads/labels', { method: 'POST', body: { threadIds: withCopies(threads), ...(has ? { remove: [id] } : { add: [id] }) } });
-      message.success(has ? t.threads.ctx.labelRemoved(labelName(l), ids.length) : t.threads.ctx.labelAdded(labelName(l), ids.length));
+      const change = has ? { remove: [id] } : { add: [id] };
+      if (single) {
+        await api('/api/v1/messages/labels', { method: 'POST', body: { ids: threads.map((row) => row.latestMessageId), ...change } });
+      } else {
+        await api('/api/v1/threads/labels', { method: 'POST', body: { threadIds: withCopies(threads), ...change } });
+      }
+      message.success(has ? wording.ctx.labelRemoved(labelName(l), threads.length) : wording.ctx.labelAdded(labelName(l), threads.length));
       await refresh();
     } catch (e) {
       message.error((e as Error).message);
@@ -177,10 +185,10 @@ export function ThreadContextMenu({
   };
 
   const onClick = (key: string) => {
-    if (key === 'open') return onOpen(one.threadId);
+    if (key === 'open') return onOpen(one);
     if (key === 'reply' || key === 'replyAll' || key === 'forward') return compose({ mode: key, sourceMessageId: one.latestMessageId });
     if (['read', 'unread', 'star', 'unstar', 'archive', 'inbox', 'trash', 'delete', 'dismiss_needs_reply', 'restore_needs_reply'].includes(key))
-      return runBatch(key as ThreadBatchAction, ids);
+      return runBatch(key as ThreadBatchAction, threads);
     if (key === 'labels:manage') return navigate('/ai/labels');
     if (key.startsWith('label:')) return void setLabel(Number(key.slice(6)));
     if (key.startsWith('fu:')) return void followUp(key.slice(3));

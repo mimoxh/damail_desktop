@@ -19,6 +19,8 @@ docker compose pull && docker compose up -d
 
 数据库迁移在启动时自动执行。升级前建议先备份数据库。
 
+没有用 Docker 部署的，见[不用 Docker 部署：升级](/zh/docs/manual-install/#升级)。
+
 想固定在某个版本，在 `.env` 里写：
 
 ```ini

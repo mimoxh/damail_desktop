@@ -5,7 +5,7 @@ description: 搭建开发环境、项目结构和测试
 
 ## 环境
 
-需要 Node 22+、pnpm 和 Docker。
+需要 Node 22+、pnpm 和 Docker。pnpm 请使用 `package.json` 里 `packageManager` 写的版本，运行 `corepack enable` 后会自动选择。
 
 ```bash
 git clone https://github.com/gopkg-dev/damail.git && cd damail
@@ -29,7 +29,7 @@ pnpm --filter server exec tsx scripts/seed-greenmail.ts alice@local.test
 
 ```bash
 pnpm typecheck   # 服务端和前端的类型检查
-pnpm test        # 服务端集成测试，使用独立的 damail_test 数据库
+pnpm test        # 网页和服务端测试（服务端使用独立的 damail_test 数据库）
 ```
 
 测试只访问本机数据库，不连真实邮箱、不访问外网、不发信。
@@ -68,7 +68,7 @@ pnpm install
 pnpm dev        # http://localhost:4321/
 ```
 
-首页在 `website/src/pages`，文档在 `website/src/content/docs`（中文在根目录，英文在 `en/`）。推送到 `main` 后由 GitHub Actions 部署到 GitHub Pages。
+首页在 `website/src/pages`，文档在 `website/src/content/docs`（英文在 `docs/`，中文在 `zh/docs/`）。推送到 `main` 后由 GitHub Actions 部署到 GitHub Pages。
 
 ## 提交规范
 

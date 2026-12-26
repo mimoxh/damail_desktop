@@ -1,4 +1,5 @@
 import { AbstractChatProvider, XRequest, type SSEOutput, type TransformMessage, type XRequestOptions } from '@ant-design/x-sdk';
+import { fetchWithBudget } from '../../api';
 import { getLocale, t } from '../../i18n';
 import type { ChatInput, Msg, ServerEvent } from './types';
 
@@ -90,6 +91,7 @@ export function createAssistantProvider(listeners: ProviderListeners) {
   return new AssistantChatProvider({
     request: XRequest<ChatInput, SSEOutput, Msg>(CHAT_URL, {
       manual: true,
+      fetch: fetchWithBudget,
       // Content-Type 由 XRequest 默认带上，这里再写一遍会变成重复的头
       headers: { 'x-damail': '1', 'x-damail-locale': getLocale() },
       credentials: 'same-origin',

@@ -95,7 +95,7 @@ export function AboutPage() {
           {t.about.features.map((f, i) => (
             <div key={f.title} className="about-feature">
               <span className="about-feature-icon">{FEATURE_ICONS[i]}</span>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <div className="pref-title">{f.title}</div>
                 <div className="pref-desc">{f.desc}</div>
               </div>
@@ -113,7 +113,7 @@ export function AboutPage() {
             <div className="pref-title">{AUTHOR.name}</div>
             <div className="pref-desc">{t.about.authorRole}</div>
           </div>
-          <Flex gap={4} wrap justify="flex-end">
+          <Flex gap={4} wrap justify="flex-end" className="about-author-links">
             <Button type="text" icon={<GithubOutlined />} href={authorUrl} target="_blank" rel="noopener noreferrer" title={t.about.viewGithub}>
               {AUTHOR.github}
             </Button>

@@ -1,6 +1,7 @@
 import { and, eq, inArray, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, followUps, messages, type Address, type FollowUp } from '../db/schema.js';
+import { loggableError } from '../lib/db-errors.js';
 import { bus } from '../lib/events.js';
 import { ActionError } from './actions.js';
 import { ownAddresses } from './drafts.js';
@@ -288,7 +289,7 @@ async function tick() {
       body: lines.join('\n'),
       url: appUrl(m ? `/mail?view=waiting&thread=${encodeURIComponent(m.threadId)}` : '/mail?view=waiting'),
       data: { followUpId: f.id, accountId: f.accountId, subject: f.subject, to: f.to },
-    }).catch((err) => console.error('[followups]', err));
+    }).catch((err) => console.error('[followups]', loggableError(err)));
   }
   for (const accountId of new Set([...replied.rows.map((r) => r.account_id), ...due.map((f) => f.accountId)])) {
     bus.publish({ type: 'followups.updated', accountId });
@@ -305,7 +306,7 @@ export function startFollowUps() {
     try {
       await tick();
     } catch (err) {
-      console.warn('[followups]', err);
+      console.warn('[followups]', loggableError(err));
     } finally {
       running = false;
     }

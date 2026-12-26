@@ -23,9 +23,9 @@ const pageUrl = new URL(prefix, Astro.site).href;
 const OG_IMAGE = new URL(`${base}og-image.png`, Astro.site).href;
 
 const INSTALL = 'curl -fsSL https://damail.app/install.sh | sh';
-// 侧边栏图标顺序和真实界面一致：概览 邮件 草稿 订阅 通讯录 | 报告 统计 | 智能 审计 …… 助手 设置
-const RAIL_ICONS: IconName[] = ['home', 'inbox', 'file', 'mega', 'contacts', 'report', 'chart', 'cpu', 'shield', 'chat', 'gear'];
-const VIEW_ICONS: IconName[] = ['inbox', 'star', 'clock', 'mail', 'star', 'send', 'tag'];
+// 侧边栏图标顺序和真实界面一致：概览 邮件 草稿 订阅 通讯录 | 报告 统计 | 智能 安全 通知 审计 …… 助手 设置
+const RAIL_ICONS: IconName[] = ['home', 'inbox', 'file', 'mega', 'contacts', 'report', 'chart', 'cpu', 'shield', 'bell', 'scan', 'chat', 'gear'];
+const VIEW_ICONS: IconName[] = ['inbox', 'star', 'clock', 'mail', 'star', 'send', 'alert', 'tag'];
 // 「AI Agent」区块里列出的客户端
 const AGENT_CLIENTS: [name: string, logo: string][] = [
   ['Claude Duet', 'claude'],
@@ -151,7 +151,7 @@ const GITHUB_PATH =
             <div class="rail">
               <span class="r-logo" set:html={logo} />
               {
-                app.rail.slice(0, 9).map((name, i) => (
+                app.rail.slice(0, 11).map((name, i) => (
                   <>
                     {(i === 5 || i === 7) && <hr />}
                     <span class:list={['r-item', { on: i === 1 }]}>
@@ -163,8 +163,8 @@ const GITHUB_PATH =
                 ))
               }
               <div class="r-bottom">
-                <span class="r-item on"><Icon name="chat" size={17} /><span>{app.rail[9]}</span></span>
-                <span class="r-item"><Icon name="gear" size={17} /><span>{app.rail[10]}</span></span>
+                <span class="r-item on"><Icon name="chat" size={17} /><span>{app.rail[11]}</span></span>
+                <span class="r-item"><Icon name="gear" size={17} /><span>{app.rail[12]}</span></span>
                 <span class="r-av">{app.avatar}</span>
               </div>
             </div>
@@ -486,12 +486,12 @@ const GITHUB_PATH =
         <div class="head"><span class="kick">{t.more.kicker}</span><h2>{t.more.title}</h2></div>
         <div class="more">
           {
-            t.more.items.map(([icon, title, desc, color]) => (
-              <div class={`m-card ${color}`}>
+            t.more.items.map(([icon, title, desc, color, path]) => (
+              <a class={`m-card ${color}`} href={docs(path)}>
                 <span class="m-ico"><Icon name={icon as IconName} size={18} /></span>
                 <b>{title}</b>
                 <span class="m-desc">{desc}</span>
-              </div>
+              </a>
             ))
           }
         </div>

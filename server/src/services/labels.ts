@@ -237,20 +237,19 @@ export async function setMessageLabels(scope: Scope, messageId: number, change: 
   return (await labelsForMessages([messageId])).get(messageId) ?? [];
 }
 
-/** 按会话加、去掉标签（列表右键菜单、多选）：会话里范围内的每封邮件都改，规则同 setMessageLabels */
-export async function setThreadLabels(scope: Scope, threadIds: string[], change: { add?: number[]; remove?: number[] }) {
+/** 列表右键、多选：只改所选邮件，或会话里范围内的每封邮件。 */
+export async function setBatchLabels(scope: Scope, change: ({ threadIds: string[] } | { ids: number[] }) & { add?: number[]; remove?: number[] }) {
   const add = [...new Set(change.add ?? [])];
   const remove = [...new Set(change.remove ?? [])].filter((id) => !add.includes(id));
   const ids = [...add, ...remove];
-  if (!ids.length || !threadIds.length) return { updated: 0 };
+  if (!ids.length) return { updated: 0 };
+  const selected = 'threadIds' in change ? inArray(messages.threadId, change.threadIds) : inArray(messages.id, change.ids);
   const known = await db.select({ id: labels.id }).from(labels).where(inArray(labels.id, ids));
   if (known.length !== ids.length) throw notFound();
   const msgs = await db
     .select({ id: messages.id })
     .from(messages)
-    .where(
-      and(inArray(messages.threadId, threadIds), scope.accountIds ? inArray(messages.accountId, scope.accountIds.length ? scope.accountIds : [-1]) : undefined),
-    );
+    .where(and(selected, scope.accountIds ? inArray(messages.accountId, scope.accountIds) : undefined));
   if (!msgs.length) return { updated: 0 };
   const rows = msgs.flatMap((m) => [
     ...add.map((labelId) => ({ messageId: m.id, labelId, source: 'manual', removed: false })),
@@ -289,7 +288,7 @@ export async function applyAiLabels(messageId: number, labelIds: number[]) {
 }
 
 /** 手动新建的标签补打到最近 N 天的收件箱邮件：重新分析还没有这个标签记录的邮件（会调用 AI） */
-export async function backfillLabel(id: number, days: number) {
+export async function backfillLabel(id: number, days: number, budgetConfirmed = false) {
   const label = await db.query.labels.findFirst({ where: eq(labels.id, id) });
   if (!label) throw notFound();
   const rows = await db.execute<{ id: number }>(sql`
@@ -300,7 +299,7 @@ export async function backfillLabel(id: number, days: number) {
       AND NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND ml.label_id = ${id})
     ORDER BY m.date DESC LIMIT 1000
   `);
-  for (const r of rows.rows) await enqueue('process_message', { messageId: Number(r.id), analyzeOnly: true, reanalyze: true });
+  for (const r of rows.rows) await enqueue('process_message', { messageId: Number(r.id), analyzeOnly: true, reanalyze: true, budgetConfirmed });
   return { queued: rows.rows.length };
 }
 
@@ -483,7 +482,7 @@ export function clip(text: string, max: number) {
 }
 
 /** 推荐任务：分组 → 一次 AI 调用（同时生成所有语言）→ 把建议和覆盖的邮件存下来 */
-export async function runLabelSuggestions() {
+export async function runLabelSuggestions(budgetConfirmed = false) {
   const runId = randomUUID();
   await db.update(labelSuggestions).set({ status: 'expired' }).where(eq(labelSuggestions.status, 'pending'));
   const groups = await buildSuggestGroups();
@@ -507,7 +506,7 @@ export async function runLabelSuggestions() {
       dismissed,
     ),
     suggestSchema(),
-    { purpose: 'labels', shape: suggestShape(), maxTokens: 12_000 },
+    { purpose: 'labels', shape: suggestShape(), maxTokens: 12_000, config: { ...(await getAiConfig()), budgetConfirmed } },
   );
 
   const byKey = new Map(groups.map((g) => [g.key, g]));
@@ -531,7 +530,10 @@ export async function runLabelSuggestions() {
 }
 
 // 提示词按发起推荐时的界面语言选（没有记录时用系统语言）；输出一律是所有语言
-registerJob('suggest_labels', (payload) => (isLocale(payload.locale) ? withLocale(payload.locale, runLabelSuggestions) : runLabelSuggestions()), 1);
+registerJob('suggest_labels', (payload) => {
+  const run = () => runLabelSuggestions(payload.budgetConfirmed === true);
+  return isLocale(payload.locale) ? withLocale(payload.locale, run) : run();
+}, 1);
 
 /** 最近一次推荐任务的状态 */
 async function latestRun() {
@@ -546,13 +548,13 @@ async function latestRun() {
   };
 }
 
-export async function startLabelSuggestions() {
+export async function startLabelSuggestions(budgetConfirmed = false) {
   const ai = await getAiConfig();
   if (!ai.enabled) throw new ActionError(L('先在「AI → 模型设置」里启用 AI', 'Enable AI in AI → Models first'), 400);
   const run = await latestRun();
   if (run && (run.status === 'queued' || run.status === 'running'))
     throw new ActionError(L('推荐正在进行，请稍候', 'A recommendation is already running'), 409);
-  await enqueue('suggest_labels', { locale: currentLocale() });
+  await enqueue('suggest_labels', { locale: currentLocale(), budgetConfirmed });
   return { started: true };
 }
 

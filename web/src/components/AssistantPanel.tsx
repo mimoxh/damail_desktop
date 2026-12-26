@@ -14,10 +14,11 @@ import {
 import { Bubble, Conversations, Sender, Suggestion, type BubbleItemType, type ConversationsProps } from '@ant-design/x';
 import XMarkdown from '@ant-design/x-markdown';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { App, Button, Flex, Input, Popover, Select, Spin, Tooltip, Typography } from 'antd';
+import { App, Button, Flex, Input, Popover, Select, Spin, Typography } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type AiEffort, type AiProvider, type Thread } from '../api';
+import { useIsCoarsePointer, useIsMobile, useIsTablet } from '../hooks/viewport';
 import { t } from '../i18n';
 import type { AssistantProps } from './Assistant';
 import {
@@ -37,6 +38,7 @@ import { MARKDOWN_COMPONENTS, withCitations } from './assistant/markdown';
 import type { ConversationSummary, MsgContext } from './assistant/types';
 import { LIST_KEY, readLocal, setConversationTitle, useAssistantChat, writeLocal } from './assistant/useAssistantChat';
 import { EmptyBlock } from './EmptyBlock';
+import { Tooltip } from './Tooltip';
 
 const MODEL_KEY = 'damail.assistant.model';
 const EFFORT_KEY = 'damail.assistant.effort';
@@ -74,6 +76,14 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
   const { message, modal } = App.useApp();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const isMobile = useIsMobile();
+  const isTablet = useIsTablet();
+  const isCoarsePointer = useIsCoarsePointer();
+  const showSideNav = expanded && !isMobile && !isTablet;
+  const isExpandedLayout = expanded && !isMobile;
+  const dockClass = isMobile
+    ? 'assistant-dock is-mobile'
+    : `assistant-dock ${expanded ? 'expanded' : 'floating'}${isTablet ? ' is-tablet' : ''}`;
   const { activeId, messages: msgs, busy, loading: loadingConv, send: sendMessage, stop, switchTo } = useAssistantChat();
   const [input, setInput] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -127,6 +137,7 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
       // 和引用列表共用缓存，展开过的邮件点开不用再请求
       const m = await qc.fetchQuery({ queryKey: messageQueryKey(id), queryFn: () => fetchMessage(id), staleTime: Infinity });
       navigate(threadUrl(m.threadId));
+      if (isMobile) onClose();
     } catch (err) {
       message.error((err as Error).message);
     }
@@ -222,9 +233,15 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
             role="link"
             tabIndex={0}
             title={t.assistant.openRef(ctx.subject)}
-            onClick={() => navigate(threadUrl(ctx.threadId))}
+            onClick={() => {
+              navigate(threadUrl(ctx.threadId));
+              if (isMobile) onClose();
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') navigate(threadUrl(ctx.threadId));
+              if (e.key === 'Enter') {
+                navigate(threadUrl(ctx.threadId));
+                if (isMobile) onClose();
+              }
             }}
           >
             <MailOutlined />
@@ -248,7 +265,16 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
       contentRender: (content: string) => (
         <Flex vertical gap={10} className="assistant-answer">
           {m.thinking && <ThinkingBlock text={m.thinking} ms={m.thinkingMs} active={thinkingActive} />}
-          {steps.length > 0 && <ToolChain steps={steps} active={streaming} onOpenDrafts={() => navigate('/outbox')} />}
+          {steps.length > 0 && (
+            <ToolChain
+              steps={steps}
+              active={streaming}
+              onOpenDrafts={() => {
+                navigate('/outbox');
+                if (isMobile) onClose();
+              }}
+            />
+          )}
           {idle && (
             <Flex align="center" gap={8} className="assistant-pending">
               <span className="assistant-dots">
@@ -311,15 +337,15 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
   );
 
   const iconButton = (title: string, icon: React.ReactNode, onClick: () => void, disabled?: boolean) => (
-    <Tooltip title={title}>
+    <Tooltip title={isMobile || isCoarsePointer ? undefined : title}>
       <Button type="text" size="small" icon={icon} onClick={onClick} disabled={disabled} aria-label={title} className="assistant-head-btn" />
     </Tooltip>
   );
 
   return (
-    <aside className={`assistant-dock ${expanded ? 'expanded' : 'floating'}`} style={{ display: open ? undefined : 'none' }} aria-label={t.assistant.title}>
-      {expanded && (
-        // 展开：左侧会话列表放在浅灰底上，和菜单面板一个样式
+    <aside className={dockClass} style={{ display: open ? undefined : 'none' }} aria-label={t.assistant.title}>
+      {showSideNav && (
+        // 展开（仅桌面端）：左侧会话列表放在浅灰底上，和菜单面板一个样式
         <nav className="assistant-nav" aria-label={t.assistant.conversations}>
           <Flex align="center" style={{ height: 56, padding: '0 10px', flex: 'none' }}>
             <span className="app-nav-title">{t.assistant.title}</span>
@@ -339,12 +365,12 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
       )}
       <section className="assistant-main">
         <header className="assistant-head">
-          {expanded ? (
+          {showSideNav ? (
             <Typography.Text strong ellipsis className="assistant-head-title">
               {activeTitle ?? t.assistant.newChat}
             </Typography.Text>
           ) : (
-            // 浮动卡片：点标题切换历史会话
+            // 浮动卡片 / 移动 / 平板：点标题切换历史会话
             <Popover
               open={historyOpen}
               onOpenChange={setHistoryOpen}
@@ -363,10 +389,11 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
             </Popover>
           )}
           <Flex gap={2} style={{ flex: 'none' }}>
-            {!expanded && iconButton(t.assistant.newChat, <PlusOutlined />, newChat, !canStartNew)}
-            {expanded
-              ? iconButton(t.assistant.collapse, <FullscreenExitOutlined />, () => onExpand(false))
-              : iconButton(t.assistant.expand, <FullscreenOutlined />, () => onExpand(true))}
+            {!showSideNav && iconButton(t.assistant.newChat, <PlusOutlined />, newChat, !canStartNew)}
+            {!isMobile &&
+              (expanded
+                ? iconButton(t.assistant.collapse, <FullscreenExitOutlined />, () => onExpand(false))
+                : iconButton(t.assistant.expand, <FullscreenOutlined />, () => onExpand(true)))}
             {iconButton(t.assistant.close, <CloseOutlined />, onClose)}
           </Flex>
         </header>
@@ -383,7 +410,12 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
             items={items}
             autoScroll
             style={{ flex: 1, minHeight: 0 }}
-            styles={{ scroll: { padding: expanded ? `20px max(20px, calc((100% - ${READ_WIDTH}px) / 2))` : '12px 14px', boxSizing: 'border-box' } }}
+            styles={{
+              scroll: {
+                padding: isExpandedLayout ? `20px max(20px, calc((100% - ${READ_WIDTH}px) / 2))` : isMobile ? '12px' : '12px 14px',
+                boxSizing: 'border-box',
+              },
+            }}
             role={{
               user: {
                 placement: 'end',
@@ -395,7 +427,7 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
             }}
           />
         )}
-        <div className="assistant-composer" style={expanded ? { width: '100%', maxWidth: READ_WIDTH + 40, marginInline: 'auto' } : undefined}>
+        <div className="assistant-composer" style={isExpandedLayout ? { width: '100%', maxWidth: READ_WIDTH + 40, marginInline: 'auto' } : undefined}>
           {/* 输入 / 弹出快捷指令，选中后把对应问题填进输入框 */}
           <Suggestion
             items={suggestions().map((s) => ({ value: s.key, icon: s.icon, label: s.title, extra: s.prompt }))}
@@ -433,22 +465,23 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
                 // 发送按钮挪到底栏右侧，和模型、思考强度排在同一行
                 suffix={false}
                 footer={(actionNode) => (
-                  <Flex align="center" justify="space-between" gap={8}>
-                    {/* 窄的时候不换行，模型名过长时省略，思考强度保持完整 */}
-                    <Flex align="center" gap={6} style={{ minWidth: 0 }}>
+                  <Flex align="center" justify="space-between" gap={8} className="assistant-composer-foot">
+                    {/* 窄的时候不换行，模型名过长时省略，思考强度按需收缩避免裁掉发送按钮 */}
+                    <Flex align="center" gap={6} className="assistant-composer-chips" style={{ minWidth: 0 }}>
                       {/* 按钮上只显示模型名（完整说明悬停可见、下拉里有），改过默认值时高亮成主色 */}
                       <Select
                         variant="borderless"
-                        className={`assistant-chip${modelValue ? ' assistant-chip-on' : ''}`}
+                        className={`assistant-chip assistant-chip-model${modelValue ? ' assistant-chip-on' : ''}`}
                         prefix={<ThunderboltOutlined />}
                         value={modelValue}
                         onChange={(v: string) => choose(MODEL_KEY, v, setPick)}
-                        labelRender={({ value }) => (value ? String(value).split(SEP)[1] : (opts?.default.model ?? t.assistant.defaultModelPlain))}
+                        labelRender={({ value }) => (value ? String(value).split(SEP)[1] : (opts?.default.model || t.assistant.defaultModelPlain))}
                         popupMatchSelectWidth={false}
-                        style={{ flex: '0 1 auto', minWidth: 0, maxWidth: 200 }}
+                        classNames={{ popup: { root: 'assistant-select-popup' } }}
+                        style={{ flex: '0 1 auto', minWidth: 0, maxWidth: isMobile ? 'min(180px, 44vw)' : 200 }}
                         aria-label={t.assistant.model}
                         options={[
-                          { value: '', label: opts ? t.assistant.defaultModel(opts.default.model) : t.assistant.defaultModelPlain },
+                          { value: '', label: opts?.default.model ? t.assistant.defaultModel(opts.default.model) : t.assistant.defaultModelPlain },
                           ...(opts?.channels
                             .filter((c) => c.models.length)
                             .map((c) => ({ label: c.name, title: c.name, options: c.models.map((m) => ({ value: `${c.id}${SEP}${m}`, label: m })) })) ?? []),
@@ -456,13 +489,14 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
                       />
                       <Select
                         variant="borderless"
-                        className={`assistant-chip${effortValue ? ' assistant-chip-on' : ''}`}
+                        className={`assistant-chip assistant-chip-effort${effortValue ? ' assistant-chip-on' : ''}`}
                         prefix={<BulbOutlined />}
-                        style={{ flex: 'none' }}
+                        style={{ flex: isMobile ? '0 1 auto' : 'none', minWidth: 0 }}
                         value={effortValue}
                         onChange={(v: string) => choose(EFFORT_KEY, v, setEffort)}
                         labelRender={({ value }) => t.assistant.effortChip(value ? t.assistant.effort[value as AiEffort] : null)}
                         popupMatchSelectWidth={false}
+                        classNames={{ popup: { root: 'assistant-select-popup' } }}
                         aria-label={t.assistant.effortLabel}
                         options={[
                           {
@@ -473,7 +507,7 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
                         ]}
                       />
                     </Flex>
-                    {actionNode}
+                    <span className="assistant-composer-action">{actionNode}</span>
                   </Flex>
                 )}
               />

@@ -6,6 +6,7 @@ import { config } from '../config.js';
 import { db } from '../db/index.js';
 import { folders, messageSecurity, messages, settings, type Message, type MessageInsight, type MessageSecurity } from '../db/schema.js';
 import { L } from '../i18n/index.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { bus } from '../lib/events.js';
 import { headerBlock } from '../lib/list-headers.js';
 import {
@@ -149,7 +150,7 @@ async function analyzeSafely(m: Message, rules: CompiledRules): Promise<Security
   try {
     return analyzeSecurity(await inputOf(m), rules);
   } catch (err) {
-    console.warn(`[security] 邮件 ${m.id} 检测失败，按安全处理`, (err as Error).message);
+    console.warn(`[security] 邮件 ${m.id} 检测失败，按安全处理`, errorMessage(err));
     return SAFE_REPORT;
   }
 }
@@ -212,7 +213,7 @@ export async function aiSecurityFacts(m: Message): Promise<string | null> {
     return securityFacts(await inputOf(m), rules);
   } catch (err) {
     // 拿不到事实就不让 AI 判断钓鱼，邮件分析照常进行
-    console.warn(`[security] 邮件 ${m.id} 整理安全事实失败`, (err as Error).message);
+    console.warn(`[security] 邮件 ${m.id} 整理安全事实失败`, errorMessage(err));
     return null;
   }
 }
@@ -244,7 +245,7 @@ async function ruleResultsFor(list: Message[], rules: CompiledRules): Promise<Ma
         const saved = await computeAndSave(m, isSentOrDraft(specialUses.get(m.folderId)), rules);
         out.set(m.id, saved ?? safeRow(m.id, versionFor(m, rules)));
       } catch (err) {
-        console.warn(`[security] 邮件 ${m.id} 计算或保存安全检测失败，按安全处理`, (err as Error).message);
+        console.warn(`[security] 邮件 ${m.id} 计算或保存安全检测失败，按安全处理`, errorMessage(err));
         out.set(m.id, safeRow(m.id, versionFor(m, rules)));
       }
     }
@@ -267,7 +268,7 @@ export async function securityFor(list: { m: Message; insight: Pick<MessageInsig
       out.set(m.id, resolveSecurity(row, insight?.phishing, rules.mode));
     }
   } catch (err) {
-    console.warn('[security] 批量获取安全检测失败，按安全处理', (err as Error).message);
+    console.warn('[security] 批量获取安全检测失败，按安全处理', errorMessage(err));
     for (const { m } of list) out.set(m.id, { ...SAFE_REPORT, source: 'rules' });
   }
   return out;
@@ -307,8 +308,13 @@ export type RiskFilter = 'risky' | 'dangerous' | 'suspicious';
  * SQL：按检测方式算出的最终等级（safe / suspicious / dangerous，没检测过是 NULL），和 resolveSecurity 的口径一致。
  * messageId、phishing 是外层查询里邮件 id 和 message_insights.phishing 的列
  */
-export function riskVerdictSql(mode: SecurityMode, messageId: SQL, phishing: SQL): SQL {
-  const rules = sql`(SELECT ms.verdict FROM message_security ms WHERE ms.message_id = ${messageId})`;
+export function riskVerdictSql(
+  mode: SecurityMode,
+  messageId: SQL,
+  phishing: SQL,
+  // 规则结果：默认按邮件 id 子查询；扫全表的统计改成传 LEFT JOIN 出来的列，不用每行查一次
+  rules: SQL = sql`(SELECT ms.verdict FROM message_security ms WHERE ms.message_id = ${messageId})`,
+): SQL {
   const ai = sql`(${phishing}->>'verdict')`;
   if (mode === 'rules') return rules;
   if (mode === 'ai') return sql`coalesce(${ai}, ${rules})`;
@@ -318,8 +324,8 @@ export function riskVerdictSql(mode: SecurityMode, messageId: SQL, phishing: SQL
     ELSE CASE WHEN ${ai} IN ('suspicious', 'dangerous') THEN 'suspicious' ELSE coalesce(${rules}, ${ai}) END END)`;
 }
 
-export function riskCondSql(mode: SecurityMode, filter: RiskFilter, messageId: SQL, phishing: SQL): SQL {
-  const verdict = riskVerdictSql(mode, messageId, phishing);
+export function riskCondSql(mode: SecurityMode, filter: RiskFilter, messageId: SQL, phishing: SQL, rules?: SQL): SQL {
+  const verdict = riskVerdictSql(mode, messageId, phishing, rules);
   return filter === 'risky' ? sql`${verdict} IN ('suspicious', 'dangerous')` : sql`${verdict} = ${filter}`;
 }
 
@@ -379,7 +385,7 @@ export function backfillSecurity(): Promise<void> {
         for (const [accountId, folderId] of affected) bus.publish({ type: 'messages.updated', accountId, folderId });
       }
     } catch (err) {
-      console.warn('[security] 补算安全检测失败', (err as Error).message);
+      console.warn('[security] 补算安全检测失败', errorMessage(err));
     } finally {
       backfilling = null;
     }
@@ -419,7 +425,7 @@ async function backfillOnce(): Promise<{ updated: number; affected: Map<number, 
           if (!affected.has(m.accountId)) affected.set(m.accountId, m.folderId);
         }
       } catch (err) {
-        console.warn(`[security] 补算邮件 ${m.id} 失败，已跳过`, (err as Error).message);
+        console.warn(`[security] 补算邮件 ${m.id} 失败，已跳过`, errorMessage(err));
       }
     }
     // 让出事件循环，别挡住请求

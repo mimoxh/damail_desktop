@@ -6,7 +6,7 @@ import { db } from '../db/index.js';
 import { users } from '../db/schema.js';
 import { audit, requestIp } from '../lib/audit.js';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
-import { isLocale, normalizeLocale, rememberUserLocale, t, type Locale } from '../i18n/index.js';
+import { isLocale, L, normalizeLocale, rememberUserLocale, t, type Locale } from '../i18n/index.js';
 
 const credentials = z.object({
   username: z.string().trim().min(1).max(64),
@@ -42,7 +42,7 @@ const accountUpdate = z.object({
     .optional(),
 });
 
-const publicUser = (u: { id: number; username: string; locale: string }) => ({ id: u.id, username: u.username, locale: u.locale });
+const publicUser = ({ id, username, locale, mailLayout }: typeof users.$inferSelect) => ({ id, username, locale, mailLayout });
 
 /**
  * 密码尝试限流（单实例，内存计数）：
@@ -178,6 +178,13 @@ export const authRoutes = new Hono<AppEnv>()
     const [updated] = await db.update(users).set({ locale: body.locale }).where(eq(users.id, c.var.auth.userId)).returning();
     if (!updated) return c.json({ error: 'unauthorized' }, 401);
     await rememberUserLocale(updated.id, body.locale);
+    return c.json(publicUser(updated));
+  })
+  .put('/mail-layout', requireSession(), async (c) => {
+    const body = z.object({ mailLayout: z.enum(['thread', 'list']) }).safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return c.json({ error: L('无效的邮件视图', 'Invalid mail layout') }, 400);
+    const [updated] = await db.update(users).set(body.data).where(eq(users.id, c.var.auth.userId)).returning();
+    if (!updated) return c.json({ error: 'unauthorized' }, 401);
     return c.json(publicUser(updated));
   })
   .post('/logout', async (c) => {

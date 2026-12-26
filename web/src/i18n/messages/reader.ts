@@ -34,6 +34,8 @@ const zh = {
   backToList: '返回列表',
   noSubject: '(无主题)',
   messageCount: (n: number) => `${n} 封`,
+  showOldestFirst: '切换为最早在前',
+  showNewestFirst: '切换为最新在前',
   archive: '归档',
   archived: '已归档',
   moveToInbox: '移回收件箱',
@@ -45,6 +47,9 @@ const zh = {
   unstar: '取消星标',
   star: '加星标',
   downloadEml: '下载原始邮件 (.eml)',
+  moreActions: '更多操作',
+  fitToScreen: '适应屏幕',
+  actualSize: '原始大小 (100%)',
   // 单封邮件的右键菜单
   ctx: {
     markedRead: '已标为已读',
@@ -91,6 +96,8 @@ const en: typeof zh = {
   backToList: 'Back to list',
   noSubject: '(no subject)',
   messageCount: (n: number) => `${n} ${n === 1 ? 'email' : 'emails'}`,
+  showOldestFirst: 'Show oldest first',
+  showNewestFirst: 'Show newest first',
   archive: 'Archive',
   archived: 'Archived',
   moveToInbox: 'Move to Inbox',
@@ -102,6 +109,9 @@ const en: typeof zh = {
   unstar: 'Unstar',
   star: 'Star',
   downloadEml: 'Download original (.eml)',
+  moreActions: 'More actions',
+  fitToScreen: 'Fit to screen',
+  actualSize: 'Actual size (100%)',
   ctx: {
     markedRead: 'Marked as read',
     starred: 'Starred',

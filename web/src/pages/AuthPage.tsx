@@ -1,4 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react';
+import { useKeyboardViewport } from '../hooks/keyboardViewport';
+import { useMediaQuery } from '../hooks/viewport';
 import { t } from '../i18n';
 import { AuthForm, LangSwitch, LogoMark } from './auth/AuthForm';
 import { useAuthSubmit, type AuthMode } from './auth/useAuthSubmit';
@@ -68,6 +70,9 @@ function EnvelopeLine({ style }: { style?: CSSProperties }) {
 export function AuthPage({ mode }: { mode: AuthMode }) {
   const auth = useAuthSubmit(mode);
   const word = useTypewriter(t.auth.typeWords);
+  // 和 auth.css 的单栏断点一致
+  const compact = useMediaQuery('(max-width: 900px)');
+  useKeyboardViewport(compact);
   return (
     <div className={`auth-page phase-${auth.phase}`}>
       <div className="auth-topline" aria-hidden="true" />
@@ -103,12 +108,7 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
         <AuthForm
           auth={auth}
           mode={mode}
-          logo={
-            <div className="auth-compact-logo">
-              <LogoMark />
-              DaMail
-            </div>
-          }
+          compact={compact}
         />
         <div className="auth-main-foot">{t.auth.selfHosted}</div>
       </main>

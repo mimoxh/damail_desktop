@@ -86,6 +86,8 @@ export const OAUTH_TOOL_SCOPES: Record<string, OAuthScope> = {
   create_draft: 'mail:draft',
   update_draft: 'mail:draft',
   delete_draft: 'mail:draft',
+  add_attachment: 'mail:draft',
+  remove_attachment: 'mail:draft',
   request_send: 'mail:draft',
   cancel_send: 'mail:draft',
   send_draft: 'mail:send',

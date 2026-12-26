@@ -1,5 +1,6 @@
 import { Dropdown, type MenuProps } from 'antd';
 import { useEffect } from 'react';
+import { SUBMENU_PLACEMENTS } from '../lib/submenuPlacements';
 
 /**
  * 在鼠标位置弹出的右键菜单：受控的 Dropdown 挂在一个 1×1 的固定定位锚点上。
@@ -32,6 +33,7 @@ export function ContextMenu({
       menu={{
         items,
         className: 'thread-ctx-menu',
+        builtinPlacements: SUBMENU_PLACEMENTS,
         onClick: ({ key }) => {
           onClose();
           onClick(key);
