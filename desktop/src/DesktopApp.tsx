@@ -46,6 +46,7 @@ import { DesktopSettingsPage } from './components/DesktopSettingsPage';
 import { DesktopTitleBar } from './components/DesktopTitleBar';
 import { ServerConnectionPage } from './components/ServerConnectionPage';
 import { desktopApi, hasTauri, listenDesktop } from './desktop-api';
+import { useBudgetConfirm } from './hooks/useBudgetConfirm';
 import { useDesktopSync } from './hooks/useDesktopSync';
 import { localizeDesktopError } from './lib/desktop-errors';
 import { formatTitleBarServerLabel } from './standalone-helpers';
@@ -137,6 +138,7 @@ export function DesktopApp() {
 }
 
 function DesktopMainApp() {
+  useBudgetConfirm();
   const { message, notification } = App.useApp();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -475,19 +477,20 @@ function DesktopMainApp() {
                 element={
                   <AppLayout
                     key={`${activeServerUrl ?? 'none'}:${status.data!.user!.id ?? status.data!.user!.username}`}
+                    userId={status.data!.user!.id}
                     username={status.data!.user!.username}
                   />
                 }
               >
                 <Route path="/" element={<OverviewPage username={status.data!.user!.username} />} />
-                <Route path="/mail" element={<MailPage />} />
+                <Route path="/mail" element={<MailPage user={status.data!.user!} />} />
                 <Route path="/outbox" element={<OutboxPage />} />
                 <Route path="/dashboard" element={<DashboardPage />} />
                 <Route path="/subscriptions" element={<SubscriptionsPage />} />
                 <Route path="/contacts" element={<ContactsPage />} />
                 <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/reports/:id" element={<ReportsPage />} />
-                <Route path="/settings/appearance" element={<AppearancePage />} />
+                <Route path="/settings/appearance" element={<AppearancePage userId={status.data!.user!.id} />} />
                 <Route path="/settings/language" element={<LanguagePage />} />
                 <Route
                   path={DESKTOP_ROUTES.connection}

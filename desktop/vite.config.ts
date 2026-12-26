@@ -5,36 +5,35 @@ import { desktopReleaseInfo } from './scripts/desktop-release-info.mjs';
 
 const release = desktopReleaseInfo();
 const WEB_SRC_DIR = path.resolve(import.meta.dirname, '../web/src');
-const ABOUT_DESKTOP = path.resolve(import.meta.dirname, 'src/lib/about-desktop.ts');
-const UPDATES_DESKTOP = path.resolve(import.meta.dirname, 'src/lib/updates-desktop.ts');
+
+/** Upstream web modules replaced by desktop-scoped versions, keyed by path inside `web/src` without extension. */
+const WEB_OVERRIDES: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    'lib/about': 'about-desktop.ts',
+    'hooks/updates': 'updates-desktop.ts',
+    'lib/desktopNotifications': 'web-notifications-desktop.ts',
+    'lib/budgetFetch': 'budget-fetch-desktop.ts',
+  }).map(([module, file]) => [module, path.resolve(import.meta.dirname, 'src/lib', file)]),
+);
 
 /**
- * Intercept both `@web/...` and relative imports inside `../web/src/**` targeting
- * `lib/about` or `hooks/updates` so the desktop bundle stays 100% isolated from
- * upstream `gopkg-dev/damail` links and Docker server update feeds with zero edits to `web/`.
+ * Intercept both `@web/...` and relative imports inside `../web/src/**` targeting an overridden module so
+ * the desktop bundle stays 100% isolated from upstream `gopkg-dev/damail` links, Docker server update feeds,
+ * browser notifications, and native `confirm()` dialogs with zero edits to `web/`.
  */
 function desktopModuleOverrides(): Plugin {
-  const aboutTarget = path.normalize(path.join(WEB_SRC_DIR, 'lib/about'));
-  const updatesTarget = path.normalize(path.join(WEB_SRC_DIR, 'hooks/updates'));
-
   return {
     name: 'damail-desktop-module-overrides',
     enforce: 'pre',
     resolveId(source, importer) {
-      if (source === '@web/lib/about' || source === '@web/lib/about.ts') {
-        return ABOUT_DESKTOP;
-      }
-      if (source === '@web/hooks/updates' || source === '@web/hooks/updates.ts') {
-        return UPDATES_DESKTOP;
-      }
-      if (importer && source.startsWith('.')) {
-        const resolved = path
-          .normalize(path.resolve(path.dirname(importer), source))
-          .replace(/\.(ts|tsx|js|mjs)$/, '');
-        if (resolved === aboutTarget) return ABOUT_DESKTOP;
-        if (resolved === updatesTarget) return UPDATES_DESKTOP;
-      }
-      return null;
+      const target = source.startsWith('@web/')
+        ? path.join(WEB_SRC_DIR, source.slice('@web/'.length))
+        : importer && source.startsWith('.')
+          ? path.resolve(path.dirname(importer), source)
+          : null;
+      if (!target) return null;
+      const module = path.relative(WEB_SRC_DIR, target).replace(/\\/g, '/').replace(/\.(ts|tsx|js|mjs)$/, '');
+      return WEB_OVERRIDES[module] ?? null;
     },
   };
 }
@@ -48,8 +47,6 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@web/lib/about': ABOUT_DESKTOP,
-      '@web/hooks/updates': UPDATES_DESKTOP,
       '@web': WEB_SRC_DIR,
     },
     dedupe: [

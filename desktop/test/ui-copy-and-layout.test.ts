@@ -290,6 +290,8 @@ describe('desktop UI copy & upstream layout alignment', () => {
     const tags = new Set(journal.entries.map((e) => e.tag));
     assert.ok(tags.has('0028_sender_aliases'));
     assert.ok(tags.has('0029_insight_reply_dismissed'));
+    assert.ok(tags.has('0030_mail_threads'));
+    assert.ok(tags.has('0033_removed_messages'));
 
     const hooks = fs.readFileSync(path.join(TAURI_DIR, 'nsis/hooks.nsh'), 'utf8');
     assert.match(hooks, /!macro NSIS_HOOK_PREINSTALL/);
@@ -353,5 +355,61 @@ describe('desktop UI copy & upstream layout alignment', () => {
 
     const about = stripComments(readSrc('components/DesktopAboutPage.tsx'));
     assert.ok(about.includes('Copyright (c) 2026 Karen'));
+  });
+
+  it('loads upstream responsive styles before desktop.css and replaces browser-only web modules', async () => {
+    const main = readSrc('main.tsx');
+    for (const sheet of ['foundation', 'mail', 'compose', 'core-pages', 'settings']) {
+      // SettingsPage takes all of its padding from mobile-foundation.css, also in wide windows
+      assert.ok(main.includes(`'@web/styles/mobile-${sheet}.css'`), `main.tsx must load mobile-${sheet}.css`);
+    }
+    assert.ok(main.indexOf('mobile-settings.css') < main.indexOf("'./desktop.css'"));
+
+    const css = readSrc('desktop.css');
+    assert.match(css, /\.auth-compact-logo\s*\{\s*display:\s*none/);
+    assert.ok(css.includes('.ant-drawer:not(.tablet-nav-drawer) .ant-drawer-mask'));
+
+    const config = fs.readFileSync(path.join(DESKTOP_DIR, 'vite.config.ts'), 'utf8');
+    for (const [module, file] of [
+      ['lib/about', 'about-desktop.ts'],
+      ['hooks/updates', 'updates-desktop.ts'],
+      ['lib/desktopNotifications', 'web-notifications-desktop.ts'],
+      ['lib/budgetFetch', 'budget-fetch-desktop.ts'],
+    ] as const) {
+      assert.ok(config.includes(`'${module}': '${file}'`));
+      assert.ok(fs.existsSync(path.join(SRC_DIR, 'lib', file)));
+      const web = path.join(DESKTOP_DIR, '../web/src', module);
+      assert.ok(fs.existsSync(`${web}.ts`) || fs.existsSync(`${web}.tsx`), `upstream moved ${module}`);
+    }
+
+    // The native notification center already alerts; the webview must never raise a second one
+    const notifications = await import('../src/lib/web-notifications-desktop.ts');
+    assert.equal(notifications.desktopPermission(), 'unsupported');
+  });
+
+  it('confirms an exhausted AI budget through the in-app dialog and resends only that request', async () => {
+    const { budgetFetch, setBudgetConfirm } = await import('../src/lib/budget-fetch-desktop.ts');
+    const original = globalThis.fetch;
+    const sent: Array<string | null> = [];
+    globalThis.fetch = (async (_input: unknown, init: RequestInit) => {
+      const confirmed = new Headers(init.headers).get('X-DaMail-AI-Budget');
+      sent.push(confirmed);
+      return confirmed
+        ? new Response('{}')
+        : new Response('{}', { status: 409, headers: { 'X-DaMail-AI-Budget': 'exhausted' } });
+    }) as typeof fetch;
+    const silentWebview = () => false;
+    try {
+      assert.equal((await budgetFetch('/x', {}, silentWebview)).status, 409);
+      setBudgetConfirm(async () => false);
+      assert.equal((await budgetFetch('/x', {}, silentWebview)).status, 409);
+      assert.deepEqual(sent, [null, null]);
+      setBudgetConfirm(async () => true);
+      assert.equal((await budgetFetch('/x', {}, silentWebview)).status, 200);
+      assert.deepEqual(sent, [null, null, null, 'confirm']);
+    } finally {
+      setBudgetConfirm(null);
+      globalThis.fetch = original;
+    }
   });
 });

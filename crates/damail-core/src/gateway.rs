@@ -1124,4 +1124,94 @@ mod tests {
         task_a.await.unwrap();
         task_b.await.unwrap();
     }
+
+    /// v0.7.0 servers compress JSON, answer conditional requests, refuse non-POST `/mcp` with 405, bind the
+    /// event stream to `?userId=`, and signal an exhausted AI budget through a response header.
+    #[tokio::test]
+    async fn gateway_keeps_compression_caching_mcp_and_budget_semantics() {
+        let dir = tempdir().unwrap();
+        let cookies = Arc::new(ProfileCookieStore::load_sandbox_aes(
+            dir.path().join("cookies.dat"),
+        ));
+        // Not a real gzip stream: the gateway must forward the bytes and the header without decoding
+        const PACKED: &[u8] = &[0x1f, 0x8b, 0x08, 0x00, 0xff, 0x00, 0x7f];
+
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = srv.accept().await {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let (head, body): (&str, &[u8]) = if req.starts_with("get /mcp ") {
+                    ("405 Method Not Allowed\r\nAllow: POST\r\nContent-Type: application/json", b"{}")
+                } else if req.starts_with("get /api/v1/events?userid=7&inbox=1 ") {
+                    ("409 Conflict", b"")
+                } else if req.starts_with("get /api/v1/stats ") && req.contains("if-none-match: \"v1\"") {
+                    ("304 Not Modified\r\nETag: \"v1\"", b"")
+                } else if req.starts_with("get /api/v1/stats ") && req.contains("accept-encoding: gzip, br") {
+                    (
+                        "200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nETag: \"v1\"",
+                        PACKED,
+                    )
+                } else if req.starts_with("post /api/v1/search/semantic ") && req.contains("x-damail-ai-budget: confirm") {
+                    ("200 OK\r\nContent-Type: application/json", b"{}")
+                } else if req.starts_with("post /api/v1/search/semantic ") {
+                    ("409 Conflict\r\nX-DaMail-AI-Budget: exhausted\r\nContent-Type: application/json", b"{}")
+                } else {
+                    ("500 Internal Server Error", b"unexpected request")
+                };
+                let length = if head.starts_with("304") {
+                    String::new()
+                } else {
+                    format!("Content-Length: {}\r\n", body.len())
+                };
+                let _ = sock
+                    .write_all(format!("HTTP/1.1 {head}\r\n{length}Connection: close\r\n\r\n").as_bytes())
+                    .await;
+                let _ = sock.write_all(body).await;
+            }
+        });
+
+        let gw = start_gateway(cookies, Arc::new(MemoryAssets), None, Some(0)).await.unwrap();
+        gw.set_active_upstream(Some(ActiveUpstream {
+            profile_id: "srv".into(),
+            base_url: format!("http://127.0.0.1:{port}"),
+        }));
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let cookie = format!("{GATEWAY_COOKIE_NAME}={}", gw.gateway_secret);
+        let get = |path: &str| client.get(format!("{}{path}", gw.origin())).header(header::COOKIE, &cookie);
+
+        let packed = get("/api/v1/stats").header(header::ACCEPT_ENCODING, "gzip, br").send().await.unwrap();
+        assert_eq!(packed.status(), StatusCode::OK);
+        assert_eq!(packed.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(packed.headers()[header::VARY], "Accept-Encoding");
+        assert_eq!(packed.headers()[header::ETAG], "\"v1\"");
+        assert_eq!(packed.bytes().await.unwrap().as_ref(), PACKED);
+
+        let cached = get("/api/v1/stats").header(header::IF_NONE_MATCH, "\"v1\"").send().await.unwrap();
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+
+        let mcp = get("/mcp").header(header::ACCEPT, "text/event-stream").send().await.unwrap();
+        assert_eq!(mcp.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(mcp.headers()[header::ALLOW], "POST");
+
+        let events = get("/api/v1/events?userId=7&inbox=1").send().await.unwrap();
+        assert_eq!(events.status(), StatusCode::CONFLICT);
+        assert!(events.bytes().await.unwrap().is_empty());
+
+        let search = || client.post(format!("{}/api/v1/search/semantic", gw.origin())).header(header::COOKIE, &cookie);
+        let refused = search().body("{}").send().await.unwrap();
+        assert_eq!(refused.status(), StatusCode::CONFLICT);
+        assert_eq!(refused.headers()["x-damail-ai-budget"], "exhausted");
+        let confirmed = search().header("x-damail-ai-budget", "confirm").body("{}").send().await.unwrap();
+        assert_eq!(confirmed.status(), StatusCode::OK);
+
+        // A lazily loaded chunk that is not embedded must be a 404, never the SPA's index.html
+        let missing = get("/assets/ComposeDrawer-missing.js").send().await.unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
 }

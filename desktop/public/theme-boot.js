@@ -9,6 +9,7 @@
     (mode !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  document.documentElement.style.backgroundColor = dark ? '#1A1D24' : '#F0F4FA';
   try {
     var accent = localStorage.getItem('damail.accent');
     if (/^#[0-9a-f]{6}$/i.test(accent || '')) {

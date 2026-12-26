@@ -109,6 +109,7 @@ describe('standalone helpers', () => {
     assert.equal(isStandaloneBusy({ state: 'initializingDb' }), true);
     assert.equal(isStandaloneBusy({ state: 'startingPostgres' }), true);
     assert.equal(isStandaloneBusy({ state: 'startingServer' }), true);
+    assert.equal(isStandaloneBusy({ state: 'upgradingData' }), true);
     assert.equal(isStandaloneBusy({ state: 'stopping' }), true);
     assert.equal(isStandaloneBusy({ state: 'stopped' }), false);
     assert.equal(
@@ -128,6 +129,8 @@ describe('standalone helpers', () => {
     assert.equal(formatStandaloneStatusLabel({ state: 'initializingDb' }, true), '正在初始化本地数据...');
     assert.equal(formatStandaloneStatusLabel({ state: 'startingPostgres' }, true), '正在启动本地数据库...');
     assert.equal(formatStandaloneStatusLabel({ state: 'startingServer' }, true), '正在启动本机服务...');
+    assert.match(formatStandaloneStatusLabel({ state: 'upgradingData' }, true), /正在升级本地数据/);
+    assert.match(formatStandaloneStatusLabel({ state: 'upgradingData' }, false), /Upgrading local data/);
     assert.equal(
       formatStandaloneStatusLabel(
         {

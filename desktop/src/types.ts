@@ -45,6 +45,7 @@ export type StandaloneStatus =
   | { state: 'initializingDb' }
   | { state: 'startingPostgres' }
   | { state: 'startingServer' }
+  | { state: 'upgradingData' }
   | {
       state: 'running';
       port: number;

@@ -60,7 +60,7 @@ body,
   overflow: hidden;
 }
 
-.mobile-topbar {
+.mobile-app-topbar {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -96,7 +96,7 @@ body,
   cursor: not-allowed;
 }
 
-.mobile-topbar-title-wrap {
+.mobile-app-title-wrap {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -104,7 +104,7 @@ body,
   flex: 1;
 }
 
-.mobile-topbar-title {
+.mobile-app-title {
   font-size: 16px;
   font-weight: 600;
   white-space: nowrap;
@@ -147,9 +147,29 @@ body,
   background: #faad14;
 }
 
-/* When reading a thread in narrow mode, apply top safe-area inset to ThreadView container */
-.mobile-shell.is-reading-thread .mobile-canvas {
-  padding-top: var(--mobile-safe-top);
+/* Upstream pages pad themselves with --sat/--sab. Drop the side our own bars already cover:
+   the tab bar owns the bottom inset, and the top bar owns the top one except while reading a thread. */
+.mobile-canvas,
+.mobile-shell .assistant-dock {
+  --sab: 0px;
+}
+
+.mobile-shell:not(.is-reading-thread) .mobile-canvas,
+.mobile-shell:not(.is-reading-thread) .assistant-dock {
+  --sat: 0px;
+}
+
+/* From 768px up the thread header is not the sticky mobile one and has no inset of its own */
+@media (min-width: 768px) {
+  .mobile-shell.is-reading-thread .mobile-canvas {
+    padding-top: var(--mobile-safe-top);
+  }
+}
+
+/* The offline banner sits above everything and already clears the status bar */
+.mobile-offline-banner ~ .mobile-stage {
+  --mobile-safe-top: 0px;
+  --sat: 0px;
 }
 
 .mobile-subnav {
@@ -193,6 +213,7 @@ body,
 
 .mobile-canvas {
   flex: 1;
+  background: var(--ant-color-bg-container);
   min-height: 0;
   min-width: 0;
   width: 100%;
@@ -306,6 +327,7 @@ html[data-keyboard-open='1'] .mobile-tabbar {
 
 .mobile-nav-count {
   font-size: 11px;
+  line-height: 18px;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--mh-nav-hover, rgba(0, 0, 0, 0.06));
@@ -326,7 +348,40 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   font-size: 13px;
 }
 
+.mobile-folder-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mh-nav-icon, inherit);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.mobile-folder-off.ant-menu-item {
+  color: var(--ant-color-text-tertiary) !important;
+}
+
+/* Browser notifications are replaced by the native ones under Notifications */
+.appearance-row:has(#desktop-hint) {
+  display: none;
+}
+
 /* ───────────────────────── Mobile Auth Page ───────────────────────── */
+
+.auth-compact-logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ant-color-text);
+}
 
 .mobile-auth-page {
   height: 100%;
@@ -408,80 +463,7 @@ html[data-keyboard-open='1'] .mobile-tabbar {
 
 /* ───────────────────────── Upstream Narrow-Screen Enhancements (zero edits to web/) ───────────────────────── */
 
-/* Prevent horizontal overflow on all upstream pages at 375px - 430px */
-.mobile-canvas .settings-page,
-.mobile-canvas .overview-page,
-.mobile-canvas .about-page {
-  max-width: 100% !important;
-  padding-inline: 14px !important;
-  box-sizing: border-box;
-}
-
-.mobile-canvas .overview-grid {
-  grid-template-columns: minmax(0, 1fr) !important;
-}
-
-.mobile-canvas .about-features {
-  grid-template-columns: minmax(0, 1fr) !important;
-}
-
-.mobile-canvas .ant-table-wrapper {
-  max-width: 100%;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-}
-
-.mobile-canvas iframe.email-frame {
-  width: 100% !important;
-  max-width: 100% !important;
-  display: block;
-}
-
-/* Compose full-screen modal: adapt to soft keyboard via --mobile-vvh & safe-area insets (Ant Design v6) */
-.compose-modal.is-narrow .ant-modal-wrap {
-  top: 0 !important;
-  bottom: auto !important;
-  height: var(--mobile-vvh, 100dvh) !important;
-  max-height: var(--mobile-vvh, 100dvh) !important;
-  overflow: hidden !important;
-}
-
-.compose-modal.is-narrow .ant-modal-centered::before {
-  display: none !important;
-}
-
-.compose-modal.is-narrow .ant-modal {
-  top: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  max-width: 100vw !important;
-  width: 100vw !important;
-}
-
-.compose-modal.is-narrow .ant-modal-container,
-.compose-modal.is-narrow .ant-modal-content {
-  height: var(--mobile-vvh, 100dvh) !important;
-  max-height: var(--mobile-vvh, 100dvh) !important;
-  padding-top: var(--mobile-safe-top) !important;
-  padding-bottom: var(--mobile-safe-bottom) !important;
-  padding-left: 0 !important;
-  padding-right: 0 !important;
-  box-sizing: border-box !important;
-  display: flex !important;
-  flex-direction: column !important;
-  border-radius: 0 !important;
-  overflow: hidden !important;
-}
-
-.compose-modal.is-narrow .ant-modal-body {
-  flex: 1 1 auto !important;
-  height: auto !important;
-  max-height: 100% !important;
-  min-height: 0 !important;
-  overflow-y: auto !important;
-}
-
-/* Upstream Assistant floating dock fills mobile screen cleanly above bottom tabbar */
+/* The assistant stays between the top bar and the tab bar instead of covering the whole screen like upstream */
 .mobile-shell .assistant-dock {
   position: static !important;
   flex: 1 !important;
@@ -491,43 +473,6 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   min-height: 0 !important;
   border-inline-start: none !important;
   box-shadow: none !important;
-}
-
-/* Upstream v0.6.0 narrow-screen (360px - 430px) touch & layout adaptations */
-
-/* ThreadList toolbar: keep quick-sync & batch icon buttons >=36px touch targets without crowding 360px */
-.mobile-canvas .ant-flex-vertical:has(> .thread-list) > .ant-flex-align-center {
-  min-height: 44px;
-  height: auto !important;
-  gap: 6px !important;
-  padding-inline: 10px 8px !important;
-}
-
-.mobile-canvas .ant-flex-vertical:has(> .thread-list) > .ant-flex-align-center .ant-btn-sm.ant-btn-icon-only {
-  min-width: 36px;
-  min-height: 36px;
-}
-
-/* Overview needs-reply dismiss button: always visible with comfortable touch target on mobile WebViews */
-.mobile-canvas .overview-row-action.ant-btn {
-  opacity: 1 !important;
-  min-width: 36px;
-  min-height: 36px;
-}
-
-/* InsightCard header: wrap needs-reply/restore controls & long model IDs without horizontal overflow */
-.mobile-canvas .insight-card > .ant-flex > .ant-flex {
-  flex-wrap: wrap;
-  max-width: 100%;
-  min-width: 0;
-}
-
-.mobile-canvas .insight-card > .ant-flex > .ant-flex .ant-typography {
-  overflow-wrap: anywhere;
-}
-
-.mobile-canvas .insight-card .ant-btn-sm {
-  min-height: 32px;
 }
 
 /* Compose sender alias selector & portaled dropdown: prevent display name from squeezing email to 0px,
@@ -548,6 +493,7 @@ html[data-keyboard-open='1'] .mobile-tabbar {
   vertical-align: middle;
 }
 
+.compose-from-option .compose-from-name,
 .compose-from-option .compose-from-email {
   display: inline;
   max-width: 100%;
@@ -633,39 +579,4 @@ html[data-keyboard-open='1'] .ant-select-dropdown:not(:has(.compose-from-option)
   ) !important;
   overflow-y: auto !important;
   -webkit-overflow-scrolling: touch;
-}
-
-/* AccountForm sender aliases & AiSettingsPage custom channel headers: stack cleanly on 360px - 430px */
-@media (max-width: 600px) {
-  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start,
-  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start {
-    flex-wrap: wrap !important;
-    padding: 8px;
-    border: 1px solid var(--ant-color-border-secondary, rgba(0, 0, 0, 0.08));
-    border-radius: 8px;
-    background: var(--ant-color-fill-quaternary, rgba(0, 0, 0, 0.02));
-  }
-
-  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:first-child,
-  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:first-child {
-    width: auto !important;
-    flex: 1 1 calc(100% - 48px) !important;
-    min-width: 0 !important;
-  }
-
-  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:nth-child(2),
-  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-form-item:nth-child(2) {
-    order: 3;
-    flex: 1 0 100% !important;
-    width: 100% !important;
-    min-width: 0 !important;
-  }
-
-  .ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-btn,
-  .account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start > .ant-btn {
-    order: 2;
-    flex: none;
-    min-width: 36px;
-    min-height: 36px;
-  }
 }

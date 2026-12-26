@@ -48,6 +48,11 @@ const NODE_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 const NODE_EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(12);
 const FIRST_BOOT_READY_TIMEOUT: Duration = Duration::from_secs(180);
 const WARM_BOOT_READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// First start after an app update may rewrite the whole mailbox (e.g. v0.7.0 regroups conversations) in one
+/// transaction. Killing the server halfway rolls everything back, so a short limit would fail on every retry.
+const UPGRADE_BOOT_READY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Records the latest database migration that finished successfully in this data directory.
+const MIGRATION_MARKER_FILE: &str = "migrated-schema";
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -62,6 +67,7 @@ pub enum StandaloneStatus {
     InitializingDb,
     StartingPostgres,
     StartingServer,
+    UpgradingData,
     Running {
         port: u16,
         pg_port: u16,
@@ -752,6 +758,23 @@ pub fn read_postmaster_pid(pgdata_dir: &Path) -> Option<u32> {
 fn read_server_pid_file(path: &Path) -> Option<u32> {
     let raw = fs::read_to_string(path).ok()?;
     raw.lines().next()?.trim().parse::<u32>().ok().filter(|&p| p > 0)
+}
+
+/// Tag of the newest database migration bundled with the runtime (`server/drizzle/meta/_journal.json`).
+fn bundled_migration_tag(server_index_js: &Path) -> Option<String> {
+    let journal = server_index_js.parent()?.join("drizzle").join("meta").join("_journal.json");
+    let parsed: serde_json::Value = serde_json::from_str(&fs::read_to_string(journal).ok()?).ok()?;
+    parsed.get("entries")?.as_array()?.last()?.get("tag")?.as_str().map(String::from)
+}
+
+fn read_migration_marker(base_dir: &Path) -> Option<String> {
+    fs::read_to_string(base_dir.join(MIGRATION_MARKER_FILE)).ok().map(|s| s.trim().to_string())
+}
+
+/// Existing data needs an upgrade unless the marker proves the bundled migrations already ran.
+/// Data created before the marker existed (v0.6.0 and earlier) counts as pending.
+fn has_pending_migrations(bundled: Option<&str>, applied: Option<&str>) -> bool {
+    bundled.is_none() || bundled != applied
 }
 
 fn write_server_pid_file(path: &Path, pid: u32) {
@@ -1814,7 +1837,14 @@ impl StandaloneManager {
         }
 
         // Stage 3: Spawn DaMail Node.js 22 Server via standalone-bootstrap.mjs
-        self.set_status(StandaloneStatus::StartingServer);
+        let bundled_migration = bundled_migration_tag(&runtime.server_index_js);
+        let upgrading = !is_first_boot
+            && has_pending_migrations(bundled_migration.as_deref(), read_migration_marker(&base_dir).as_deref());
+        self.set_status(if upgrading {
+            StandaloneStatus::UpgradingData
+        } else {
+            StandaloneStatus::StartingServer
+        });
         let encoded_pass = percent_encoding::utf8_percent_encode(
             &pg_pass,
             percent_encoding::NON_ALPHANUMERIC,
@@ -1917,9 +1947,13 @@ impl StandaloneManager {
             });
         }
 
-        // Wait for `/healthz` + `/api/auth/status` HTTP 200 (180s budget on first-run Drizzle migrations, 60s warm boot)
+        // Wait for `/healthz` + `/api/auth/status` HTTP 200 (180s budget on first-run Drizzle migrations,
+        // 30min when existing data still has to be migrated, 60s warm boot)
         let ready_timeout = if is_first_boot {
             FIRST_BOOT_READY_TIMEOUT
+        } else if upgrading {
+            self.push_log("engine", "Upgrading existing data; this can take several minutes for large mailboxes...");
+            UPGRADE_BOOT_READY_TIMEOUT
         } else {
             WARM_BOOT_READY_TIMEOUT
         };
@@ -1938,6 +1972,12 @@ impl StandaloneManager {
                 message: err.clone(),
             });
             return Err(err);
+        }
+
+        if let Some(tag) = &bundled_migration {
+            if let Err(e) = fs::write(base_dir.join(MIGRATION_MARKER_FILE), format!("{tag}\n")) {
+                self.push_log("engine", &format!("Warning: could not save migration marker: {e}"));
+            }
         }
 
         // Atomically transition from Starting -> Running (abort & clean up if app exit began in the meantime)
@@ -2847,6 +2887,39 @@ mod tests {
         assert_eq!(json["pgPort"], 55432);
         assert_eq!(json["mcpUrl"], "http://127.0.0.1:8787/mcp");
         assert_eq!(st.running_base_url().as_deref(), Some("http://127.0.0.1:8787"));
+    }
+
+    #[test]
+    fn pending_migrations_are_detected_from_bundled_journal_and_marker() {
+        let dir = tempdir().unwrap();
+        let index_js = dir.path().join("server").join("index.js");
+        let meta = dir.path().join("server").join("drizzle").join("meta");
+        fs::create_dir_all(&meta).unwrap();
+        assert_eq!(bundled_migration_tag(&index_js), None);
+
+        fs::write(
+            meta.join("_journal.json"),
+            r#"{"entries":[{"idx":0,"tag":"0000_extensions"},{"idx":33,"tag":"0033_removed_messages"}]}"#,
+        )
+        .unwrap();
+        let bundled = bundled_migration_tag(&index_js);
+        assert_eq!(bundled.as_deref(), Some("0033_removed_messages"));
+
+        // Data written by v0.6.0 has no marker yet
+        assert_eq!(read_migration_marker(dir.path()), None);
+        assert!(has_pending_migrations(bundled.as_deref(), None));
+        assert!(has_pending_migrations(bundled.as_deref(), Some("0029_insight_reply_dismissed")));
+        assert!(has_pending_migrations(None, Some("0033_removed_messages")));
+
+        fs::write(dir.path().join(MIGRATION_MARKER_FILE), "0033_removed_messages\n").unwrap();
+        assert!(!has_pending_migrations(bundled.as_deref(), read_migration_marker(dir.path()).as_deref()));
+        assert!(UPGRADE_BOOT_READY_TIMEOUT > FIRST_BOOT_READY_TIMEOUT);
+    }
+
+    #[test]
+    fn bundled_journal_of_this_repo_is_readable() {
+        let index_js = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/index.js");
+        assert!(bundled_migration_tag(&index_js).is_some_and(|tag| tag.starts_with("00")));
     }
 
     #[test]

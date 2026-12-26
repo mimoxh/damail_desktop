@@ -88,8 +88,9 @@ export function selectSendingAccountId(
     const matched = accounts.find((a) => a.id === paramId && a.enabled);
     if (matched) return matched.id;
   }
-  const enabled = accounts.find((a) => a.enabled);
-  return (enabled ?? accounts[0]).id;
+  // The list follows the user's custom order; the default sender stays the earliest added mailbox, as in the web app
+  const enabled = accounts.filter((a) => a.enabled);
+  return Math.min(...(enabled.length ? enabled : accounts).map((a) => a.id));
 }
 
 /** Compute total unread count consistently with DaMail's AppLayout (`inboxUnread` sum with stats fallback). */

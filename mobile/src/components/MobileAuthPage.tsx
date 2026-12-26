@@ -22,6 +22,7 @@ import {
 } from 'antd';
 import { useEffect, useState } from 'react';
 import { useLocale } from '@web/i18n';
+import { useMediaQuery } from '@web/hooks/viewport';
 import { AuthForm, LangSwitch, LogoMark } from '@web/pages/auth/AuthForm';
 import { useAuthSubmit, type AuthMode } from '@web/pages/auth/useAuthSubmit';
 import '@web/pages/auth/auth.css';
@@ -190,16 +191,22 @@ export function MobileAuthPage({
   };
 
   const connectedReady = Boolean(activeProfile && !showAddForm);
+  // Same single-column breakpoint as auth.css
+  const compact = useMediaQuery('(max-width: 900px)');
 
   return (
     <div className={`auth-page mobile-auth-page phase-${auth.phase}`}>
       <div className="auth-topline" aria-hidden="true" />
       <main className="auth-main mobile-auth-main">
         <div className="mobile-auth-topbar">
-          <div className="auth-compact-logo" style={{ marginBottom: 0 }}>
-            <LogoMark />
-            <span>DaMail</span>
-          </div>
+          {connectedReady && compact ? (
+            <span />
+          ) : (
+            <div className="auth-compact-logo">
+              <LogoMark />
+              <span>DaMail</span>
+            </div>
+          )}
           <LangSwitch />
         </div>
 
@@ -443,7 +450,7 @@ export function MobileAuthPage({
           )}
 
           {/* Account sign-in / setup form rendered seamlessly on the same page once connected */}
-          {connectedReady && <AuthForm auth={auth} mode={authMode} />}
+          {connectedReady && <AuthForm auth={auth} mode={authMode} compact={compact} />}
         </div>
 
         <div className="auth-main-foot" style={{ marginTop: 18 }}>

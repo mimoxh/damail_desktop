@@ -286,6 +286,31 @@ body,
 
 /* ───────────────────── Unified Desktop Auth Page Additions ───────────────────── */
 
+/* Only shown once auth.css hides the left side; upstream v0.7.0 dropped these rules with its own logo row */
+.auth-compact-logo {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 28px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ant-color-text);
+}
+@media (max-width: 900px) {
+  .auth-compact-logo {
+    display: flex;
+    justify-content: center;
+  }
+  .auth-form .auth-compact-logo .auth-logo-mark {
+    width: 36px;
+    height: 36px;
+    margin: 0;
+    border-radius: calc(10px * var(--mh-r));
+    font-size: 19px;
+    box-shadow: none;
+  }
+}
+
 .desktop-auth-topbar {
   position: absolute;
   top: 20px;
@@ -374,12 +399,13 @@ body,
   top: var(--desktop-titlebar-height) !important;
   height: calc(100vh - var(--desktop-titlebar-height)) !important;
 }
-.ant-drawer .ant-drawer-mask {
+/* The 768-1023px navigation drawer is inset by upstream itself */
+.ant-drawer:not(.tablet-nav-drawer) .ant-drawer-mask {
   top: 0 !important;
   height: 100% !important;
 }
 .ant-drawer.ant-drawer-right .ant-drawer-content-wrapper,
-.ant-drawer.ant-drawer-left .ant-drawer-content-wrapper {
+.ant-drawer.ant-drawer-left:not(.tablet-nav-drawer) .ant-drawer-content-wrapper {
   top: 0 !important;
   height: 100% !important;
 }
@@ -423,6 +449,11 @@ body,
 }
 
 /* ───────────────────── Notifications Module Portal ───────────────────── */
+
+/* Browser notifications are replaced by the native ones under Notifications */
+.appearance-row:has(#desktop-hint) {
+  display: none;
+}
 
 .app-nav.ant-menu > li.desktop-notify-nav-host {
   margin: 0;

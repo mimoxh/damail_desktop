@@ -73,6 +73,10 @@ export function formatStandaloneStatusLabel(status: StandaloneStatus, zh: boolea
       return zh ? '正在启动本地数据库...' : 'Starting local database...';
     case 'startingServer':
       return zh ? '正在启动本机服务...' : 'Starting local service...';
+    case 'upgradingData':
+      return zh
+        ? '正在升级本地数据，邮件较多时需要几分钟，请不要退出...'
+        : 'Upgrading local data. This can take several minutes for large mailboxes. Please keep the app open...';
     case 'running':
       return zh
         ? `运行中 · 127.0.0.1:${status.port}`
@@ -93,6 +97,7 @@ export function isStandaloneBusy(status: StandaloneStatus): boolean {
     status.state === 'initializingDb' ||
     status.state === 'startingPostgres' ||
     status.state === 'startingServer' ||
+    status.state === 'upgradingData' ||
     status.state === 'stopping'
   );
 }

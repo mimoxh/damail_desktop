@@ -12,7 +12,7 @@ import {
   patchAndroidManifestXml,
 } from '../scripts/patch-android-project.mjs';
 import { patchIosInfoPlistXml } from '../scripts/patch-ios-project.mjs';
-import { buildMailSnapshot, evaluateSnapshotFetchResponses } from '../src/bridge-helpers.ts';
+import { buildMailSnapshot, evaluateSnapshotFetchResponses, selectSendingAccountId } from '../src/bridge-helpers.ts';
 import {
   extractLocalizedReleaseNotes,
   filterMobileReleases,
@@ -304,16 +304,24 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     // B-1 regression guard: .mobile-page-inner must define definite height: 100% (not only min-height: 100%)
     assert.match(css, /\.mobile-page-inner\s*\{[^}]*\bheight:\s*100%;/);
     assert.doesNotMatch(css, /\.mobile-page-inner\s*\{[^}]*\boverflow:\s*hidden/);
-    // M-1 regression guard: Ant Design v6 uses .ant-modal-container and .compose-modal.is-narrow .ant-modal-body must override 100dvh
-    assert.ok(css.includes('.compose-modal.is-narrow .ant-modal-container'));
-    assert.match(css, /\.compose-modal\.is-narrow \.ant-modal-body\s*\{[^}]*height:\s*auto\s*!important/);
-    // v0.6.0 narrow-screen regression guards (360px - 430px):
-    // 1. ThreadList toolbar quick-sync button touch target >= 36px
-    assert.ok(css.includes('.mobile-canvas .ant-flex-vertical:has(> .thread-list) > .ant-flex-align-center'));
-    // 2. Overview needs-reply dismiss button always visible & touch-friendly
-    assert.match(css, /\.mobile-canvas \.overview-row-action\.ant-btn\s*\{[^}]*opacity:\s*1\s*!important/);
-    // 3. InsightCard header flex wrap & long model ID wrapping
-    assert.ok(css.includes('.mobile-canvas .insight-card > .ant-flex > .ant-flex'));
+    // v0.7.0: upstream lays out pages, the compose window and email bodies for phones itself. Overriding the same
+    // boxes here again would double the safe-area insets and fight its keyboard and scaling logic.
+    for (const superseded of [
+      '.compose-modal.is-narrow',
+      'iframe.email-frame',
+      '.mobile-canvas .settings-page',
+      '.mobile-canvas .overview-page',
+      ':has(> .thread-list)',
+      '.account-form',
+    ]) {
+      assert.equal(css.includes(superseded), false, `${superseded} is handled by web/src/styles/mobile-*.css`);
+    }
+    assert.match(css, /\.mobile-canvas,\s*\.mobile-shell \.assistant-dock\s*\{\s*--sab:\s*0px;/);
+    assert.match(css, /\.mobile-shell:not\(\.is-reading-thread\) \.mobile-canvas,[^}]*--sat:\s*0px;/);
+    // Upstream styles `.mobile-topbar` globally now; our own bar must not inherit it
+    assert.doesNotMatch(css, /\.mobile-topbar/);
+    // auth.css no longer styles this row, but both client login pages still render it
+    assert.match(css, /\.auth-compact-logo\s*\{[^}]*display:\s*flex/);
     // 4. Compose sender alias selector & portaled AntD 6 dropdown:
     //    - XProvider keeps default Select virtualization enabled globally (2,000+ model lists stay virtualized)
     //    - MobileAppLayout scopes virtual={false} only while .compose-modal is open
@@ -324,7 +332,13 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
       false,
       'XProvider must not globally disable Select virtualization',
     );
+    for (const sheet of ['foundation', 'mail', 'compose', 'core-pages', 'settings']) {
+      assert.ok(mainTsx.includes(`'@web/styles/mobile-${sheet}.css'`), `main.tsx must load mobile-${sheet}.css`);
+    }
+    assert.ok(mainTsx.indexOf('mobile-settings.css') < mainTsx.indexOf("'./mobile.css'"));
     const layoutTsx = readSrc('components/MobileAppLayout.tsx');
+    assert.ok(layoutTsx.includes('/mail?view=archive'));
+    assert.ok(layoutTsx.includes('publishIdentity(null)'));
     assert.ok(layoutTsx.includes('MobileComposeVirtualGuard'));
     assert.ok(layoutTsx.includes('<ConfigProvider virtual={!composeOpen}>'));
     assert.match(css, /(?:^|\n)\.compose-from-option\s*\{[^}]*display:\s*block\s*!important/);
@@ -361,13 +375,23 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
       /(?:^|\n)\.ant-select-dropdown\s*\{[^}]*max-height:/,
       'Global .ant-select-dropdown must not clip scrolled list holders with outer max-height',
     );
-    // 5. AccountForm sender aliases & AiSettingsPage custom headers stack cleanly on narrow screens
-    assert.ok(
-      css.includes('.ant-modal .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start'),
-    );
-    assert.ok(
-      css.includes('.account-form .ant-form-item-control-input-content > .ant-flex-vertical > .ant-flex.ant-flex-align-start'),
-    );
+  });
+
+  it('replaces upstream browser notifications, budget confirm, about and update modules in the bundle', async () => {
+    const config = fs.readFileSync(path.join(MOBILE_DIR, 'vite.config.ts'), 'utf8');
+    for (const [module, file] of [
+      ['lib/about', 'about-mobile.ts'],
+      ['hooks/updates', 'updates-mobile.ts'],
+      ['lib/desktopNotifications', 'web-notifications-mobile.ts'],
+      ['lib/budgetFetch', 'budget-fetch-mobile.ts'],
+    ] as const) {
+      assert.ok(config.includes(`'${module}': '${file}'`));
+      assert.ok(fs.existsSync(path.join(SRC_DIR, 'lib', file)));
+      const web = path.join(MOBILE_DIR, '../web/src', module);
+      assert.ok(fs.existsSync(`${web}.ts`) || fs.existsSync(`${web}.tsx`), `upstream moved ${module}`);
+    }
+    const notifications = await import('../src/lib/web-notifications-mobile.ts');
+    assert.equal(notifications.desktopPermission(), 'unsupported');
   });
 
   it('enforces minimal loopback-only Android network_security_config.xml and idempotent manifest patching', () => {
@@ -539,6 +563,17 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     assert.equal(evaluateSnapshotFetchResponses([{ ok: false, status: 401 }]), 'unauthorized');
     assert.equal(evaluateSnapshotFetchResponses([{ ok: false, status: 502 }]), 'network_error');
     assert.equal(evaluateSnapshotFetchResponses([{ ok: true, status: 200 }]), 'ok');
+  });
+
+  it('keeps the earliest added enabled mailbox as default sender after the list is reordered', () => {
+    const account = (id: number, enabled = true) => ({
+      id, name: String(id), email: `${id}@example.com`, enabled, status: 'idle', inboxUnread: 0, messageCount: 0,
+    });
+    const reordered = [account(5), account(2), account(1, false), account(3)];
+    assert.equal(selectSendingAccountId(reordered, new URLSearchParams()), 2);
+    assert.equal(selectSendingAccountId(reordered, new URLSearchParams('account=5')), 5);
+    assert.equal(selectSendingAccountId([account(4, false), account(1, false)], new URLSearchParams()), 1);
+    assert.equal(selectSendingAccountId([], new URLSearchParams()), null);
   });
 
   it('respects v0.6.0 replyDismissed suppression and draft fromAddress sending alias in mobile snapshot builder', () => {

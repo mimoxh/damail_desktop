@@ -20,6 +20,11 @@ import {
   useRadius,
 } from '@web/lib/theme';
 import '@web/styles.css';
+import '@web/styles/mobile-foundation.css';
+import '@web/styles/mobile-mail.css';
+import '@web/styles/mobile-compose.css';
+import '@web/styles/mobile-core-pages.css';
+import '@web/styles/mobile-settings.css';
 import './desktop.css';
 import { handleDesktopUnauthorizedSession, isUnauthorizedError } from './cache-helpers';
 import { desktopApi, hasTauri } from './desktop-api';

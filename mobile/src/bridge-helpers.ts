@@ -107,9 +107,10 @@ export function selectSendingAccountId(
     const matched = accounts.find((a) => a.id === fromQuery && a.enabled);
     if (matched) return matched.id;
   }
-  const firstEnabled = accounts.find((a) => a.enabled);
-  if (firstEnabled) return firstEnabled.id;
-  return accounts[0]?.id ?? null;
+  if (!accounts.length) return null;
+  // The list follows the user's custom order; the default sender stays the earliest added mailbox, as in the web app
+  const enabled = accounts.filter((a) => a.enabled);
+  return Math.min(...(enabled.length ? enabled : accounts).map((a) => a.id));
 }
 
 export function buildMailSnapshot(input: {

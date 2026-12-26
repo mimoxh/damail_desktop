@@ -45,7 +45,8 @@ import { MobileAuthPage } from './components/MobileAuthPage';
 import { MobileChangelogPage } from './components/MobileChangelogPage';
 import { MobileConnectionPage } from './components/MobileConnectionPage';
 import { MobileNotificationsPage } from './components/MobileNotificationsPage';
-import { useMobileEmailFit } from './hooks/useMobileEmailFit';
+import { useBudgetConfirm } from './hooks/useBudgetConfirm';
+import { useMobileLinks } from './hooks/useMobileLinks';
 import { useMobileSync } from './hooks/useMobileSync';
 import { useVisualViewport } from './hooks/useVisualViewport';
 import { hasNativeRuntime, mobileApi } from './mobile-api';
@@ -116,7 +117,7 @@ class MobileErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySta
 
 export function MobileApp() {
   useVisualViewport();
-  useMobileEmailFit();
+  useMobileLinks();
 
   const { pathname } = useLocation();
   if (pathname === '/oauth/result') {
@@ -126,6 +127,7 @@ export function MobileApp() {
 }
 
 function MobileMainApp() {
+  useBudgetConfirm();
   const { notification } = App.useApp();
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -339,6 +341,7 @@ function MobileMainApp() {
                   element={
                     <MobileAppLayout
                       key={`${activeServerUrl ?? 'none'}:${status.data!.user!.id ?? status.data!.user!.username}`}
+                      userId={status.data!.user!.id}
                       username={status.data!.user!.username}
                       mobileState={mobileState}
                       serverOffline={serverOffline}
@@ -347,7 +350,7 @@ function MobileMainApp() {
                   }
                 >
                   <Route path="/" element={<OverviewPage username={status.data!.user!.username} />} />
-                  <Route path="/mail" element={<MailPage />} />
+                  <Route path="/mail" element={<MailPage user={status.data!.user!} />} />
                   <Route path="/outbox" element={<OutboxPage />} />
                   <Route path="/dashboard" element={<DashboardPage />} />
                   <Route path="/subscriptions" element={<SubscriptionsPage />} />
@@ -375,7 +378,7 @@ function MobileMainApp() {
                       />
                     }
                   />
-                  <Route path="/settings/appearance" element={<AppearancePage />} />
+                  <Route path="/settings/appearance" element={<AppearancePage userId={status.data!.user!.id} />} />
                   <Route path="/settings/language" element={<LanguagePage />} />
                   <Route path="/settings/accounts" element={<AccountsPage />} />
                   <Route path="/settings/oauth" element={<OAuthAppsPage />} />

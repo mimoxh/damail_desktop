@@ -274,9 +274,11 @@ export function useDesktopSync(opts: {
       return;
     }
     navigateRef.current('/mail');
-    const btn =
-      (await waitForSelector<HTMLButtonElement>('.compose-button:not([disabled])', 2800)) ||
-      (await waitForSelector<HTMLButtonElement>('nav.app-rail button.ant-btn-primary:not([disabled])', 1200));
+    // Side panel, or the icon rail when the panel is collapsed or the window is narrower than 1024px
+    const btn = await waitForSelector<HTMLButtonElement>(
+      '.compose-button:not([disabled]), nav.app-rail button.ant-btn-primary:not([disabled])',
+      4000,
+    );
     if (btn) btn.click();
     else {
       messageRef.current.warning(

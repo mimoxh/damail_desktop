@@ -16,6 +16,9 @@ import { handleMobileUnauthorizedSession, subscribeMobileUnauthorized } from '..
 import { hasNativeRuntime, listenMobile, mobileApi } from '../mobile-api';
 import type { MailtoPayload, PendingMobileAction } from '../types';
 
+/** Asks the app shell (inside the compose provider) to open a draft. */
+export const OPEN_DRAFT_EVENT = 'damail-mobile:open-draft';
+
 interface ApiGetResult<T> {
   ok: boolean;
   status: number;
@@ -326,16 +329,7 @@ export function useMobileSync(opts: {
       const draftId = created.data.id;
       await qc.invalidateQueries({ queryKey: ['drafts'] });
       navigateRef.current('/outbox?tab=drafts');
-      const subjectEl = await waitForSelector<HTMLElement>(
-        `tr[data-row-key="${draftId}"] .outbox-subject`,
-        5000,
-      );
-      if (subjectEl) subjectEl.click();
-      else {
-        messageRef.current.info(
-          zh ? '已创建预填草稿，请在「草稿」列表中打开' : 'Prefilled draft created; open it from Drafts.',
-        );
-      }
+      window.dispatchEvent(new CustomEvent<number>(OPEN_DRAFT_EVENT, { detail: draftId }));
     },
     [handleUnauthorizedSession, qc],
   );

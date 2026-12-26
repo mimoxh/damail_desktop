@@ -7,12 +7,10 @@ import {
   CloudServerOutlined,
   ContactsOutlined,
   ContainerOutlined,
-  DeleteOutlined,
   EditOutlined,
   ExclamationCircleOutlined,
   FileTextOutlined,
   FireOutlined,
-  FolderOutlined,
   HistoryOutlined,
   HomeOutlined,
   HourglassOutlined,
@@ -26,6 +24,7 @@ import {
   NotificationOutlined,
   ProfileOutlined,
   ReadOutlined,
+  RightOutlined,
   RobotOutlined,
   SafetyOutlined,
   SecurityScanOutlined,
@@ -48,19 +47,23 @@ import {
   Drawer,
   Flex,
   Menu,
+  Spin,
   Tag,
   Typography,
   theme,
   type MenuProps,
 } from 'antd';
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { Outlet, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { api, type CurrentUser, type Folder } from '@web/api';
+import { AccountOrderButton } from '@web/components/AccountOrderButton';
 import { AccountSettingsModal } from '@web/components/AccountSettings';
 import { Assistant, preloadAssistant } from '@web/components/Assistant';
-import { ComposeProvider, useCompose } from '@web/components/Compose';
+import { ComposeProvider, preloadCompose, useCompose } from '@web/components/Compose';
+import { FolderIcon } from '@web/components/FolderIcon';
 import { CATEGORY_META } from '@web/components/Insight';
 import { labelHasName, labelName } from '@web/components/Labels';
+import { LoadBoundary } from '@web/components/LoadBoundary';
 import { useUpdateNotice } from '@web/components/UpdateNotice';
 import {
   useAccounts,
@@ -73,22 +76,15 @@ import {
   useStats,
 } from '@web/hooks/data';
 import { t, useLocale } from '@web/i18n';
-import { colorFor, folderLabel, sortFolders } from '@web/lib/format';
+import { defaultSenderId } from '@web/lib/accountOrder';
+import { archiveSources, flattenFolderTree, type FolderNode } from '@web/lib/folderTree';
+import { colorFor, folderLabel, folderTree } from '@web/lib/format';
+import { publishIdentity } from '@web/lib/liveSession';
 import { categoryOfQuery, categoryQuery, labelOfQuery, labelQuery } from '@web/lib/search';
+import { OPEN_DRAFT_EVENT } from '../hooks/useMobileSync';
 import { APP_VERSION } from '../lib/about-mobile';
 import { useNewRelease } from '../lib/updates-mobile';
 import type { MobileState } from '../types';
-
-const FOLDER_ICONS: Record<string, ReactNode> = {
-  '\\Inbox': <InboxOutlined />,
-  '\\Sent': <SendOutlined />,
-  '\\Drafts': <FileTextOutlined />,
-  '\\Archive': <ContainerOutlined />,
-  '\\All': <MailOutlined />,
-  '\\Flagged': <StarOutlined />,
-  '\\Junk': <WarningOutlined />,
-  '\\Trash': <DeleteOutlined />,
-};
 
 const CATEGORY_KEYS = [
   'finance',
@@ -101,7 +97,21 @@ const CATEGORY_KEYS = [
   'marketing',
 ];
 
+// Same key and format as the web sidebar: "accountId:folderPath" of every collapsed folder
+const COLLAPSED_FOLDERS = 'damail.sider.collapsedFolders';
+const collapseKey = (accountId: number, node: FolderNode<Folder>) => `${accountId}:${node.key}`;
+
+function loadCollapsedFolders(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(COLLAPSED_FOLDERS) ?? '[]');
+    return Array.isArray(saved) ? saved.filter((k): k is string => typeof k === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 interface MobileAppLayoutProps {
+  userId: number;
   username: string;
   mobileState: MobileState;
   serverOffline: boolean;
@@ -168,18 +178,19 @@ export function MobileAppLayout(props: MobileAppLayoutProps) {
 }
 
 function MobileShell({
+  userId,
   username,
   mobileState,
   serverOffline,
   onSwitchServer,
 }: MobileAppLayoutProps) {
-  useLiveEvents();
+  useLiveEvents(userId);
   useCategories();
   useUpdateNotice();
 
   const zh = useLocale() === 'zh-CN';
   const { token } = theme.useToken();
-  const { message } = AntApp.useApp();
+  const { message, modal } = AntApp.useApp();
   const compose = useCompose();
   const navigate = useNavigate();
   const location = useLocation();
@@ -201,6 +212,31 @@ function MobileShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [collapsedFolders, setCollapsedFolders] = useState(loadCollapsedFolders);
+
+  // Load the editor while the app is in the foreground so opening it later never waits for the local gateway
+  useEffect(() => {
+    const timer = window.setTimeout(preloadCompose, 2000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    const onOpenDraft = (e: Event) => compose({ draftId: (e as CustomEvent<number>).detail });
+    window.addEventListener(OPEN_DRAFT_EVENT, onOpenDraft);
+    return () => window.removeEventListener(OPEN_DRAFT_EVENT, onOpenDraft);
+  }, [compose]);
+
+  const toggleFolder = useCallback((key: string) => {
+    setCollapsedFolders((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      try {
+        localStorage.setItem(COLLAPSED_FOLDERS, JSON.stringify(next));
+      } catch {
+        // Only the remembered state is lost
+      }
+      return next;
+    });
+  }, []);
 
   const pathname = location.pathname;
   const inThreadDetail = pathname === '/mail' && Boolean(params.get('thread'));
@@ -270,13 +306,14 @@ function MobileShell({
     setAssistantOpen(false);
     compose({
       mode: 'new',
-      accountId: Number(params.get('account')) || accounts.data?.[0]?.id,
+      accountId: Number(params.get('account')) || defaultSenderId(accounts.data),
     });
   };
 
   const logout = async () => {
     try {
       await api('/api/auth/logout', { method: 'POST' });
+      publishIdentity(null);
     } catch (e) {
       message.error((e as Error).message);
       return;
@@ -295,6 +332,8 @@ function MobileShell({
       return [
         { path: '/settings/connection', label: zh ? '服务连接' : 'Server' },
         { path: '/notify/mobile', label: zh ? '通知' : 'Alerts' },
+        { path: '/notify/channels', label: t.layout.notify.channels },
+        { path: '/notify/deliveries', label: t.layout.notify.deliveries },
         { path: '/settings/accounts', label: t.layout.settings.accounts },
         { path: '/settings/appearance', label: t.layout.settings.appearance },
         { path: '/settings/language', label: t.layout.settings.language },
@@ -308,6 +347,8 @@ function MobileShell({
         { path: '/ai/analysis', label: t.layout.ai.mailAnalysis },
         { path: '/ai/labels', label: t.layout.ai.labels },
         { path: '/ai/rules', label: t.layout.ai.rules },
+        { path: '/ai/prompts', label: t.layout.ai.prompts },
+        { path: '/ai/requests', label: t.layout.ai.requests },
         { path: '/ai/stats', label: t.layout.ai.stats },
       ];
     }
@@ -322,18 +363,22 @@ function MobileShell({
     return null;
   }, [pathname, zh]);
 
-  const foldersByAccount = useMemo(() => {
-    const map = new Map<number, Folder[]>();
-    for (const f of folders.data ?? []) {
-      const list = map.get(f.accountId) ?? [];
-      list.push(f);
-      map.set(f.accountId, list);
-    }
-    for (const [id, list] of map.entries()) {
-      map.set(id, sortFolders(list));
-    }
-    return map;
-  }, [folders.data]);
+  const folderRows = useMemo(
+    () =>
+      new Map(
+        (accounts.data ?? []).map((a) => {
+          const own = (folders.data ?? []).filter((f) => f.accountId === a.id);
+          const rows = flattenFolderTree(
+            folderTree(own),
+            (f) => f.syncEnabled,
+            (node) => collapsedFolders.includes(collapseKey(a.id, node)),
+          );
+          return [a.id, rows] as const;
+        }),
+      ),
+    [accounts.data, folders.data, collapsedFolders],
+  );
+  const hasArchive = archiveSources(accounts.data ?? [], folders.data ?? []).length > 0;
 
   const drawerMenuItems: MenuProps['items'] = useMemo(() => {
     const countBadge = (n: number) =>
@@ -349,8 +394,8 @@ function MobileShell({
     const pinnedLabels = (labels.data ?? []).filter((l) => l.pinned);
 
     const accountChildren = (accounts.data ?? []).map((acc) => {
-      const accFolders = foldersByAccount.get(acc.id) ?? [];
-      if (!accFolders.length) {
+      const rows = folderRows.get(acc.id) ?? [];
+      if (!rows.length) {
         return {
           key: `/mail?account=${acc.id}`,
           icon: (
@@ -377,11 +422,49 @@ function MobileShell({
             icon: <MailOutlined />,
             label: zh ? '该邮箱全部邮件' : 'All in account',
           },
-          ...accFolders.map((f) => ({
-            key: `/mail?folder=${f.id}`,
-            icon: FOLDER_ICONS[f.specialUse ?? ''] ?? <FolderOutlined />,
-            label: row(folderLabel(f), f.unreadCount),
-          })),
+          ...rows.map(({ node, depth, expandable, hidden }) => {
+            const { folder } = node;
+            const unread = [folder?.syncEnabled ? folder : null, ...hidden].reduce((n, f) => n + (f?.unreadCount ?? 0), 0);
+            const toggleKey = collapseKey(acc.id, node);
+            return {
+              // Not synced: offer to turn it on. Not selectable on the server: only groups its subfolders
+              key: !folder
+                ? `folder-parent:${toggleKey}`
+                : folder.syncEnabled
+                  ? `/mail?folder=${folder.id}`
+                  : `folder-off:${folder.id}`,
+              className: folder && !folder.syncEnabled ? 'mobile-folder-off' : undefined,
+              icon: (
+                <span className="anticon" style={{ marginInlineStart: Math.min(depth, 4) * 12 }}>
+                  <FolderIcon folder={folder} />
+                </span>
+              ),
+              label: (
+                <Flex justify="space-between" align="center" gap={8}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{node.name}</span>
+                  <Flex align="center" gap={4} style={{ flex: 'none' }}>
+                    {countBadge(unread)}
+                    {expandable && (
+                      <button
+                        type="button"
+                        className="mobile-folder-toggle"
+                        aria-expanded={!hidden.length}
+                        aria-label={
+                          hidden.length ? t.layout.mail.expandFolder(node.name) : t.layout.mail.collapseFolder(node.name)
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleFolder(toggleKey);
+                        }}
+                      >
+                        <RightOutlined rotate={hidden.length ? 0 : 90} />
+                      </button>
+                    )}
+                  </Flex>
+                </Flex>
+              ),
+            };
+          }),
         ],
       };
     });
@@ -409,6 +492,9 @@ function MobileShell({
           },
           { key: '/mail?view=starred', icon: <StarOutlined />, label: t.layout.mail.starred },
           { key: '/mail?view=sent', icon: <SendOutlined />, label: t.layout.mail.sent },
+          ...(hasArchive
+            ? [{ key: '/mail?view=archive', icon: <ContainerOutlined />, label: t.layout.mail.archive }]
+            : []),
           { key: '/mail?view=all', icon: <MailOutlined />, label: t.layout.mail.all },
           {
             key: '/mail?view=risky',
@@ -453,7 +539,18 @@ function MobileShell({
         ],
       },
       ...(accountChildren.length > 0
-        ? [{ type: 'group' as const, label: t.layout.mail.accounts, children: accountChildren }]
+        ? [
+            {
+              type: 'group' as const,
+              label: (
+                <Flex justify="space-between" align="center">
+                  {t.layout.mail.accounts}
+                  <AccountOrderButton accounts={accounts.data ?? []} compact />
+                </Flex>
+              ),
+              children: accountChildren,
+            },
+          ]
         : []),
       {
         type: 'group',
@@ -494,7 +591,9 @@ function MobileShell({
     ];
   }, [
     accounts.data,
-    foldersByAccount,
+    folderRows,
+    hasArchive,
+    toggleFolder,
     labels.data,
     st,
     totalUnread,
@@ -503,6 +602,25 @@ function MobileShell({
     token,
     zh,
   ]);
+
+  const offerFolderSync = (id: string) => {
+    const f = folders.data?.find((x) => String(x.id) === id);
+    if (!f) return;
+    modal.confirm({
+      title: t.layout.mail.folderOffTitle(folderLabel(f)),
+      content: t.layout.mail.folderOffDesc,
+      okText: t.layout.mail.folderOffEnable,
+      onOk: async () => {
+        try {
+          await api(`/api/admin/folders/${f.id}`, { method: 'PATCH', body: { syncEnabled: true } });
+          await qc.invalidateQueries({ queryKey: ['folders'] });
+          handleNav(`/mail?folder=${f.id}`);
+        } catch (e) {
+          message.error((e as Error).message);
+        }
+      },
+    });
+  };
 
   const handleNav = (dest: string) => {
     setAssistantOpen(false);
@@ -514,7 +632,7 @@ function MobileShell({
     <div className={`mobile-shell${inThreadDetail ? ' is-reading-thread' : ''}`}>
       {/* Safe-area top bar (hidden cleanly when reading a thread so ThreadView's back bar leads) */}
       {!inThreadDetail && (
-        <header className="mobile-topbar">
+        <header className="mobile-app-topbar">
           <button
             type="button"
             className="mobile-icon-btn"
@@ -524,8 +642,8 @@ function MobileShell({
             <MenuOutlined />
           </button>
 
-          <div className="mobile-topbar-title-wrap">
-            <span className="mobile-topbar-title">{pageTitle}</span>
+          <div className="mobile-app-title-wrap">
+            <span className="mobile-app-title">{pageTitle}</span>
             {mobileState.activeProfileName && (
               <button
                 type="button"
@@ -575,7 +693,11 @@ function MobileShell({
         style={{ display: assistantOpen ? 'none' : undefined }}
       >
         <div className="mobile-page-inner">
-          <Outlet />
+          <LoadBoundary>
+            <Suspense fallback={<Spin size="large" style={{ display: 'block', margin: '30vh auto 0' }} />}>
+              <Outlet />
+            </Suspense>
+          </LoadBoundary>
         </div>
       </main>
 
@@ -670,7 +792,7 @@ function MobileShell({
         onClose={() => setDrawerOpen(false)}
         size="default"
         styles={{
-          wrapper: { width: '84vw', maxWidth: 340 },
+          wrapper: { width: 'min(84vw, 340px)' },
           body: { padding: 0, display: 'flex', flexDirection: 'column' },
           header: { display: 'none' },
         }}
@@ -726,6 +848,8 @@ function MobileShell({
             style={{ borderInlineEnd: 0, background: 'transparent' }}
             onClick={({ key }) => {
               if (key.startsWith('/')) handleNav(key);
+              else if (key.startsWith('folder-parent:')) toggleFolder(key.slice('folder-parent:'.length));
+              else if (key.startsWith('folder-off:')) offerFolderSync(key.slice('folder-off:'.length));
             }}
           />
         </div>

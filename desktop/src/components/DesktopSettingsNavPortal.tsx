@@ -78,9 +78,9 @@ export function DesktopSettingsNavPortal() {
     };
 
     ensureHost();
-    const observeRoot = document.querySelector('.app-shell') ?? document.body;
+    // Below 1024px `#app-nav` lives in a drawer portaled to <body>, outside `.app-shell`
     const observer = new MutationObserver(ensureHost);
-    observer.observe(observeRoot, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
 
     return () => {
       observer.disconnect();
@@ -135,9 +135,9 @@ export function DesktopSettingsNavPortal() {
     };
 
     ensureHost();
-    const observeRoot = document.querySelector('.app-shell') ?? document.body;
+    // Below 1024px `#app-nav` lives in a drawer portaled to <body>, outside `.app-shell`
     const observer = new MutationObserver(ensureHost);
-    observer.observe(observeRoot, { childList: true, subtree: true });
+    observer.observe(document.body, { childList: true, subtree: true });
 
     return () => {
       observer.disconnect();
@@ -157,7 +157,8 @@ export function DesktopSettingsNavPortal() {
       return;
     }
     const timer = window.setTimeout(() => {
-      setFallbackVisible(true);
+      // In narrow windows the menu only mounts once its drawer is opened, which is not a failure
+      setFallbackVisible(!document.querySelector('.app-shell.is-tablet, .app-shell.is-mobile'));
     }, 450);
     return () => window.clearTimeout(timer);
   }, [needsFallback]);

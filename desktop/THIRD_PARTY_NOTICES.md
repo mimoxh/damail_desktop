@@ -34,6 +34,9 @@ The standalone all-in-one Windows installer bundles unmodified third-party runti
     > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - Bundled Node.js components include V8 (BSD-3-Clause), libuv (MIT), OpenSSL (Apache-2.0), ICU (Unicode License), zlib (zlib License), nghttp2 (MIT), and other open-source libraries documented in the official Node.js LICENSE.
 
+- **web-push** (`https://github.com/web-push-libs/web-push`, v4, used by the bundled DaMail server for Web Push notification channels)
+  - **License**: Mozilla Public License 2.0 (`https://www.mozilla.org/MPL/2.0/`). It is bundled unmodified into `server/index.js`; the source code is available from the repository above and from the npm registry.
+
 - **PostgreSQL 17** (`https://www.postgresql.org`, Windows x64 binary distribution packaged via EnterpriseDB, SHA256-verified at build time, pruned to core server binaries, loadable modules including `pg_trgm`, character encoding converters, and `share/` assets)
   - **Copyright**: Portions Copyright (c) 1996-2026, The PostgreSQL Global Development Group. Portions Copyright (c) 1994, The Regents of the University of California.
   - **License**: The PostgreSQL License:
