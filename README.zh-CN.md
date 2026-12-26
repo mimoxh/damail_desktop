@@ -10,13 +10,13 @@
 
 [English](README.md) | **简体中文**
 
-[![Release](https://img.shields.io/badge/release-desktop--v0.6.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078D6)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
+[![Release](https://img.shields.io/badge/release-desktop--v0.7.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078D6)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0)
 [![Tauri v2](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](desktop/README.md)
-[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.6.0-6e5494)](https://github.com/gopkg-dev/damail)
+[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.7.0-6e5494)](https://github.com/gopkg-dev/damail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[下载客户端 (`desktop-v0.6.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0) · [桌面端架构说明](desktop/README.md) · [问题反馈](https://github.com/mimoxh/damail_desktop/issues) · [原版上游文档](https://damail.app/zh/docs/)
+[下载客户端 (`desktop-v0.7.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0) · [桌面端架构说明](desktop/README.md) · [问题反馈](https://github.com/mimoxh/damail_desktop/issues) · [原版上游文档](https://damail.app/zh/docs/)
 
 </div>
 
@@ -31,13 +31,13 @@
 
 ## 一键下载与环境要求
 
-各平台安装包见 [`desktop-v0.6.0` 发布页面](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)。
+各平台安装包见 [`desktop-v0.7.0` 发布页面](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0)。
 
-- **Windows** — 使用内置本机服务的 NSIS 安装包 `DaMail Desktop_0.6.0_x64-setup.exe`，或运行独立程序 `damail-desktop.exe` 连接远程服务器。需要 Windows 10 或 11（x64）及 Microsoft Edge WebView2。
+- **Windows** — 使用内置本机服务的 NSIS 安装包 `DaMail Desktop_0.7.0_x64-setup.exe`，或运行独立程序 `damail-desktop.exe` 连接远程服务器。需要 Windows 10 或 11（x64）及 Microsoft Edge WebView2。
 - **macOS** — 通过 `.dmg` 安装桌面客户端并连接远程服务器。需要 macOS 13 或更新版本。
 - **Android** — 安装 `.apk` 后连接远程服务器。需要 Android 7.0 或更新版本。
 
-Windows 后续升级可直接运行新版安装包覆盖安装，本机数据库、邮件存储、主密钥与偏好设置均会保留。
+Windows 后续升级可直接运行新版安装包覆盖安装，本机数据库、邮件存储、主密钥与偏好设置均会保留。从 v0.6.0 升级后首次启动会升级本地邮件数据，邮件较多时需要几分钟，完成前请不要退出。
 
 ## 核心特性
 

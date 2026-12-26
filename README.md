@@ -10,13 +10,13 @@ Connect to your self-hosted DaMail server from Windows, macOS, or Android. On Wi
 
 **English** | [简体中文](README.zh-CN.md)
 
-[![Release](https://img.shields.io/badge/release-desktop--v0.6.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078D6)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0)
+[![Release](https://img.shields.io/badge/release-desktop--v0.7.0-1677ff)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Android-0078D6)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0)
 [![Tauri v2](https://img.shields.io/badge/built%20with-Tauri%20v2-24C8DB?logo=tauri&logoColor=white)](desktop/README.md)
-[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.6.0-6e5494)](https://github.com/gopkg-dev/damail)
+[![Upstream](https://img.shields.io/badge/upstream-gopkg--dev%2Fdamail%20v0.7.0-6e5494)](https://github.com/gopkg-dev/damail)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-[Download (`desktop-v0.6.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0) · [Desktop Details](desktop/README.md) · [Report Desktop Issues](https://github.com/mimoxh/damail_desktop/issues) · [Upstream Docs](https://damail.app/docs/)
+[Download (`desktop-v0.7.0`)](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0) · [Desktop Details](desktop/README.md) · [Report Desktop Issues](https://github.com/mimoxh/damail_desktop/issues) · [Upstream Docs](https://damail.app/docs/)
 
 </div>
 
@@ -31,13 +31,13 @@ Connect to your self-hosted DaMail server from Windows, macOS, or Android. On Wi
 
 ## Downloads
 
-Find the platform downloads on the [`desktop-v0.6.0` release page](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.6.0).
+Find the platform downloads on the [`desktop-v0.7.0` release page](https://github.com/mimoxh/damail_desktop/releases/tag/desktop-v0.7.0).
 
-- **Windows** — Use the NSIS installer `DaMail Desktop_0.6.0_x64-setup.exe` for the bundled local service, or the standalone `damail-desktop.exe` to connect to a remote server. Requires Windows 10 or 11 (x64) with Microsoft Edge WebView2.
+- **Windows** — Use the NSIS installer `DaMail Desktop_0.7.0_x64-setup.exe` for the bundled local service, or the standalone `damail-desktop.exe` to connect to a remote server. Requires Windows 10 or 11 (x64) with Microsoft Edge WebView2.
 - **macOS** — Use the `.dmg` to install the desktop client and connect to a remote server. Requires macOS 13 or later.
 - **Android** — Install the `.apk` to connect to a remote server. Requires Android 7.0 or later.
 
-To upgrade on Windows, run the newer installer over your existing installation. Your local database, mail storage, encrypted master key, and preferences are preserved.
+To upgrade on Windows, run the newer installer over your existing installation. Your local database, mail storage, encrypted master key, and preferences are preserved. The first start after updating from v0.6.0 upgrades the local mail data. This can take several minutes for large mailboxes, so keep the app open until it finishes.
 
 ## Desktop Highlights
 

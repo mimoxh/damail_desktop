@@ -9,15 +9,15 @@ mod tests {
 
     #[test]
     fn semver_comparison_handles_prefixes_and_prereleases() {
-        assert!(is_newer_version("0.6.0", "desktop-v0.7.0"));
-        assert!(is_newer_version("desktop-v0.6.0", "desktop-v0.6.1"));
-        assert!(is_newer_version("0.6.0", "v0.7.0"));
-        assert!(is_newer_version("0.6.0", "0.6.1"));
+        assert!(is_newer_version("0.7.0", "desktop-v0.8.0"));
+        assert!(is_newer_version("desktop-v0.7.0", "desktop-v0.7.1"));
+        assert!(is_newer_version("0.7.0", "v0.8.0"));
+        assert!(is_newer_version("0.7.0", "0.7.1"));
         assert!(is_newer_version("0.9.9", "1.0.0"));
-        assert!(!is_newer_version("0.6.0", "desktop-v0.6.0"));
-        assert!(!is_newer_version("0.6.0", "v0.6.0"));
-        assert!(!is_newer_version("0.6.0", "0.5.9"));
-        assert!(!is_newer_version("0.6.0", "invalid"));
+        assert!(!is_newer_version("0.7.0", "desktop-v0.7.0"));
+        assert!(!is_newer_version("0.7.0", "v0.7.0"));
+        assert!(!is_newer_version("0.7.0", "0.6.9"));
+        assert!(!is_newer_version("0.7.0", "invalid"));
     }
 
     #[test]
