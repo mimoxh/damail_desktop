@@ -103,7 +103,8 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
   附件 `DocumentViewPicker` 保存 → 外链/剪贴板 → 隐藏自检页 `/__probe/` 5/5 →
   强杀重开 Asset 主密钥 + 会话持久化 → HOME 退后台 / `aa start` 回前台 `ensureGatewayAlive`。
 - **2in1（MateBook Pro）**：识别 `2in1` → `desktop/src` + `web/src` 完整桌面布局；沉浸式标题栏
-  （`setWindowDecorVisible(false)`，系统窗口三键保留、Win32 三键 CSS 隐藏）；快捷键
+  （`setWindowDecorVisible(false)`，系统窗口三键保留、Win32 三键 CSS 隐藏），
+  标题栏空白处、品牌与服务器按钮均可拖曳移动窗口（页面手势 → `dmNative.startWindowDrag` → `startMoving()`；窗口最外缘仍是系统缩放热区）；快捷键
   `Ctrl/Cmd+R` 刷新、`Ctrl/Cmd+Q` 退出、`Ctrl/Cmd+K` 或 `/` 聚焦搜索、`mailto:` 唤起写信；
   `standaloneSupported:false` 隐藏本机引擎，`DesktopSettingsPage` override 隐藏托盘/自启/全局快捷键；
   同样跑通 mock 闭环、通知与自检页。

@@ -20,6 +20,7 @@
   padding-right: var(--dm-harmony-titlebar-inline) !important;
   box-sizing: border-box;
   font-family: 'HarmonyOS Sans SC', 'HarmonyOS Sans', 'PingFang SC', sans-serif !important;
+  touch-action: none;
 }
 
 .win-titlebar .win-titlebar-left {

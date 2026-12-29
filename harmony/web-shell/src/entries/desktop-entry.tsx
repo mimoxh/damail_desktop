@@ -2,5 +2,7 @@
 import '../../../../desktop/src/main.tsx';
 import '../harmony-desktop.css';
 import { installHarmonyShortcuts } from '../harmony-shortcuts';
+import { installHarmonyWindowDrag } from '../harmony-window-drag';
 
 installHarmonyShortcuts();
+installHarmonyWindowDrag();
