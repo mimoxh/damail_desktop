@@ -1,7 +1,8 @@
 /**
  * HarmonyOS 2in1 window dragging: the Tauri runtime that handles `data-tauri-drag-region` is absent
  * and ArkWeb covers the hidden system title bar, so the page starts the native move itself.
- * Waiting for a small movement keeps plain clicks on the title bar's server button working.
+ * Waiting for a small movement keeps plain clicks on the title bar's server button working;
+ * double-click toggles maximize outside controls.
  */
 const DRAG_THRESHOLD_PX = 4;
 
@@ -53,4 +54,9 @@ export function installHarmonyWindowDrag(): void {
     },
     true,
   );
+  window.addEventListener('dblclick', (event) => {
+    if (!(event.target instanceof Element) || !event.target.closest('.win-titlebar')) return;
+    if (event.target.closest('button, a, input, select, textarea, [role="button"]')) return;
+    window.dmNative?.toggleWindowMaximize?.();
+  });
 }

@@ -1,6 +1,7 @@
 import { common, Want } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { webview } from '@kit.ArkWeb';
+import { window } from '@kit.ArkUI';
 import { notificationManager } from '@kit.NotificationKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { picker } from '@kit.CoreFileKit';
@@ -218,6 +219,25 @@ class NativeProxy {
       }
     } catch (err) {
       hilog.warn(DOMAIN, TAG, 'startWindowDrag failed: %{public}s', errText(err));
+    }
+  }
+
+  /** EXIT_IMMERSIVE matches the system maximize button; the default presentation would go full screen. */
+  toggleWindowMaximize(): void {
+    try {
+      const w = HarmonyHost.mainWindow;
+      if (w) {
+        const status: window.WindowStatusType = w.getWindowStatus();
+        const maximized: boolean = status === window.WindowStatusType.MAXIMIZE ||
+          status === window.WindowStatusType.FULL_SCREEN;
+        const change: Promise<void> = maximized ?
+          w.recover() : w.maximize(window.MaximizePresentation.EXIT_IMMERSIVE);
+        change.catch((err: BusinessError) => {
+          hilog.warn(DOMAIN, TAG, 'toggleWindowMaximize failed: %{public}s', JSON.stringify(err));
+        });
+      }
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'toggleWindowMaximize threw: %{public}s', errText(err));
     }
   }
 
@@ -673,6 +693,7 @@ struct Index {
               'exitProbeMode',
               'quitApp',
               'startWindowDrag',
+              'toggleWindowMaximize',
               'getHarmonyInfo'
             ],
             controller: this.controller

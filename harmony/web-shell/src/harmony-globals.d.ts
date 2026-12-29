@@ -23,6 +23,7 @@ interface Window {
     exitProbeMode?: () => string;
     quitApp?: () => void;
     startWindowDrag?: () => void;
+    toggleWindowMaximize?: () => void;
     openExternal?: (url: string) => string;
   };
   __dmResolve?: (id: string, envelopeJson: string) => void;
