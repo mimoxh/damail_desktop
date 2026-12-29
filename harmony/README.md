@@ -31,12 +31,15 @@ harmony/rust_bridge (Rust cdylib, ohrs + napi-ohos 1.2, aarch64-unknown-linux-oh
 harmony/entry (ArkTS Stage, deviceTypes: phone/tablet/2in1, 权限 ohos.permission.INTERNET)
  ├─ common/HarmonyHost.ets  Asset 主密钥（querySync 带 RETURN_TYPE=ALL；AUTH_TYPE NONE +
  │                         DEVICE_FIRST_UNLOCKED）、rawfile 递归复制、shell 选择、safe-area
- ├─ entryability/EntryAbility.ets  onCreate 启动网关；onForeground ensureGatewayAlive；
+ ├─ common/HarmonyNotifier.ets  wantAgent（卡片/非静默按钮 START_ABILITY，复制/已读按钮
+ │                         SEND_COMMON_EVENT 私有事件）、actionButtons、通知原位更新/取消、剪贴板、缓存待处理激活
+ ├─ entryability/EntryAbility.ets  onCreate 启动网关 + 注册静默事件订阅；onCreate/onNewWant 解析通知 Want
+ │                         （冷启动经 harmonyBootstrapUrl(nextPath) 直达目标页）；onForeground；
  │                         windowSizeChange 切换 mobile/desktop；2in1 沉浸式标题栏
  └─ pages/Index.ets        ArkWeb（domStorage/javaScriptAccess/fileAccess=false/mixedMode=None）
      ├─ dmNative JS 桥：invoke → harmonyInvoke（sync methodList）+ effects 执行
-     ├─ effects：notificationManager（requestEnableNotification、SlotType.SERVICE_INFORMATION、
-     │           setBadgeNumber）、pasteboard、__dmEmit 事件、DocumentViewPicker + fileIo 附件保存
+     ├─ effects：HarmonyNotifier 发布通知（requestEnableNotification、SlotType.SERVICE_INFORMATION、
+     │           actionButtons/wantAgent、setBadgeNumber）、pasteboard、__dmEmit 事件、DocumentViewPicker + fileIo 附件保存
      ├─ 外链/ mailto:：onLoadIntercept → startAbility(viewData) / dispatch_mailto
      └─ 启动失败页：Asset 不可用等错误直接展示并拒绝继续（不降级）
 
@@ -108,13 +111,21 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
   `Ctrl/Cmd+R` 刷新、`Ctrl/Cmd+Q` 退出、`Ctrl/Cmd+K` 或 `/` 聚焦搜索、`mailto:` 唤起写信；
   `standaloneSupported:false` 隐藏本机引擎，`DesktopSettingsPage` override 隐藏托盘/自启/全局快捷键；
   同样跑通 mock 闭环、通知与自检页。
+- **通知交互（GitHub #2）**：新邮件/验证码/测试通知均携带 `wantAgent` 与 `actionButtons`：
+  点击卡片或非静默按钮走 `START_ABILITY` → `EntryAbility`（`onCreate`/`onNewWant`）→ `activate_notification`，
+  后台/最小化时拉起并聚焦主窗口（2in1 从最小化恢复），冷启动按 `nextPath` 直达目标页（如 `/mail?view=unread`；
+  `open-thread` 入队 pending action 由首屏 drain 打开会话）；
+  「复制验证码」通过 `SEND_COMMON_EVENT`（`publisherBundleName` 限定本应用）在后台写入系统剪贴板并原位更新通知为
+  「✓ 验证码已复制到剪贴板」，不抢占焦点，日志仅记录长度、不输出验证码明文；
+  「标为已读」静默调用 `/api/v1/threads/batch` + `/api/v1/stats`、更新角标并清理通知（测试通知静默清理）。
+  鸿蒙中文测试通知文案为「鸿蒙系统通知测试」，不再出现 "Windows 11"。
 
 ### 调试与证据采集
 
 ```bash
 hdc shell pidof com.damail.harmony.probe
 hdc fport tcp:9222 localabstract:webview_devtools_remote_<pid>
-curl http://127.0.0.1:9222/json   # ArkWeb DevTools（debug 构建自动开启：setWebDebuggingAccess(BuildProfile.DEBUG)）
+curl http://127.0.0.1:9222/json   # ArkWeb DevTools（debug 构建自动开启：setWebDebuggingAccess(BuildProfile.DEBUG)；release 为 false，不开放）
 hdc shell "hilog -x | grep -E 'DamailHarmony' | grep -v chromium"
 hdc shell snapshot_display -f /data/local/tmp/x.jpeg && hdc file recv /data/local/tmp/x.jpeg /tmp/x.jpeg
 ```
@@ -123,14 +134,16 @@ hdc shell snapshot_display -f /data/local/tmp/x.jpeg && hdc file recv /data/loca
   可取完整断言 JSON；`dmNative` 在 ArkWeb 上全部为 **同步 methodList**（`asyncMethodList` 无法返回
   值，Promise 只会解析到 0）。
 - 关键 hilog：`Asset master key loaded from Asset Store Kit`、`gateway started`、
-  `NOTIFICATION_PUBLISHED`、`BADGE_SET`、`ATTACHMENT_SAVED`、`EXTERNAL_URL_OPENED`、`PROBE_SUMMARY`。
+  `NOTIFICATION_PUBLISHED`、`NOTIFICATION_ACTION_RECEIVED`、`NOTIFICATION_COPY_OTP_CLIPBOARD_OK`、
+  `NOTIFICATION_MARK_READ_OK`、`NOTIFICATION_CANCELLED`、`NOTIFICATION_WANT`、`BADGE_SET`、
+  `ATTACHMENT_SAVED`、`EXTERNAL_URL_OPENED`、`PROBE_SUMMARY`（验证码/正文不写入日志）。
 
 ## 测试
 
 ```bash
 # damail-core（含新增空 feature test-hooks，仅探针/测试启用）
 cd crates/damail-core && cargo test --no-default-features --features mobile-rustls
-# rust_bridge 13 个单测（Asset 失败不降级、origin 隔离、安全矩阵、自愈、通知/SSE 等）
+# rust_bridge 17 个单测（Asset 失败不降级、origin 隔离、安全矩阵、自愈、通知/按钮/后台已读/SSE 等）
 cd harmony/rust_bridge && cargo test --lib
 # Vite 双壳
 cd harmony/web-shell && pnpm run build
@@ -143,4 +156,6 @@ cd harmony/web-shell && pnpm run build
   `harmony/rust_bridge` 开启用于隐藏自检页与自愈单测），默认构建行为不变。
 - 签名：`build-profile.json5` 保持 `signingConfigs: []`；仓库无任何证书/密码。
 - 已知限制：不含 Push Kit 离线推送（仅前台/存活期本地通知）；不提供托盘常驻/开机自启/全局热键；
-  `desktop` 测试通知文案仍沿用上游 "Windows 11 系统通知测试"；未在真机与真实远端 DaMail 上验证。
+  「复制验证码」「标为已读」等静默按钮经 `SEND_COMMON_EVENT` 投递，要求应用进程仍在后台存活
+  （HarmonyOS NEXT 第三方应用无后台服务；进程被强杀后静默按钮不触发，卡片与「打开邮件/前往审批」等
+  非静默按钮仍可冷启动）；未在真机与真实远端 DaMail 上验证。

@@ -7,7 +7,8 @@
  * `POST /api/admin/assistant/chat`.
  *
  * Usage: node harmony/mock-server/server.mjs [--port 8787]
- * Control: POST /api/mock/new-mail (adds an unread thread & broadcasts messages.new)
+ * Control: POST /api/mock/new-mail (adds an unread thread & broadcasts messages.new);
+ *   optional JSON body `{ "otp": "739251" }` makes it a verification-code mail
  */
 import http from 'node:http';
 import zlib from 'node:zlib';
@@ -292,22 +293,24 @@ const server = http.createServer(async (req, res) => {
     });
   }
   if (path === '/api/mock/new-mail' && method === 'POST') {
+    const body = await readBody(req);
+    const otp = typeof body.otp === 'string' && /^\d{4,8}$/.test(body.otp) ? body.otp : null;
     const id = 100 + state.threads.length + 1;
     const threadId = `thread-mock-${id}`;
-    const subject = `新邮件 · 服务器告警 #${id}`;
+    const subject = otp ? `您的登录验证码是 ${otp}` : `新邮件 · 服务器告警 #${id}`;
     state.messages[id] = {
       id, threadId, accountId: 1, accountEmail: 'demo@example.com', folder: 'INBOX', folderSpecialUse: 'inbox',
       messageId: `<mock-${id}@damail.local>`, subject,
       from: { name: 'Alert Bot', address: 'alert@damail.local' },
       to: [{ name: 'Demo User', address: 'demo@example.com' }], cc: [], replyTo: [],
       date: nowIso(), seen: false, flagged: false, answered: false,
-      text: `这是一封由 mock 控制接口触发的新邮件 #${id}。`,
-      html: `<p>这是一封由 <b>mock 控制接口</b> 触发的新邮件 #${id}。</p>`,
+      text: otp ? `您的登录验证码是 ${otp}，10 分钟内有效。` : `这是一封由 mock 控制接口触发的新邮件 #${id}。`,
+      html: otp ? `<p>您的登录验证码是 <b>${otp}</b>，10 分钟内有效。</p>` : `<p>这是一封由 <b>mock 控制接口</b> 触发的新邮件 #${id}。</p>`,
       attachments: [], truncated: false, size: 400, insight: null, labels: [],
       security: { verdict: 'safe', score: 0, signals: [], links: [], auth: null, source: 'rules' },
     };
     state.threads.unshift({
-      id: threadId, unread: true, subject, snippet: `这是一封由 mock 控制接口触发的新邮件 #${id}。`,
+      id: threadId, unread: true, subject, snippet: otp ? `您的登录验证码是 ${otp}，10 分钟内有效。` : `这是一封由 mock 控制接口触发的新邮件 #${id}。`,
       latestMessageId: id, from: { name: 'Alert Bot', address: 'alert@damail.local' },
       to: [{ name: 'Demo User', address: 'demo@example.com' }], lastDate: nowIso(),
       messageIds: [id], accountIds: [1],
@@ -448,7 +451,22 @@ const server = http.createServer(async (req, res) => {
     }
     return send(res, 200, { updated: ids.length });
   }
-  if (path === '/api/v1/threads/batch' || path === '/api/v1/messages/labels' || path === '/api/v1/threads/labels') {
+  if (path === '/api/v1/threads/batch' && method === 'POST') {
+    const body = await readBody(req);
+    const threadIds = Array.isArray(body.threadIds) ? body.threadIds : [];
+    if (body.action === 'read') {
+      const wanted = new Set(threadIds);
+      for (const t of state.threads) {
+        if (!wanted.has(t.id)) continue;
+        for (const id of t.messageIds) { if (state.messages[id]) state.messages[id].seen = true; }
+        t.unread = false;
+      }
+      console.log(`[mock] threads/batch read threadIds=[${threadIds.join(',')}]`);
+      return send(res, 200, { updated: threadIds.length });
+    }
+    return send(res, 200, { updated: 0, ok: true });
+  }
+  if (path === '/api/v1/messages/labels' || path === '/api/v1/threads/labels') {
     const body = await readBody(req);
     if (Array.isArray(body.ids) && body.action === 'read') {
       for (const id of body.ids) { if (state.messages[id]) state.messages[id].seen = true; }

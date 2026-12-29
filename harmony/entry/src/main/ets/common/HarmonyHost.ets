@@ -82,6 +82,26 @@ export class HarmonyHost {
   static topInsetVp: number = 0;
   static decorVisible: boolean = true;
   static decorHeightVp: number = 0;
+  /** True once `harmonyStart` has succeeded and the N-API host state exists. */
+  static gatewayReady: boolean = false;
+  /** ArkWeb event sink installed by the Index page so EntryAbility can forward native effects. */
+  static webEventSink: ((name: string, payloadJson: string) => void) | null = null;
+
+  static setWebEventSink(sink: ((name: string, payloadJson: string) => void) | null): void {
+    HarmonyHost.webEventSink = sink;
+  }
+
+  static emitWebEvent(name: string, payloadJson: string): void {
+    const sink = HarmonyHost.webEventSink;
+    if (sink === null) {
+      return;
+    }
+    try {
+      sink(name, payloadJson);
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'emitWebEvent failed: %{public}s', JSON.stringify(err));
+    }
+  }
 
   /** Phone / tablet narrow -> mobile 5-tab shell; 2in1 or wide window -> desktop shell. */
   static chooseShell(deviceType: string, widthVp: number): string {

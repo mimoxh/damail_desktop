@@ -85,6 +85,10 @@ mod bridge {
     /// `{ ok, value?, error?, effects? }`.
     #[napi]
     pub fn harmony_invoke(command: String, shell: String, args_json: String) -> String {
+        dispatch_envelope_json(command, shell, args_json)
+    }
+
+    fn dispatch_envelope_json(command: String, shell: String, args_json: String) -> String {
         let args: Value = serde_json::from_str(&args_json).unwrap_or(Value::Null);
         let Some(state) = current() else {
             return serde_json::to_string(&Envelope::err(
@@ -95,6 +99,44 @@ mod bridge {
         let envelope = commands::dispatch(&state, &shell, &command, &args);
         serde_json::to_string(&envelope)
             .unwrap_or_else(|_| r#"{"ok":false,"error":"[dm:serialize_failed] Failed to encode response"}"#.to_string())
+    }
+
+    struct InvokeTask {
+        command: String,
+        shell: String,
+        args_json: String,
+    }
+
+    impl napi_ohos::Task for InvokeTask {
+        type Output = String;
+        type JsValue = String;
+
+        fn compute(&mut self) -> Result<Self::Output> {
+            Ok(dispatch_envelope_json(
+                self.command.clone(),
+                self.shell.clone(),
+                self.args_json.clone(),
+            ))
+        }
+
+        fn resolve(&mut self, _env: napi_ohos::Env, output: Self::Output) -> Result<Self::JsValue> {
+            Ok(output)
+        }
+    }
+
+    /// Async variant of `harmony_invoke`: the dispatch runs on a libuv worker thread so network
+    /// round-trips (background mark-read, probing) never block the ArkTS UI thread.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn harmony_invoke_async(
+        command: String,
+        shell: String,
+        args_json: String,
+    ) -> napi_ohos::bindgen_prelude::AsyncTask<InvokeTask> {
+        napi_ohos::bindgen_prelude::AsyncTask::new(InvokeTask {
+            command,
+            shell,
+            args_json,
+        })
     }
 
     /// Switch the active UI shell (`mobile` | `desktop`), leave probe mode and issue a fresh

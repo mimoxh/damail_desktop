@@ -10,10 +10,19 @@ import {
   SHELL_MOBILE
 } from '../common/HarmonyHost';
 import {
+  actionKindOf,
+  dispose as disposeNotifier,
+  ensureActionSubscriber,
+  handleOpenActivation,
+  processPendingActivation,
+  queuePendingActivation
+} from '../common/HarmonyNotifier';
+import {
   harmonyStart,
   harmonyEnsureAlive,
   harmonySwitchShell,
-  harmonyStop
+  harmonyStop,
+  harmonyBootstrapUrl
 } from 'libdamail_bridge.so';
 
 interface StartEnvelope {
@@ -49,6 +58,13 @@ interface SwitchEnvelope {
   port?: number;
 }
 
+interface BootstrapEnvelope {
+  ok: boolean;
+  bootstrapUrl?: string;
+  shell?: string;
+  error?: string;
+}
+
 export default class EntryAbility extends UIAbility {
   private windowEventsBound: boolean = false;
   private engineStarted: boolean = false;
@@ -57,10 +73,13 @@ export default class EntryAbility extends UIAbility {
     HarmonyHost.context = this.context;
     hilog.info(DOMAIN, TAG, 'EntryAbility onCreate deviceType=%{public}s', deviceInfo.deviceType);
     this.captureMailtoWant(want);
+    this.captureNotificationWant(want, true);
+    ensureActionSubscriber();
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     this.captureMailtoWant(want);
+    this.captureNotificationWant(want, false);
   }
 
   private captureMailtoWant(want: Want): void {
@@ -68,6 +87,44 @@ export default class EntryAbility extends UIAbility {
     if (uri && uri.toLowerCase().startsWith('mailto:')) {
       AppStorage.setOrCreate<string>('pendingMailto', uri);
       hilog.info(DOMAIN, TAG, 'captured mailto want');
+    }
+  }
+
+  /** Notification body tap / non-silent action button delivered via START_ABILITY. */
+  private captureNotificationWant(want: Want, cold: boolean): void {
+    try {
+      const params = want.parameters as Record<string, Object> | undefined;
+      if (!params) {
+        return;
+      }
+      const rawAction = params['dmAction'];
+      if (typeof rawAction !== 'string' || (rawAction as string).length === 0) {
+        return;
+      }
+      const action: string = rawAction as string;
+      const rawProfile = params['dmProfileId'];
+      const profileId: string = typeof rawProfile === 'string' ? rawProfile as string : '';
+      let notificationId: number = 0;
+      const rawNotifId = params['dmNotificationId'];
+      if (typeof rawNotifId === 'number') {
+        notificationId = rawNotifId as number;
+      } else if (typeof rawNotifId === 'string') {
+        const parsed: number = parseInt(rawNotifId as string, 10);
+        notificationId = isNaN(parsed) ? 0 : parsed;
+      }
+      const treatAsCold: boolean = cold || !HarmonyHost.gatewayReady;
+      // Privacy: only the action kind is logged (open-path/open-thread/...), never raw params.
+      hilog.info(DOMAIN, TAG, 'NOTIFICATION_WANT kind=%{public}s cold=%{public}s id=%{public}d',
+        actionKindOf(action), String(treatAsCold), notificationId);
+      if (treatAsCold) {
+        queuePendingActivation(action, profileId, true, notificationId);
+        return;
+      }
+      handleOpenActivation(action, profileId, false, notificationId).catch((err: Object) => {
+        hilog.error(DOMAIN, TAG, 'NOTIFICATION_WANT_HANDLE_FAILED err=%{public}s', JSON.stringify(err));
+      });
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'captureNotificationWant failed: %{public}s', JSON.stringify(err));
     }
   }
 
@@ -125,17 +182,40 @@ export default class EntryAbility extends UIAbility {
         }
         const activeShell: string = started.shell ?? shellForStart;
         HarmonyHost.shell = activeShell;
+        HarmonyHost.gatewayReady = true;
         AppStorage.setOrCreate<string>('gatewayError', '');
         AppStorage.setOrCreate<string>('shell', activeShell);
         AppStorage.setOrCreate<number>('gatewayPort', started.port ?? 0);
-        AppStorage.setOrCreate<string>('bootstrapUrl', started.bootstrapUrl);
+
+        // Cold start from a notification: resolve the pending activation before the WebView loads.
+        // `open-path` activations boot straight into the target path via a fresh bootstrap URL;
+        // other open actions queue a pending action that the shell drains on first mount.
+        let bootstrapUrl: string = started.bootstrapUrl;
+        try {
+          const nextPath: string | null = await processPendingActivation();
+          if (nextPath !== null) {
+            const raw: string = harmonyBootstrapUrl(nextPath);
+            const res: BootstrapEnvelope = JSON.parse(raw) as BootstrapEnvelope;
+            if (res.ok && res.bootstrapUrl) {
+              bootstrapUrl = res.bootstrapUrl;
+              hilog.info(DOMAIN, TAG, 'cold notification activation nextPath=%{public}s', nextPath);
+            } else {
+              hilog.warn(DOMAIN, TAG, 'cold notification bootstrap override failed: %{public}s',
+                res.error ?? raw);
+            }
+          }
+        } catch (activationErr) {
+          hilog.warn(DOMAIN, TAG, 'cold notification activation failed: %{public}s', JSON.stringify(activationErr));
+        }
+        AppStorage.setOrCreate<string>('bootstrapUrl', bootstrapUrl);
         hilog.info(DOMAIN, TAG,
           'gateway started port=%{public}d shell=%{public}s url=%{public}s',
-          started.port ?? 0, activeShell, started.bootstrapUrl);
+          started.port ?? 0, activeShell, bootstrapUrl);
         this.configureWindowChrome(activeShell);
       } catch (err) {
         const e = err as Error;
         const message: string = e && e.message ? e.message : JSON.stringify(err);
+        HarmonyHost.gatewayReady = false;
         AppStorage.setOrCreate<string>('gatewayError', message);
         AppStorage.setOrCreate<string>('bootstrapUrl', '');
         hilog.error(DOMAIN, TAG, 'startup failed: %{public}s', message);
@@ -254,6 +334,12 @@ export default class EntryAbility extends UIAbility {
   }
 
   onDestroy(): void {
+    HarmonyHost.gatewayReady = false;
+    try {
+      disposeNotifier();
+    } catch (err) {
+      hilog.warn(DOMAIN, TAG, 'notifier dispose failed: %{public}s', JSON.stringify(err));
+    }
     try {
       const res: string = harmonyStop();
       hilog.info(DOMAIN, TAG, 'onDestroy harmonyStop %{public}s', res);

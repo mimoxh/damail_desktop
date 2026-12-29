@@ -22,6 +22,12 @@ export declare function harmonyHealth(): string
   */
 export declare function harmonyInvoke(command: string, shell: string, argsJson: string): string
 
+/**
+  * Async variant of `harmony_invoke`: the dispatch runs on a libuv worker thread so network
+  * round-trips (background mark-read, probing) never block the ArkTS UI thread.
+  */
+export declare function harmonyInvokeAsync(command: string, shell: string, argsJson: string): Promise<string>
+
 /** Prepare an authenticated attachment download into the sandbox cache directory. */
 export declare function harmonyPrepareDownload(url: string): string
 

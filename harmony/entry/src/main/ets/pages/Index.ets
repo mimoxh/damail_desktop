@@ -3,7 +3,6 @@ import BuildProfile from 'BuildProfile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { webview } from '@kit.ArkWeb';
 import { window } from '@kit.ArkUI';
-import { notificationManager } from '@kit.NotificationKit';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { picker } from '@kit.CoreFileKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -14,6 +13,13 @@ import {
   HarmonyHost,
   HarmonyProbeInfo
 } from '../common/HarmonyHost';
+import {
+  NotificationEffect,
+  ensureActionSubscriber,
+  publishFromEffect,
+  requestNotificationEnabled,
+  setBadge
+} from '../common/HarmonyNotifier';
 import {
   harmonyInvoke,
   harmonyEnsureAlive,
@@ -31,14 +37,9 @@ interface InvokeEnvelope {
   effects?: InvokeEffect[];
 }
 
-interface InvokeEffect {
-  type: string;
+interface InvokeEffect extends NotificationEffect {
   name?: string;
   payload?: Object;
-  title?: string;
-  body?: string;
-  attribution?: string | null;
-  sound?: boolean;
   text?: string;
   count?: number;
 }
@@ -116,7 +117,6 @@ function errorEnvelope(code: string, detail: string): string {
 
 class NativeProxy {
   private controller: webview.WebviewController;
-  private notificationId: number = 1000;
 
   constructor(controller: webview.WebviewController) {
     this.controller = controller;
@@ -287,6 +287,11 @@ class NativeProxy {
     this.runJs(script);
   }
 
+  /** Entry point for native-side effects (EntryAbility notification activations) to reach the shell. */
+  publishWebEvent(name: string, payloadJson: string): void {
+    this.emitEvent(name, payloadJson);
+  }
+
   private applyEffects(envelopeJson: string): void {
     let env: InvokeEnvelope | null = null;
     try {
@@ -305,14 +310,9 @@ class NativeProxy {
       } else if (effect.type === 'clipboard' && typeof effect.text === 'string') {
         this.setClipboard(effect.text, true, '');
       } else if (effect.type === 'badge' && typeof effect.count === 'number') {
-        this.setBadge(effect.count);
+        setBadge(effect.count);
       } else if (effect.type === 'notification') {
-        this.publishNotification(
-          effect.title ?? 'DaMail',
-          effect.body ?? '',
-          effect.attribution ?? '',
-          effect.sound === true
-        );
+        publishFromEffect(effect);
       }
     }
   }
@@ -460,90 +460,11 @@ class NativeProxy {
   }
 
   private handleNotificationPermission(requestId: string): void {
-    this.requestNotificationEnabled().then((enabled: boolean) => {
+    requestNotificationEnabled().then((enabled: boolean) => {
       hilog.info(DOMAIN, TAG, 'NOTIFICATION_PERMISSION enabled=%{public}s', String(enabled));
       const value: EnabledValue = { enabled: enabled };
       const envelope: PermissionEnvelope = { ok: true, value: value };
       this.finish(requestId, JSON.stringify(envelope));
-    });
-  }
-
-  private requestNotificationEnabled(): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
-      try {
-        notificationManager.isNotificationEnabled().then((enabled: boolean) => {
-          if (enabled) {
-            resolve(true);
-            return;
-          }
-          const ctx = HarmonyHost.context;
-          if (!ctx) {
-            resolve(false);
-            return;
-          }
-          notificationManager.requestEnableNotification(ctx).then(() => {
-            hilog.info(DOMAIN, TAG, 'requestEnableNotification granted');
-            resolve(true);
-          }).catch((err: BusinessError) => {
-            hilog.error(DOMAIN, TAG, 'requestEnableNotification failed: %{public}s', JSON.stringify(err));
-            resolve(false);
-          });
-        }).catch((err: BusinessError) => {
-          hilog.error(DOMAIN, TAG, 'isNotificationEnabled failed: %{public}s', JSON.stringify(err));
-          resolve(false);
-        });
-      } catch (err) {
-        hilog.error(DOMAIN, TAG, 'notification permission threw: %{public}s', errText(err));
-        resolve(false);
-      }
-    });
-  }
-
-  private setBadge(count: number): void {
-    try {
-      notificationManager.setBadgeNumber(count).then(() => {
-        hilog.info(DOMAIN, TAG, 'BADGE_SET count=%{public}d', count);
-      }).catch((err: BusinessError) => {
-        hilog.warn(DOMAIN, TAG, 'setBadgeNumber failed: %{public}s', JSON.stringify(err));
-      });
-    } catch (err) {
-      hilog.warn(DOMAIN, TAG, 'setBadgeNumber threw: %{public}s', errText(err));
-    }
-  }
-
-  private publishNotification(title: string, body: string, attribution: string, sound: boolean): void {
-    const requestIdNum: number = ++this.notificationId;
-    this.requestNotificationEnabled().then((enabled: boolean) => {
-      if (!enabled) {
-        hilog.warn(DOMAIN, TAG, 'NOTIFICATION_SKIPPED permission disabled title=%{public}s', title);
-        return;
-      }
-      try {
-        const normal: notificationManager.NotificationBasicContent = {
-          title: title,
-          text: body,
-          additionalText: attribution.length > 0 ? attribution : undefined
-        };
-        const content: notificationManager.NotificationContent = {
-          notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
-          normal: normal
-        };
-        const request: notificationManager.NotificationRequest = {
-          id: requestIdNum,
-          content: content,
-          notificationSlotType: notificationManager.SlotType.SERVICE_INFORMATION
-        };
-        notificationManager.publish(request).then(() => {
-          hilog.info(DOMAIN, TAG,
-            'NOTIFICATION_PUBLISHED id=%{public}d slot=SERVICE_INFORMATION sound=%{public}s title=%{public}s body=%{public}s',
-            requestIdNum, String(sound), title, body);
-        }).catch((err: BusinessError) => {
-          hilog.error(DOMAIN, TAG, 'NOTIFICATION_PUBLISH_FAILED id=%{public}d err=%{public}s',
-            requestIdNum, JSON.stringify(err));
-        });
-      } catch (err) {
-        hilog.error(DOMAIN, TAG, 'publishNotification threw: %{public}s', errText(err));
-      }
     });
   }
 
@@ -577,6 +498,10 @@ struct Index {
     // Debug builds only: expose ArkWeb DevTools socket for `hdc fport tcp:9222 localabstract:webview_devtools_remote_<pid>`.
     webview.WebviewController.setWebDebuggingAccess(BuildProfile.DEBUG);
     hilog.info(DOMAIN, TAG, 'aboutToAppear setWebDebuggingAccess(%{public}s) shell=%{public}s', String(BuildProfile.DEBUG), HarmonyHost.shell);
+    HarmonyHost.setWebEventSink((name: string, payloadJson: string) => {
+      this.nativeProxy.publishWebEvent(name, payloadJson);
+    });
+    ensureActionSubscriber();
   }
 
   onBootstrapChanged(): void {

@@ -13,8 +13,10 @@ use damail_core::gateway::{
 };
 use damail_core::mailto::{parse_mailto, MailtoPayload};
 use damail_core::notifications::{
-    make_mobile_test_notification, make_test_notification, MailSnapshot, NotificationTracker,
-    OutgoingNotification, RecentNotificationEntry, ServerProfile,
+    build_toast_payload_for_notification, is_zh_locale, make_mobile_test_notification,
+    make_test_notification, parse_toast_activation, MailSnapshot, NotificationKind,
+    NotificationTracker, OutgoingNotification, RecentNotificationEntry, ServerProfile,
+    ToastActivation,
 };
 use damail_core::probe::probe_damail_server_with_cookie;
 use damail_core::time::local_minute_of_day;
@@ -88,6 +90,14 @@ pub enum PendingAction {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationButton {
+    pub label: String,
+    pub action: String,
+    pub silent: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Effect {
     Emit {
@@ -99,6 +109,11 @@ pub enum Effect {
         body: String,
         attribution: Option<String>,
         sound: bool,
+        kind: NotificationKind,
+        profile_id: Option<String>,
+        zh: bool,
+        action: String,
+        buttons: Vec<NotificationButton>,
     },
     Clipboard {
         text: String,
@@ -507,6 +522,7 @@ pub fn dispatch(state: &AppState, shell: &str, command: &str, args: &Value) -> E
         "copy_text" => Envelope::ok(Value::Null),
         "sync_mail_snapshot" => cmd_sync_mail_snapshot(state, shell, args),
         "send_test_notification" => cmd_send_test_notification(state, shell, args),
+        "activate_notification" => cmd_activate_notification(state, shell, args),
         "consume_pending_action" => {
             let next = state.pending_actions.lock().unwrap().pop_front();
             Envelope::ok(serde_json::to_value(next).unwrap_or(Value::Null))
@@ -952,12 +968,7 @@ fn cmd_sync_mail_snapshot(state: &AppState, shell: &str, args: &Value) -> Envelo
         effects.push(Effect::Clipboard { text: code });
     }
     for notif in &outcome.notifications {
-        effects.push(Effect::Notification {
-            title: notif.title.clone(),
-            body: notif.body.clone(),
-            attribution: notif.attribution.clone(),
-            sound: prefs.sound_enabled,
-        });
+        effects.push(effect_notification_from_outgoing(state, notif, prefs.sound_enabled));
     }
     let (codes, next_history_len) = {
         let tracker = state.notifications.lock().unwrap();
@@ -977,13 +988,58 @@ fn cmd_sync_mail_snapshot(state: &AppState, shell: &str, args: &Value) -> Envelo
     Envelope::ok_effects(value, effects)
 }
 
-fn effect_notification_from_outgoing(notif: &OutgoingNotification, sound: bool) -> Effect {
+fn toast_button_is_silent(arguments: &str) -> bool {
+    matches!(
+        parse_toast_activation(Some(arguments)),
+        Some(ToastActivation::CopyOtp(_))
+            | Some(ToastActivation::MarkRead(_))
+            | Some(ToastActivation::TestMarkRead)
+    )
+}
+
+fn effect_notification_from_outgoing(
+    state: &AppState,
+    notif: &OutgoingNotification,
+    sound: bool,
+) -> Effect {
+    let payload = build_toast_payload_for_notification(notif, sound);
+    let buttons = payload
+        .buttons
+        .iter()
+        .take(2)
+        .map(|b| NotificationButton {
+            label: b.label.clone(),
+            action: b.arguments.clone(),
+            silent: toast_button_is_silent(&b.arguments),
+        })
+        .collect();
     Effect::Notification {
         title: notif.title.clone(),
         body: notif.body.clone(),
         attribution: notif.attribution.clone(),
         sound,
+        kind: notif.kind.clone(),
+        profile_id: state.gateway.active_upstream().map(|u| u.profile_id),
+        zh: is_zh_locale(notif.locale.as_deref()),
+        action: payload.launch_args,
+        buttons,
     }
+}
+
+/// The upstream desktop test copy is hardcoded to "Windows 11" / "macOS"; on HarmonyOS the zh
+/// desktop-shell test notification gets platform-correct body copy before recording/publishing.
+fn apply_harmony_test_notification_body(notif: &mut OutgoingNotification) {
+    if !is_zh_locale(notif.locale.as_deref()) {
+        return;
+    }
+    notif.body = match notif.kind {
+        NotificationKind::VerificationCode => {
+            "这是一条鸿蒙系统验证码测试通知\n点击「复制验证码」或「标为已读」不会抢占当前焦点".to_string()
+        }
+        _ => {
+            "鸿蒙系统通知测试\n点击卡片可唤醒主窗口，点击「标为已读」将在后台静默完成".to_string()
+        }
+    };
 }
 
 fn cmd_send_test_notification(state: &AppState, shell: &str, args: &Value) -> Envelope {
@@ -992,7 +1048,8 @@ fn cmd_send_test_notification(state: &AppState, shell: &str, args: &Value) -> En
     let locale = arg_opt_str(args, "locale").or(cfg.locale.clone());
     let sound = cfg.notifications.sound_enabled;
     if shell == SHELL_DESKTOP {
-        let notif = make_test_notification(&kind, locale.as_deref());
+        let mut notif = make_test_notification(&kind, locale.as_deref());
+        apply_harmony_test_notification_body(&mut notif);
         let ts = now_ms();
         let recorded: RecentNotificationEntry = {
             let mut tracker = state.notifications.lock().unwrap();
@@ -1015,14 +1072,186 @@ fn cmd_send_test_notification(state: &AppState, shell: &str, args: &Value) -> En
                 })
         };
         let effects = vec![
-            effect_notification_from_outgoing(&notif, sound),
+            effect_notification_from_outgoing(state, &notif, sound),
             Effect::emit("desktop:state-changed"),
         ];
         Envelope::ok_effects(serde_json::to_value(recorded).unwrap_or(Value::Null), effects)
     } else {
         let notif = make_mobile_test_notification(&kind, locale.as_deref());
-        let effects = vec![effect_notification_from_outgoing(&notif, sound)];
+        let effects = vec![effect_notification_from_outgoing(state, &notif, sound)];
         Envelope::ok_effects(Value::Null, effects)
+    }
+}
+
+/// Port of the desktop `execute_background_mark_read` / `mark_threads_read_in_background` pair:
+/// silent `POST /api/v1/threads/batch` + `GET /api/v1/stats` against the active upstream with the
+/// stored session cookie; returns `(set_cookies, inbox_unread_total)`.
+async fn execute_background_mark_read(
+    state: &AppState,
+    base_url: &str,
+    cookie_hdr: Option<&str>,
+    thread_ids: &[String],
+) -> Result<(Vec<String>, Option<u32>), String> {
+    let base = base_url.trim_end_matches('/');
+    let client = state.gateway.http_client();
+    let mut req = client
+        .post(format!("{base}/api/v1/threads/batch"))
+        .timeout(std::time::Duration::from_secs(15))
+        .header("x-damail", "1")
+        .json(&serde_json::json!({
+            "threadIds": thread_ids,
+            "action": "read",
+        }));
+    if let Some(c) = cookie_hdr {
+        req = req.header(damail_core::reqwest::header::COOKIE, c);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let set_cookies: Vec<String> = resp
+        .headers()
+        .get_all(damail_core::reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(String::from))
+        .collect();
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let mut stats_req = client
+        .get(format!("{base}/api/v1/stats"))
+        .timeout(std::time::Duration::from_secs(15))
+        .header("x-damail", "1");
+    if let Some(c) = cookie_hdr {
+        stats_req = stats_req.header(damail_core::reqwest::header::COOKIE, c);
+    }
+    let mut next_unread = None;
+    if let Ok(stats_resp) = stats_req.send().await {
+        if stats_resp.status().is_success() {
+            if let Ok(json) = stats_resp.json::<serde_json::Value>().await {
+                next_unread = json
+                    .get("inboxUnreadTotal")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n.min(u32::MAX as u64) as u32);
+            }
+        }
+    }
+    Ok((set_cookies, next_unread))
+}
+
+fn cmd_activate_notification(state: &AppState, shell: &str, args: &Value) -> Envelope {
+    let action = arg_str(args, "action").unwrap_or_default();
+    let profile_id = arg_opt_str(args, "profileId");
+    let cold = arg_bool(args, "cold").unwrap_or(false);
+    let Some(activation) = parse_toast_activation(Some(&action)) else {
+        return Envelope::err("[dm:notification_action_invalid] Invalid notification action");
+    };
+    match activation {
+        ToastActivation::CopyOtp(code) => {
+            Envelope::ok(json!({ "type": "copyOtp", "text": code }))
+        }
+        ToastActivation::TestMarkRead => Envelope::ok(json!({ "type": "markRead" })),
+        ToastActivation::MarkRead(thread_ids) => {
+            let Some(upstream) = state.gateway.active_upstream() else {
+                return Envelope::err(
+                    "[dm:notification_server_changed] The notification's server is no longer active",
+                );
+            };
+            if profile_id.as_deref() != Some(upstream.profile_id.as_str()) {
+                return Envelope::err(
+                    "[dm:notification_server_changed] The notification's server is no longer active",
+                );
+            }
+            let cookie = state
+                .cookies
+                .cookie_header_for_url(&upstream.profile_id, &upstream.base_url);
+            let base_url = upstream.base_url.clone();
+            let active_profile_id = upstream.profile_id.clone();
+            let result = runtime().block_on(execute_background_mark_read(
+                state,
+                &base_url,
+                cookie.as_deref(),
+                &thread_ids,
+            ));
+            let (set_cookies, next_unread) = match result {
+                Ok(ok) => ok,
+                Err(e) => {
+                    return Envelope::err(format!(
+                        "[dm:notification_mark_read_failed|{e}] Background mark-read failed"
+                    ))
+                }
+            };
+            if !set_cookies.is_empty() {
+                let _ = state.cookies.apply_set_cookies_for_url(
+                    &active_profile_id,
+                    &base_url,
+                    &set_cookies,
+                );
+            }
+            let mut effects = Vec::new();
+            let still_active = state
+                .gateway
+                .active_upstream()
+                .map(|u| u.profile_id == active_profile_id)
+                .unwrap_or(false);
+            if still_active {
+                if let Some(unread) = next_unread {
+                    *state.unread_total.lock().unwrap() = unread;
+                    if state.config_snapshot().notifications.taskbar_badge {
+                        effects.push(Effect::Badge { count: unread });
+                    }
+                }
+            }
+            if shell == SHELL_DESKTOP {
+                effects.push(Effect::Emit {
+                    name: "desktop:mail-mutated".to_string(),
+                    payload: json!({ "reason": "mark-read", "threadIds": thread_ids }),
+                });
+            } else {
+                state
+                    .pending_actions
+                    .lock()
+                    .unwrap()
+                    .push_back(PendingAction::CheckNow);
+                effects.push(Effect::emit(pending_action_event(shell)));
+            }
+            Envelope::ok_effects(json!({ "type": "markRead" }), effects)
+        }
+        open_activation => {
+            let (pending, open_path) = match &open_activation {
+                ToastActivation::OpenThread(tid) => (
+                    Some(PendingAction::OpenThread {
+                        thread_id: tid.clone(),
+                    }),
+                    None,
+                ),
+                ToastActivation::OpenPendingApprovals => {
+                    (Some(PendingAction::OpenPendingApprovals), None)
+                }
+                ToastActivation::OpenUnread => (Some(PendingAction::OpenUnread), None),
+                ToastActivation::OpenPath(path) => (
+                    Some(PendingAction::OpenPath { path: path.clone() }),
+                    Some(path.clone()),
+                ),
+                _ => unreachable!(),
+            };
+            let value = json!({ "type": "open", "nextPath": null });
+            let active_profile = state.gateway.active_upstream().map(|u| u.profile_id);
+            if profile_id != active_profile {
+                // Server changed since the notification was posted: wake the app only, even on
+                // cold start (never deep-link into a path from another server's notification).
+                return Envelope::ok(value);
+            }
+            // Cold start into a concrete path: ArkTS boots straight into it through
+            // harmonyBootstrapUrl(nextPath); the in-app hook would drop openPath pre-login.
+            if cold {
+                if let Some(path) = open_path {
+                    return Envelope::ok(json!({ "type": "open", "nextPath": path }));
+                }
+            }
+            if let Some(pending) = pending {
+                state.pending_actions.lock().unwrap().push_back(pending);
+            }
+            Envelope::ok_effects(value, vec![Effect::emit(pending_action_event(shell))])
+        }
     }
 }
 
@@ -1518,6 +1747,410 @@ mod tests {
             .iter()
             .any(|e| matches!(e, Effect::Notification { .. })));
         let _ = std::fs::remove_dir_all(state.data_dir.parent().unwrap());
+    }
+
+    fn activate_test_state(tag: &str) -> Arc<AppState> {
+        let state = test_state(tag);
+        dispatch(
+            &state,
+            SHELL_MOBILE,
+            "save_profile",
+            &json!({"input": {"id": "srv-1", "name": "A", "url": "http://127.0.0.1:9"}}),
+        );
+        dispatch(&state, SHELL_MOBILE, "activate_server", &json!({"profileId": "srv-1"}));
+        state
+    }
+
+    #[test]
+    fn desktop_zh_test_notifications_use_harmony_copy_and_toast_buttons() {
+        let state = activate_test_state("zhcopy");
+        for (kind, expect_copy) in [("newMail", false), ("verification", true)] {
+            let res = dispatch(
+                &state,
+                SHELL_DESKTOP,
+                "send_test_notification",
+                &json!({"kind": kind, "locale": "zh-CN"}),
+            );
+            assert!(res.ok, "{res:?}");
+            let recorded = res.value.unwrap();
+            let body = recorded["body"].as_str().unwrap();
+            assert!(body.contains("\u{9e3f}\u{8499}"), "body missing 鸿蒙: {body}");
+            assert!(!body.contains("Windows"), "body leaked Windows copy: {body}");
+            assert!(!body.contains("macOS"), "body leaked macOS copy: {body}");
+
+            let effects = serde_json::to_value(&res.effects).unwrap();
+            let notif = effects
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["type"] == "notification")
+                .cloned()
+                .expect("notification effect");
+            let nbody = notif["body"].as_str().unwrap();
+            assert!(nbody.contains("\u{9e3f}\u{8499}"));
+            assert!(!nbody.contains("Windows") && !nbody.contains("macOS"));
+            assert_eq!(notif["profileId"], "srv-1");
+            assert_eq!(notif["zh"], true);
+            let buttons = notif["buttons"].as_array().unwrap();
+            assert!(buttons.len() <= 2);
+            let mark_read = buttons
+                .iter()
+                .find(|b| b["action"].as_str().unwrap().contains("mark-read"))
+                .expect("mark-read button");
+            assert_eq!(mark_read["silent"], true);
+            assert_eq!(mark_read["label"], "\u{6807}\u{4e3a}\u{5df2}\u{8bfb}");
+            if expect_copy {
+                let copy = buttons
+                    .iter()
+                    .find(|b| b["action"].as_str().unwrap().starts_with("copy-otp:"))
+                    .expect("copy-otp button");
+                assert_eq!(copy["silent"], true);
+                assert_eq!(copy["label"], "\u{590d}\u{5236}\u{9a8c}\u{8bc1}\u{7801}");
+                assert_eq!(buttons.len(), 2);
+            }
+        }
+        let _ = std::fs::remove_dir_all(state.data_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn otp_snapshot_notification_carries_launch_action_and_silent_buttons() {
+        let state = activate_test_state("otpsnap");
+        let snapshot = json!({
+            "serverKey": "http://127.0.0.1:9",
+            "locale": "zh-CN",
+            "unreadTotal": 1,
+            "pendingApprovalTotal": 0,
+            "unreadItems": [{
+                "messageId": 42,
+                "threadId": "t-42",
+                "copyThreadIds": [],
+                "accountIds": [1],
+                "accountName": "Demo",
+                "accountEmail": "demo@example.com",
+                "from": "Alice <alice@example.com>",
+                "subject": "Your verification code is 654321",
+                "snippet": "654321",
+                "category": null,
+                "priority": null,
+                "needsReply": false,
+                "risk": null,
+                "aiCodes": ["654321"],
+                "receivedAtMs": 1700000000000u64
+            }],
+            "pendingDrafts": [],
+            "failedDrafts": [],
+            "dueFollowups": [],
+            "accountStatuses": []
+        });
+        let baseline = json!({
+            "serverKey": "http://127.0.0.1:9",
+            "locale": "zh-CN",
+            "unreadTotal": 0,
+            "pendingApprovalTotal": 0,
+            "unreadItems": [],
+            "pendingDrafts": [],
+            "failedDrafts": [],
+            "dueFollowups": [],
+            "accountStatuses": []
+        });
+        dispatch(&state, SHELL_MOBILE, "sync_mail_snapshot", &json!({"snapshot": baseline}));
+        let res = dispatch(&state, SHELL_MOBILE, "sync_mail_snapshot", &json!({"snapshot": snapshot}));
+        assert!(res.ok, "{res:?}");
+        let effects = serde_json::to_value(&res.effects).unwrap();
+        let notif = effects
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["type"] == "notification")
+            .cloned()
+            .expect("notification effect");
+        assert_eq!(notif["action"], "open-thread:t%2D42");
+        assert_eq!(notif["profileId"], "srv-1");
+        assert_eq!(notif["kind"], "verificationCode");
+        let buttons = notif["buttons"].as_array().unwrap();
+        assert_eq!(buttons.len(), 2);
+        assert_eq!(buttons[0]["label"], "\u{590d}\u{5236}\u{9a8c}\u{8bc1}\u{7801}");
+        assert_eq!(buttons[1]["label"], "\u{6807}\u{4e3a}\u{5df2}\u{8bfb}");
+        assert!(buttons.iter().all(|b| b["silent"] == true));
+        assert!(buttons[0]["action"].as_str().unwrap().starts_with("copy-otp:"));
+        assert!(buttons[1]["action"].as_str().unwrap().starts_with("mark-read:"));
+        let _ = std::fs::remove_dir_all(state.data_dir.parent().unwrap());
+    }
+
+    #[test]
+    fn activate_notification_copy_open_mismatch_and_cold_path() {
+        let state = activate_test_state("activate");
+
+        let copy = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "copy-otp:654321", "profileId": "srv-1"}),
+        );
+        assert!(copy.ok, "{copy:?}");
+        assert_eq!(copy.value.unwrap()["text"], "654321");
+        assert!(copy.effects.is_empty());
+
+        let open = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "open-thread:t%2D42", "profileId": "srv-1"}),
+        );
+        assert!(open.ok, "{open:?}");
+        assert_eq!(open.value.unwrap()["type"], "open");
+        let queued = dispatch(&state, SHELL_DESKTOP, "consume_pending_action", &json!({}));
+        let action = queued.value.unwrap();
+        assert_eq!(action["type"], "openThread");
+        assert_eq!(action["threadId"], "t-42");
+
+        // Mismatched profile: no pending action enqueued.
+        let mismatch = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "open-thread:t%2D42", "profileId": "srv-other"}),
+        );
+        assert!(mismatch.ok, "{mismatch:?}");
+        assert!(mismatch.effects.is_empty());
+        let empty = dispatch(&state, SHELL_DESKTOP, "consume_pending_action", &json!({}));
+        assert!(empty.value.unwrap().is_null());
+
+        // Mismatched profile on mark-read: error, no request, no effects.
+        let mr = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "mark-read:t-1", "profileId": "srv-other"}),
+        );
+        assert!(!mr.ok);
+        assert!(mr.error.unwrap().contains("dm:notification_server_changed"));
+        assert!(mr.effects.is_empty());
+
+        // Invalid action string rejected.
+        let bad = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "bogus", "profileId": "srv-1"}),
+        );
+        assert!(!bad.ok);
+        assert!(bad.error.unwrap().contains("dm:notification_action_invalid"));
+
+        // Cold open-path: nextPath returned, nothing enqueued.
+        let cold = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "open-path:%2Fmail", "profileId": "srv-1", "cold": true}),
+        );
+        assert!(cold.ok, "{cold:?}");
+        let value = cold.value.unwrap();
+        assert_eq!(value["type"], "open");
+        assert_eq!(value["nextPath"], "/mail");
+        let empty = dispatch(&state, SHELL_DESKTOP, "consume_pending_action", &json!({}));
+        assert!(empty.value.unwrap().is_null());
+
+        // Cold start from a notification of another server: wake only, never deep-link.
+        let cold_mismatch = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "open-path:%2Fmail", "profileId": "srv-other", "cold": true}),
+        );
+        assert!(cold_mismatch.ok, "{cold_mismatch:?}");
+        let value = cold_mismatch.value.unwrap();
+        assert_eq!(value["type"], "open");
+        assert!(value["nextPath"].is_null());
+        let empty = dispatch(&state, SHELL_DESKTOP, "consume_pending_action", &json!({}));
+        assert!(empty.value.unwrap().is_null());
+
+        // Cold open-thread on the matching server: pending action queued for the first drain.
+        let cold_thread = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "open-thread:t%2D42", "profileId": "srv-1", "cold": true}),
+        );
+        assert!(cold_thread.ok, "{cold_thread:?}");
+        assert!(cold_thread.value.unwrap()["nextPath"].is_null());
+        let queued = dispatch(&state, SHELL_DESKTOP, "consume_pending_action", &json!({}));
+        assert_eq!(queued.value.unwrap()["type"], "openThread");
+
+        // Warm open-path enqueues an OpenPath pending action.
+        let warm = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "open-path:%2Fmail", "profileId": "srv-1"}),
+        );
+        assert!(warm.ok);
+        assert!(warm.value.unwrap()["nextPath"].is_null());
+        let queued = dispatch(&state, SHELL_DESKTOP, "consume_pending_action", &json!({}));
+        assert_eq!(queued.value.unwrap()["type"], "openPath");
+        let _ = std::fs::remove_dir_all(state.data_dir.parent().unwrap());
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack.windows(needle.len()).position(|w| w == needle)
+    }
+
+    async fn read_one_request(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            let n = stream.read(&mut chunk).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+                let headers = String::from_utf8_lossy(&buf[..pos]).to_string();
+                let mut content_len = 0usize;
+                for line in headers.lines() {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(rest) = lower.strip_prefix("content-length:") {
+                        content_len = rest.trim().parse().unwrap_or(0);
+                    }
+                }
+                if buf.len() >= pos + 4 + content_len {
+                    break;
+                }
+            }
+            if buf.len() > 1024 * 1024 {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    /// Tiny HTTP upstream: records raw requests, `200 {"updated":n}` on batch, stats unread count
+    /// `unread`, or `500` on everything when `fail` is set.
+    fn start_mark_read_server(
+        unread: u32,
+        fail: bool,
+    ) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let std_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        std_listener.set_nonblocking(true).unwrap();
+        let port = std_listener.local_addr().unwrap().port();
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log2 = Arc::clone(&log);
+        runtime().spawn(async move {
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let log3 = Arc::clone(&log2);
+                runtime().spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+                    let raw = read_one_request(&mut stream).await;
+                    log3.lock().unwrap().push(raw.clone());
+                    let path = raw
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("")
+                        .to_string();
+                    let (status, body) = if fail {
+                        (500, "{}".to_string())
+                    } else if path.starts_with("/api/v1/threads/batch") {
+                        (200, json!({"updated": 2}).to_string())
+                    } else if path.starts_with("/api/v1/stats") {
+                        (200, json!({"inboxUnreadTotal": unread}).to_string())
+                    } else {
+                        (200, "{}".to_string())
+                    };
+                    let reason = if status == 200 { "OK" } else { "Internal Server Error" };
+                    let resp = format!(
+                        "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        (port, log)
+    }
+
+    #[test]
+    fn activate_notification_mark_read_round_trip_and_failure() {
+        let (port, log) = start_mark_read_server(3, false);
+        let base = format!("http://127.0.0.1:{port}");
+        let state = test_state("markread");
+        dispatch(
+            &state,
+            SHELL_MOBILE,
+            "save_profile",
+            &json!({"input": {"id": "srv-1", "name": "A", "url": base}}),
+        );
+        dispatch(&state, SHELL_MOBILE, "activate_server", &json!({"profileId": "srv-1"}));
+        state
+            .cookies
+            .apply_set_cookies_for_url(
+                "srv-1",
+                &format!("{base}/api/auth/login"),
+                ["dm_session=test-session; Path=/; HttpOnly"],
+            )
+            .unwrap();
+
+        let res = dispatch(
+            &state,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "mark-read:t-1", "profileId": "srv-1"}),
+        );
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.value.unwrap()["type"], "markRead");
+
+        let requests = log.lock().unwrap().clone();
+        let batch = requests
+            .iter()
+            .find(|r| r.starts_with("POST /api/v1/threads/batch"))
+            .expect("batch request");
+        assert!(batch.to_ascii_lowercase().contains("x-damail: 1"), "{batch}");
+        assert!(batch.contains("dm_session=test-session"), "{batch}");
+        assert!(batch.contains("\"threadIds\":[\"t-1\"]"), "{batch}");
+        assert!(batch.contains("\"action\":\"read\""), "{batch}");
+        assert!(requests.iter().any(|r| r.starts_with("GET /api/v1/stats")));
+
+        let effects = serde_json::to_value(&res.effects).unwrap();
+        let arr = effects.as_array().unwrap();
+        assert!(arr.iter().any(|e| e["type"] == "badge" && e["count"] == 3), "{effects}");
+        let mutated = arr
+            .iter()
+            .find(|e| e["type"] == "emit" && e["name"] == "desktop:mail-mutated")
+            .expect("mail-mutated emit");
+        assert_eq!(mutated["payload"]["reason"], "mark-read");
+        assert_eq!(mutated["payload"]["threadIds"], json!(["t-1"]));
+        assert_eq!(*state.unread_total.lock().unwrap(), 3);
+
+        // Non-2xx upstream: error envelope, no effects, unread untouched.
+        let (bad_port, _bad_log) = start_mark_read_server(0, true);
+        let bad_base = format!("http://127.0.0.1:{bad_port}");
+        let state2 = test_state("markreadfail");
+        dispatch(
+            &state2,
+            SHELL_MOBILE,
+            "save_profile",
+            &json!({"input": {"id": "srv-1", "name": "A", "url": bad_base}}),
+        );
+        dispatch(&state2, SHELL_MOBILE, "activate_server", &json!({"profileId": "srv-1"}));
+        let err = dispatch(
+            &state2,
+            SHELL_DESKTOP,
+            "activate_notification",
+            &json!({"action": "mark-read:t-1", "profileId": "srv-1"}),
+        );
+        assert!(!err.ok);
+        assert!(err.error.unwrap().contains("dm:notification_mark_read_failed"));
+        assert!(err.effects.is_empty());
+        let _ = std::fs::remove_dir_all(state.data_dir.parent().unwrap());
+        let _ = std::fs::remove_dir_all(state2.data_dir.parent().unwrap());
     }
 
     #[test]
