@@ -1,0 +1,6 @@
+{
+  "name": "libdamail_bridge.so",
+  "types": "./index.d.ts",
+  "version": "0.1.0",
+  "description": "DaMail HarmonyOS N-API bridge (damail-core loopback gateway probe)"
+}

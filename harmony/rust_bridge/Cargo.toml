@@ -1,0 +1,28 @@
+[package]
+name = "damail_bridge"
+version = "0.7.0"
+edition = "2021"
+description = "HarmonyOS N-API bridge for damail-core loopback gateway, config, credentials and remote command surface"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# `test-hooks` exposes GatewayState::simulate_listener_drop for the hidden debug probe and
+# deterministic `ensure_alive` integration tests; it is empty and off by default in damail-core.
+damail-core = { path = "../../crates/damail-core", default-features = false, features = ["mobile-rustls", "test-hooks"] }
+napi-ohos = { version = "1.2", default-features = false, features = ["napi8", "async"] }
+napi-derive-ohos = "1.2"
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+url = "2"
+
+[build-dependencies]
+napi-build-ohos = "1.2"
+
+[profile.release]
+lto = true

@@ -1,0 +1,8 @@
+{
+  "modelVersion": "26.0.1",
+  "description": "DaMail HarmonyOS probe (DevEco Studio Stage model)",
+  "dependencies": {
+  },
+  "devDependencies": {
+  }
+}

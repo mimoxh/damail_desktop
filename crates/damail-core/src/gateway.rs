@@ -252,8 +252,10 @@ impl GatewayState {
         })
     }
 
-    /// Test helper: simulate the mobile OS reclaiming the listening TCP socket during background sleep.
-    #[cfg(test)]
+    /// Probe/test helper: simulate the mobile OS reclaiming the listening TCP socket during
+    /// background sleep so `ensure_alive` can be exercised end-to-end (used by the HarmonyOS
+    /// probe bridge behind the `test-hooks` feature; the existing unit tests also rely on it).
+    #[cfg(any(test, feature = "test-hooks"))]
     pub async fn simulate_listener_drop(&self) {
         let old_handle = self.accept_task.lock().unwrap().take();
         if let Some(handle) = old_handle {

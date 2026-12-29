@@ -1,0 +1,36 @@
+/* HarmonyOS 2in1 / wide shell tweaks layered after upstream `desktop/src/desktop.css`. */
+
+/* Win32 min/max/close caption buttons are not applicable on HarmonyOS: system window controls
+   are provided by the OS and our titlebar only carries brand + active server node. */
+.win-caption-controls {
+  display: none !important;
+}
+
+/* Immersive title bar: top inset is injected by ArkTS from the window safe/avoid area so the
+   titlebar never overlaps system window controls or the status area. */
+:root {
+  --dm-harmony-top-inset: 0px;
+  --dm-harmony-titlebar-inline: 12px;
+}
+
+.win-titlebar {
+  height: calc(var(--desktop-titlebar-height) + var(--dm-harmony-top-inset)) !important;
+  padding-top: var(--dm-harmony-top-inset) !important;
+  padding-left: var(--dm-harmony-titlebar-inline) !important;
+  padding-right: var(--dm-harmony-titlebar-inline) !important;
+  box-sizing: border-box;
+  font-family: 'HarmonyOS Sans SC', 'HarmonyOS Sans', 'PingFang SC', sans-serif !important;
+}
+
+.win-titlebar .win-titlebar-left {
+  padding-left: 0 !important;
+}
+
+.win-titlebar .win-titlebar-drag {
+  cursor: default;
+}
+
+html,
+body {
+  overscroll-behavior: none;
+}

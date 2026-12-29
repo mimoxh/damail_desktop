@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "DaMail HarmonyOS ArkWeb probe"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "DaMail loopback gateway probe"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "DaMail Probe"
+    }
+  ]
+}

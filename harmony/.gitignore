@@ -1,0 +1,15 @@
+# HarmonyOS / DevEco build output
+.hvigor/
+.idea/
+oh_modules/
+oh-package-lock.json5
+entry/build/
+entry/.preview/
+entry/oh_modules/
+entry/libs/
+entry/src/main/resources/rawfile/web/
+web-shell/node_modules/
+web-shell/dist/
+rust_bridge/target/
+rust_bridge/dist/
+local.properties

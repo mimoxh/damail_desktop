@@ -1,0 +1,10 @@
+/* HarmonyOS mobile shell tweaks. Never edits upstream `web/` or `mobile/` styles. */
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-root {
+  padding-top: env(safe-area-inset-top, 0px);
+  box-sizing: border-box;
+}

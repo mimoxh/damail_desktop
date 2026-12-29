@@ -10,6 +10,9 @@ edition = "2021"
 default = ["native-tls"]
 native-tls = ["reqwest/default-tls"]
 mobile-rustls = ["reqwest/rustls-tls-webpki-roots"]
+# Empty feature used only by integration probes/tests that need deterministic gateway test hooks
+# (e.g. forcing the accept loop to drop to exercise `ensure_alive`). Off by default.
+test-hooks = []
 
 [dependencies]
 aes-gcm = "0.10"

@@ -1,0 +1,40 @@
+{
+  "app": {
+    // Signing is intentionally left empty: use DevEco Studio's automatic signing
+    // (File > Project Structure > Signing Configs > Automatically generate signature).
+    // Never commit personal certificates, profiles or passwords here.
+    "signingConfigs": [],
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "compileSdkVersion": "26.0.1",
+        "compatibleSdkVersion": "26.0.1",
+        "targetSdkVersion": "26.0.1",
+        "runtimeOS": "HarmonyOS"
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

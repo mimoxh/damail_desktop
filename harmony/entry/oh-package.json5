@@ -1,0 +1,11 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "DaMail HarmonyOS probe entry module",
+  "main": "",
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "libdamail_bridge.so": "file:./src/main/cpp/types/libdamail_bridge"
+  }
+}

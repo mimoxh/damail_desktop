@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DaMail Harmony Probe</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 12px;
+      font-family: -apple-system, "HarmonyOS Sans SC", "PingFang SC", sans-serif;
+      background: #f5f6f8; color: #1d2129; font-size: 13px;
+    }
+    header { position: sticky; top: 0; background: #f5f6f8; padding-bottom: 8px; z-index: 5; }
+    h1 { font-size: 16px; margin: 0 0 6px; }
+    h2 { font-size: 14px; margin: 12px 0 6px; }
+    .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11px; word-break: break-all; }
+    #summary { font-weight: 700; padding: 6px 8px; border-radius: 6px; margin: 6px 0; background: #e8f0ff; }
+    #summary.ok { background: #d9f7be; color: #135200; }
+    #summary.bad { background: #ffccc7; color: #820014; }
+    ol#checks { list-style: none; margin: 0; padding: 0; }
+    li.check {
+      background: #fff; border: 1px solid #d9d9d9; border-radius: 8px;
+      padding: 8px 10px; margin-bottom: 8px;
+    }
+    li.check.pass { border-color: #52c41a; }
+    li.check.fail { border-color: #ff4d4f; }
+    li.check.pending { border-color: #faad14; }
+    .row { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+    .badge { font-size: 11px; padding: 1px 6px; border-radius: 10px; color: #fff; background: #999; }
+    .pass .badge { background: #52c41a; }
+    .fail .badge { background: #ff4d4f; }
+    .pending .badge { background: #faad14; }
+    pre.detail { margin: 6px 0 0; white-space: pre-wrap; color: #4e5969; }
+    pre#raw { background: #fff; border: 1px solid #d9d9d9; border-radius: 8px; padding: 8px; white-space: pre-wrap; }
+    button {
+      padding: 6px 12px; border-radius: 6px; border: 1px solid #1677ff;
+      background: #1677ff; color: #fff; font-size: 13px;
+    }
+    #frame-host { margin-top: 8px; }
+    #frame-host iframe { width: 32px; height: 32px; border: 1px dashed #bbb; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>DaMail HarmonyOS 探针 / ArkWeb Self-Check</h1>
+    <div id="summary" class="pending">等待运行…</div>
+    <div id="env" class="mono"></div>
+  </header>
+  <main>
+    <ol id="checks">
+      <li class="check pending" data-id="1"><div class="row"><span class="badge">待测</span><span>1. 回环网关同源访问 / Cookie / Host·Origin·Sec-Fetch-Site / 跨源拒访</span></div><pre class="detail"></pre></li>
+      <li class="check pending" data-id="2"><div class="row"><span class="badge">待测</span><span>2. EventSource SSE 连续帧 + 自愈重连</span></div><pre class="detail"></pre></li>
+      <li class="check pending" data-id="3"><div class="row"><span class="badge">待测</span><span>3. fetch ReadableStream 分块时间戳（AI chat 流式）</span></div><pre class="detail"></pre></li>
+      <li class="check pending" data-id="4"><div class="row"><span class="badge">待测</span><span>4. 无脚本 sandbox iframe srcDoc 加载同源内联 PNG</span></div><pre class="detail"></pre></li>
+      <li class="check pending" data-id="5"><div class="row"><span class="badge">待测</span><span>5. Asset Kit 非交互写入 32B 主密钥并读回校验</span></div><pre class="detail"></pre></li>
+    </ol>
+    <div id="frame-host"></div>
+    <p><button id="rerun" type="button">重新运行自检</button></p>
+    <h2>原始结果 JSON</h2>
+    <pre id="raw" class="mono">{}</pre>
+  </main>
+  <script src="/selfcheck.js" defer></script>
+</body>
+</html>
