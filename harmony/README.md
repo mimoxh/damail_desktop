@@ -114,7 +114,7 @@ hvigorw assembleHap --mode module -p product=default -p module=entry@default -p 
 ```bash
 hdc shell pidof com.damail.harmony.probe
 hdc fport tcp:9222 localabstract:webview_devtools_remote_<pid>
-curl http://127.0.0.1:9222/json   # ArkWeb DevTools（调试期 setWebDebuggingAccess(true)）
+curl http://127.0.0.1:9222/json   # ArkWeb DevTools（debug 构建自动开启：setWebDebuggingAccess(BuildProfile.DEBUG)）
 hdc shell "hilog -x | grep -E 'DamailHarmony' | grep -v chromium"
 hdc shell snapshot_display -f /data/local/tmp/x.jpeg && hdc file recv /data/local/tmp/x.jpeg /tmp/x.jpeg
 ```

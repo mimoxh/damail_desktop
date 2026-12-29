@@ -1,4 +1,5 @@
 import { common, Want } from '@kit.AbilityKit';
+import BuildProfile from 'BuildProfile';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { webview } from '@kit.ArkWeb';
 import { window } from '@kit.ArkUI';
@@ -574,8 +575,8 @@ struct Index {
 
   aboutToAppear(): void {
     // Debug builds only: expose ArkWeb DevTools socket for `hdc fport tcp:9222 localabstract:webview_devtools_remote_<pid>`.
-    webview.WebviewController.setWebDebuggingAccess(true);
-    hilog.info(DOMAIN, TAG, 'aboutToAppear setWebDebuggingAccess(true) shell=%{public}s', HarmonyHost.shell);
+    webview.WebviewController.setWebDebuggingAccess(BuildProfile.DEBUG);
+    hilog.info(DOMAIN, TAG, 'aboutToAppear setWebDebuggingAccess(%{public}s) shell=%{public}s', String(BuildProfile.DEBUG), HarmonyHost.shell);
   }
 
   onBootstrapChanged(): void {
