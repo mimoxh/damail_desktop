@@ -47,7 +47,7 @@ To upgrade on Windows, run the newer installer over your existing installation. 
 | macOS (arm64) | `DaMail.Desktop_0.7.0_aarch64.dmg` — remote server only | Released in `desktop-v0.7.0`; the notification ad-hoc signing fix (`e4131eb`) is on `desktop` and will be included when the `.dmg` is rebuilt for the next release |
 | Android 7.0+ | `DaMail_0.7.0_android-universal-debug.apk` — remote server only | Released in `desktop-v0.7.0` |
 | HarmonyOS NEXT | single unsigned `DaMail_0.7.0_harmonyos-arm64-unsigned.hap` covering phone / tablet and PC 2in1 | Published on `desktop-v0.7.0`; title-bar drag and double-click maximize are on `desktop` (next build); installs directly on the emulator, physical devices need a DevEco self-signed build; no offline push |
-| iOS 15+ | simulator `.app` and unsigned device `.ipa` (built locally from `mobile/`) | Simulator acceptance passed 6 of 7 checks (soft-keyboard avoidance only partially verified); the `open_path` attachment fix is on `desktop`; not yet part of `desktop-v0.7.0`; local notifications only (no APNs) |
+| iOS 15+ | simulator `.app` and unsigned release device `.ipa` — `DaMail_0.7.0_ios-arm64-unsigned.ipa` uploaded to `desktop-v0.7.0` | Simulator acceptance passed 6 of 7 checks (soft-keyboard avoidance only partially verified); the `open_path` attachment fix (`cd55d15`) is on `desktop`; the unsigned release IPA is now attached to `desktop-v0.7.0` (sideload after re-signing with AltStore / Sideloadly; not yet verified on a physical device); local notifications only (no APNs) |
 
 All clients are kept in sync with upstream DaMail release **v0.7.0**; `server/` and `web/` remain at **0 lines modified**. Please report issues to [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues).
 
