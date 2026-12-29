@@ -534,6 +534,62 @@ describe('mobile security config, CSP, Android & iOS project patchers', () => {
     }
   });
 
+  it('routes mobile attachment opens through the loopback bootstrap URL and surfaces failures', () => {
+    const rustSrc = fs.readFileSync(path.join(TAURI_DIR, 'src', 'mobile_download.rs'), 'utf8');
+    const mobileStart = rustSrc.indexOf('#[cfg(mobile)]');
+    const desktopStart = rustSrc.indexOf('#[cfg(not(mobile))]', mobileStart);
+    assert.ok(
+      mobileStart >= 0 && desktopStart > mobileStart,
+      'mobile_download.rs must keep explicit mobile and desktop open branches',
+    );
+    const mobileBranch = rustSrc.slice(mobileStart, desktopStart);
+    const desktopBranch = rustSrc.slice(desktopStart);
+
+    // tauri-plugin-opener 2.7.3 mobile `open_path` serializes a bare JSON string while both the
+    // iOS `OpenArgs { url, with }` and Android `OpenArgs { url, with }` native plugins decode an
+    // object; `Opener::open_url` is the API that sends `{ "url", "with" }` on both platforms.
+    assert.ok(mobileBranch.includes('open_url('), 'mobile open must use the opener open_url API');
+    assert.ok(
+      mobileBranch.includes('Some(MOBILE_IN_APP_BROWSER)'),
+      'mobile open must request the in-app browser',
+    );
+    assert.equal(
+      mobileBranch.includes('open_path('),
+      false,
+      'mobile must not call the broken open_path bridge',
+    );
+    assert.ok(rustSrc.includes('pub const MOBILE_IN_APP_BROWSER: &str = "inAppBrowser";'));
+    assert.ok(
+      rustSrc.includes('gateway.mobile_bootstrap_url('),
+      'mobile open must use the one-time loopback bootstrap URL',
+    );
+    assert.ok(rustSrc.includes('fn mobile_attachment_bootstrap_url('));
+    assert.ok(desktopBranch.includes('.open_path('), 'desktop branch keeps opening the downloaded path');
+
+    const links = readSrc('hooks/useMobileLinks.ts');
+    assert.ok(links.includes('App.useApp()'), 'useMobileLinks must use the app message API');
+    assert.ok(links.includes('localizeMobileError('), 'attachment failures must be localized');
+    assert.ok(
+      links.includes('message.error('),
+      'attachment failures must surface a user-visible message',
+    );
+    assert.match(
+      links,
+      /downloadAttachment\(rawHref\)\.catch\(/,
+      'downloadAttachment rejection must not be swallowed',
+    );
+    assert.match(
+      links,
+      /dispatchMailto\(rawHref\)\.catch\(/,
+      'dispatchMailto rejection must not be swallowed',
+    );
+    assert.equal(
+      links.includes('void mobileApi.downloadAttachment(rawHref);'),
+      false,
+      'bare fire-and-forget attachment open must not remain',
+    );
+  });
+
   it('strips AI verification codes from dangerous phishing emails in mobile snapshot builder', () => {
     const snap = buildMailSnapshot({
       serverKey: 'https://mail.example',

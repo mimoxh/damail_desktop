@@ -1,4 +1,7 @@
+import { App } from 'antd';
 import { useEffect } from 'react';
+import { useLocale } from '@web/i18n';
+import { localizeMobileError } from '../lib/mobile-errors';
 import { hasNativeRuntime, mobileApi } from '../mobile-api';
 
 /**
@@ -7,7 +10,14 @@ import { hasNativeRuntime, mobileApi } from '../mobile-api';
  * iframes, or both sides would keep overwriting each other's width and height.
  */
 export function useMobileLinks() {
+  const { message } = App.useApp();
+  const zh = useLocale() === 'zh-CN';
+
   useEffect(() => {
+    const reportFailure = (err: unknown) => {
+      message.error(localizeMobileError(err, zh));
+    };
+
     const onDocClick = (e: MouseEvent) => {
       if (!hasNativeRuntime()) return;
       const target = e.target as Element | null;
@@ -17,7 +27,7 @@ export function useMobileLinks() {
       if (!rawHref) return;
       if (/^mailto:/i.test(rawHref)) {
         e.preventDefault();
-        void mobileApi.dispatchMailto(rawHref);
+        void mobileApi.dispatchMailto(rawHref).catch(reportFailure);
         return;
       }
       if (
@@ -26,10 +36,10 @@ export function useMobileLinks() {
         )
       ) {
         e.preventDefault();
-        void mobileApi.downloadAttachment(rawHref);
+        void mobileApi.downloadAttachment(rawHref).catch(reportFailure);
       }
     };
     document.addEventListener('click', onDocClick, true);
     return () => document.removeEventListener('click', onDocClick, true);
-  }, []);
+  }, [message, zh]);
 }

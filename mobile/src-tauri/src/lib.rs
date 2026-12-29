@@ -539,6 +539,7 @@ async fn download_attachment(
     };
     download_and_open(
         &app,
+        &state.gateway,
         state.gateway.http_client(),
         &state.cookies,
         &upstream,
@@ -646,6 +647,7 @@ pub fn run() {
                                     if let Some(upstream) = gw_clone.active_upstream() {
                                         let _ = download_and_open(
                                             &app_clone,
+                                            &gw_clone,
                                             gw_clone.http_client(),
                                             &cookies_clone,
                                             &upstream,
