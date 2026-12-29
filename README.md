@@ -39,6 +39,18 @@ Find the platform downloads on the [`desktop-v0.7.0` release page](https://githu
 
 To upgrade on Windows, run the newer installer over your existing installation. Your local database, mail storage, encrypted master key, and preferences are preserved. The first start after updating from v0.6.0 upgrades the local mail data. This can take several minutes for large mailboxes, so keep the app open until it finishes.
 
+## Platform Adaptation Status
+
+| Platform | Artifact | Status |
+|---|---|---|
+| Windows 10/11 (x64) | NSIS installer `DaMail.Desktop_0.7.0_x64-setup.exe` and portable `DaMail-Desktop_0.7.0_x64.exe` — local standalone + remote server dual mode | Released in `desktop-v0.7.0`; native Windows 11 notifications |
+| macOS (arm64) | `DaMail.Desktop_0.7.0_aarch64.dmg` — remote server only | Released in `desktop-v0.7.0`; the notification ad-hoc signing fix (`e4131eb`) is on `desktop` and will be included when the `.dmg` is rebuilt for the next release |
+| Android 7.0+ | `DaMail_0.7.0_android-universal-debug.apk` — remote server only | Released in `desktop-v0.7.0` |
+| HarmonyOS NEXT | single unsigned `DaMail_0.7.0_harmonyos-arm64-unsigned.hap` covering phone / tablet and PC 2in1 | Published on `desktop-v0.7.0`; title-bar drag and double-click maximize are on `desktop` (next build); installs directly on the emulator, physical devices need a DevEco self-signed build; no offline push |
+| iOS 15+ | simulator `.app` and unsigned device `.ipa` (built locally from `mobile/`) | Simulator acceptance passed 6 of 7 checks (soft-keyboard avoidance only partially verified); the `open_path` attachment fix is on `desktop`; not yet part of `desktop-v0.7.0`; local notifications only (no APNs) |
+
+All clients are kept in sync with upstream DaMail release **v0.7.0**; `server/` and `web/` remain at **0 lines modified**. Please report issues to [`mimoxh/damail_desktop/issues`](https://github.com/mimoxh/damail_desktop/issues).
+
 ## Desktop Highlights
 
 1. **Dual-Mode Operation (Local Docker-Free Standalone / Remote Self-Hosted Server)**
