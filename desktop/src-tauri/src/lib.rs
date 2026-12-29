@@ -1890,7 +1890,9 @@ fn sync_mail_snapshot(
     }
 
     for notif in &outcome.notifications {
-        let _ = send_desktop_notification(&app, notif, prefs.sound_enabled);
+        if let Err(err) = send_desktop_notification(&app, notif, prefs.sound_enabled) {
+            eprintln!("[damail-desktop] desktop notification failed: {err}");
+        }
     }
 
     let (codes, next_history_len) = {
