@@ -55,7 +55,7 @@ export function MobileChangelogPage({ mobileState }: MobileChangelogPageProps) {
 
   const repo = mobileState.repo || MOBILE_REPO;
   const releasesUrl = mobileState.releasesUrl || RELEASES_URL;
-  const currentVersion = mobileState.appVersion || '0.7.0';
+  const currentVersion = mobileState.appVersion || '0.8.0';
 
   const releasesQuery = useQuery<MobileGithubRelease[]>({
     queryKey: ['mobile-github-releases', repo],

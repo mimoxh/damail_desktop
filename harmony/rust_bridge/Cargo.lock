@@ -189,7 +189,7 @@ dependencies = [
 
 [[package]]
 name = "damail-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "aes-gcm",
  "bytes",
@@ -211,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "damail_bridge"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "damail-core",
  "napi-build-ohos",

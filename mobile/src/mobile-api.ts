@@ -68,7 +68,7 @@ function buildBrowserPreviewState(): MobileState {
       gatewayPort: null,
       locale: null,
     },
-    appVersion: typeof __APP_RELEASE__ !== 'undefined' ? __APP_RELEASE__.version.replace(/^v/, '') : '0.7.0',
+    appVersion: typeof __APP_RELEASE__ !== 'undefined' ? __APP_RELEASE__.version.replace(/^v/, '') : '0.8.0',
     repo: MOBILE_REPO,
     issuesUrl: ISSUES_URL,
     releasesUrl: RELEASES_URL,

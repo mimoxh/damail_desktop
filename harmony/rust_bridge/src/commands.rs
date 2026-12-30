@@ -35,7 +35,7 @@ use crate::assets::{DiskAssets, SHELL_DESKTOP, SHELL_MOBILE};
 use crate::config::HarmonyConfig;
 use crate::mock_upstream::MockServer;
 
-pub const APP_VERSION: &str = "0.7.0";
+pub const APP_VERSION: &str = "0.8.0";
 pub const COOKIE_FILE_NAME: &str = "cookies.dat";
 pub const CONFIG_FILE_NAME: &str = "config.json";
 const PREFERRED_GATEWAY_PORT: u16 = 43873;

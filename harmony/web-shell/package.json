@@ -1,7 +1,7 @@
 {
   "name": "damail-harmony-web-shell",
   "private": true,
-  "version": "0.7.0",
+  "version": "0.8.0",
   "type": "module",
   "description": "Vite shells that reuse web/src, mobile/src and desktop/src for the single HarmonyOS HAP",
   "scripts": {
