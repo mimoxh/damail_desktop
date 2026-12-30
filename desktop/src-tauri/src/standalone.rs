@@ -2919,7 +2919,40 @@ mod tests {
     #[test]
     fn bundled_journal_of_this_repo_is_readable() {
         let index_js = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/index.js");
-        assert!(bundled_migration_tag(&index_js).is_some_and(|tag| tag.starts_with("00")));
+        assert_eq!(
+            bundled_migration_tag(&index_js).as_deref(),
+            Some("0035_message_grams")
+        );
+    }
+
+    /// v0.7.0 data directories carry `migrated-schema` = `0033_removed_messages`; the v0.8.0 runtime bundles
+    /// through `0035_message_grams`, so the first launch after upgrading must take the extended upgrade window.
+    #[test]
+    fn pending_migrations_recognize_v0_7_marker_against_v0_8_journal() {
+        let index_js = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/index.js");
+        let bundled = bundled_migration_tag(&index_js).expect("repo drizzle journal must be readable");
+        assert_eq!(bundled, "0035_message_grams");
+
+        // v0.6.0 (no marker), v0.7.0 (0033) and an interrupted 0034 run must all be flagged as pending.
+        assert!(has_pending_migrations(Some(&bundled), None));
+        assert!(has_pending_migrations(Some(&bundled), Some("0033_removed_messages")));
+        assert!(has_pending_migrations(Some(&bundled), Some("0034_unsubscribe_draft")));
+
+        // Once the marker records the bundled tag, the next launch is a normal warm boot (newline is trimmed).
+        assert!(!has_pending_migrations(Some(&bundled), Some("0035_message_grams")));
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join(MIGRATION_MARKER_FILE), "0035_message_grams\n").unwrap();
+        assert_eq!(
+            read_migration_marker(dir.path()).as_deref(),
+            Some("0035_message_grams")
+        );
+        assert!(!has_pending_migrations(
+            Some(&bundled),
+            read_migration_marker(dir.path()).as_deref()
+        ));
+
+        // An unreadable bundled journal falls back to upgrade mode instead of silently going warm.
+        assert!(has_pending_migrations(None, Some("0035_message_grams")));
     }
 
     #[test]

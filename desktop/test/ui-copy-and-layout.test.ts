@@ -280,6 +280,10 @@ describe('desktop UI copy & upstream layout alignment', () => {
       prepareScript.includes("cpSync(drizzleSrc, path.join(outServerDir, 'drizzle'), { recursive: true })"),
       'prepare-standalone-runtime must dynamically copy full server/drizzle directory without hardcoded migration lists',
     );
+    assert.ok(
+      prepareScript.includes('__DAMAIL_BUILD__'),
+      'standalone server bundle must embed __DAMAIL_BUILD__ (same define as server/scripts/build.mjs)',
+    );
 
     const drizzleDir = path.resolve(DESKTOP_DIR, '..', 'server', 'drizzle');
     assert.ok(fs.existsSync(path.join(drizzleDir, '0028_sender_aliases.sql')));
@@ -292,6 +296,8 @@ describe('desktop UI copy & upstream layout alignment', () => {
     assert.ok(tags.has('0029_insight_reply_dismissed'));
     assert.ok(tags.has('0030_mail_threads'));
     assert.ok(tags.has('0033_removed_messages'));
+    assert.ok(tags.has('0034_unsubscribe_draft'));
+    assert.ok(tags.has('0035_message_grams'));
 
     const hooks = fs.readFileSync(path.join(TAURI_DIR, 'nsis/hooks.nsh'), 'utf8');
     assert.match(hooks, /!macro NSIS_HOOK_PREINSTALL/);

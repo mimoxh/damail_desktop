@@ -15,7 +15,7 @@
  * Caches downloaded archives in `desktop/.runtime-cache/` (gitignored).
  */
 
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
@@ -34,7 +34,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP_DIR = path.resolve(__dirname, '..');
@@ -192,21 +192,40 @@ async function downloadFile(url, destPath, expectedSha256) {
   return actualSha;
 }
 
-async function buildUpstreamServer() {
-  log('Building upstream server ESM bundle directly into desktop resources (zero writes to server/)...');
-  const serverDir = path.join(REPO_ROOT, 'server');
-  const drizzleSrc = path.join(serverDir, 'drizzle');
-  const outServerDir = path.join(OUT_DIR, 'server');
-  const outIndex = path.join(outServerDir, 'index.js');
-  const outBootstrap = path.join(OUT_DIR, 'standalone-bootstrap.mjs');
+/**
+ * Version + commit injected as `__DAMAIL_BUILD__` (same shape as upstream `server/scripts/build.mjs`).
+ * Version is the desktop package version (e.g. `0.8.0`); commit is the current short SHA when available.
+ */
+export function resolveStandaloneBuildInfo({ desktopDir = DESKTOP_DIR, env = process.env } = {}) {
+  const pkg = JSON.parse(readFileSync(path.join(desktopDir, 'package.json'), 'utf8'));
+  const version = String(pkg.version || '').trim();
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) {
+    throw new Error(`Invalid desktop package version: ${JSON.stringify(pkg.version)}`);
+  }
+  let commit = String(env.DAMAIL_DESKTOP_COMMIT || '').trim() || null;
+  if (!commit) {
+    try {
+      commit =
+        execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+          cwd: path.resolve(desktopDir, '..'),
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim() || null;
+    } catch {
+      commit = null;
+    }
+  }
+  return { version, commit };
+}
 
-  rmSync(outServerDir, { recursive: true, force: true });
-  mkdirSync(outServerDir, { recursive: true });
-
-  // Invoke server's exact esbuild dependency via JS API directly targeting desktop resources.
-  const serverRequire = createRequire(path.join(serverDir, 'package.json'));
-  const esbuild = serverRequire('esbuild');
-  await esbuild.build({
+/**
+ * esbuild options for the upstream server bundle. Mirrors `server/scripts/build.mjs` (bundle ESM for
+ * Node 22, `pg-native` external, `createRequire` banner, `__DAMAIL_BUILD__` define) while targeting
+ * the desktop standalone resources directory instead of `server/dist`.
+ */
+export function buildServerEsbuildOptions({ serverDir, outIndex, version, commit }) {
+  if (!version) throw new Error('buildServerEsbuildOptions requires a version');
+  return {
     entryPoints: [path.join(serverDir, 'src', 'index.ts')],
     bundle: true,
     platform: 'node',
@@ -216,9 +235,35 @@ async function buildUpstreamServer() {
     banner: {
       js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);",
     },
+    define: { __DAMAIL_BUILD__: JSON.stringify({ version, commit: commit ?? null }) },
     outfile: outIndex,
     absWorkingDir: serverDir,
-  });
+  };
+}
+
+async function buildUpstreamServer() {
+  log('Building upstream server ESM bundle directly into desktop resources (zero writes to server/)...');
+  const serverDir = path.join(REPO_ROOT, 'server');
+  const drizzleSrc = path.join(serverDir, 'drizzle');
+  const outServerDir = path.join(OUT_DIR, 'server');
+  const outIndex = path.join(outServerDir, 'index.js');
+  const outBootstrap = path.join(OUT_DIR, 'standalone-bootstrap.mjs');
+  const buildInfo = resolveStandaloneBuildInfo();
+
+  rmSync(outServerDir, { recursive: true, force: true });
+  mkdirSync(outServerDir, { recursive: true });
+
+  // Invoke server's exact esbuild dependency via JS API directly targeting desktop resources.
+  const serverRequire = createRequire(path.join(serverDir, 'package.json'));
+  const esbuild = serverRequire('esbuild');
+  await esbuild.build(
+    buildServerEsbuildOptions({
+      serverDir,
+      outIndex,
+      version: buildInfo.version,
+      commit: buildInfo.commit,
+    }),
+  );
 
   if (!existsSync(outIndex)) {
     throw new Error('Upstream server bundle build did not emit resources/standalone/server/index.js');
@@ -237,13 +282,19 @@ async function buildUpstreamServer() {
   if (!existsSync(extSql) || !existsSync(journalJson)) {
     throw new Error('Server drizzle migrations missing after copy');
   }
+  const drizzleCheck = verifyDrizzleMigrations(path.join(outServerDir, 'drizzle'), {
+    requiredTags: ['0000_extensions'],
+  });
+  if (!drizzleCheck.ok) {
+    throw new Error(`Server drizzle migrations invalid after copy: ${drizzleCheck.problems.join('; ')}`);
+  }
   const [serverBundleSha256, bootstrapSha256] = await Promise.all([
     sha256File(outIndex),
     sha256File(outBootstrap),
   ]);
   const sqlFiles = readdirSync(path.join(outServerDir, 'drizzle')).filter((f) => f.endsWith('.sql'));
   log(
-    `Bundled server/index.js (${(statSync(outIndex).size / 1048576).toFixed(2)} MB, sha256=${serverBundleSha256.slice(0, 16)}...) + ${sqlFiles.length} SQL migrations`,
+    `Bundled server/index.js (${(statSync(outIndex).size / 1048576).toFixed(2)} MB, sha256=${serverBundleSha256.slice(0, 16)}... , build=${buildInfo.version}(${buildInfo.commit ?? 'unknown'})) + ${sqlFiles.length} SQL migrations`,
   );
   return { serverBundleSha256, bootstrapSha256 };
 }
@@ -385,7 +436,204 @@ function dirSizeBytes(dir) {
   return total;
 }
 
-async function main() {
+const REQUIRED_RUNTIME_FILES = [
+  'manifest.json',
+  'standalone-bootstrap.mjs',
+  'THIRD_PARTY_NOTICES.md',
+  'node/node.exe',
+  'node/LICENSE',
+  'pgsql/bin/postgres.exe',
+  'pgsql/bin/initdb.exe',
+  'pgsql/bin/pg_ctl.exe',
+  'pgsql/bin/pg_isready.exe',
+  'pgsql/bin/createdb.exe',
+  'pgsql/lib/pg_trgm.dll',
+  'pgsql/lib/plpgsql.dll',
+  'pgsql/lib/dict_snowball.dll',
+  'pgsql/lib/utf8_and_gbk.dll',
+  'pgsql/lib/utf8_and_win.dll',
+  'pgsql/share/postgres.bki',
+  'pgsql/share/extension/pg_trgm.control',
+  'pgsql/COPYRIGHT',
+  'server/index.js',
+  'server/package.json',
+  'server/drizzle/0000_extensions.sql',
+  'server/drizzle/meta/_journal.json',
+];
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function escapedRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Validate a drizzle migration directory (journal + `<tag>.sql` files).
+ * Checks contiguous `idx`, every journal tag having its SQL file, and optional required/expected tags.
+ */
+export function verifyDrizzleMigrations(drizzleDir, { expectedLatestTag, requiredTags = [] } = {}) {
+  const root = path.resolve(drizzleDir);
+  const problems = [];
+  const tags = [];
+  const entries = [];
+  const journalPath = path.join(root, 'meta', '_journal.json');
+  if (!existsSync(journalPath)) {
+    return { ok: false, problems: ['drizzle journal missing: meta/_journal.json'], tags, latestTag: null, entries };
+  }
+  let journal;
+  try {
+    journal = JSON.parse(readFileSync(journalPath, 'utf8'));
+  } catch (err) {
+    return { ok: false, problems: [`drizzle journal is not valid JSON: ${err.message}`], tags, latestTag: null, entries };
+  }
+  const rawEntries = Array.isArray(journal.entries) ? journal.entries : [];
+  if (!rawEntries.length) problems.push('drizzle journal has no entries');
+  rawEntries.forEach((entry, position) => {
+    const idx = Number(entry?.idx);
+    const tag = String(entry?.tag ?? '');
+    if (!Number.isInteger(idx) || idx !== position) {
+      problems.push(`drizzle journal idx ${entry?.idx} at position ${position} is not contiguous (expected ${position})`);
+    }
+    if (!tag) {
+      problems.push(`drizzle journal entry at position ${position} has an empty tag`);
+      return;
+    }
+    tags.push(tag);
+    entries.push({ idx: Number.isInteger(idx) ? idx : position, tag });
+    if (!existsSync(path.join(root, `${tag}.sql`))) {
+      problems.push(`drizzle journal tag is missing its SQL file: ${tag}.sql`);
+    }
+  });
+  const latestTag = tags.at(-1) ?? null;
+  for (const required of requiredTags) {
+    if (!tags.includes(required)) problems.push(`drizzle journal is missing required migration tag: ${required}`);
+  }
+  if (expectedLatestTag && latestTag !== expectedLatestTag) {
+    problems.push(
+      `drizzle latest migration tag ${JSON.stringify(latestTag)} != expected ${JSON.stringify(expectedLatestTag)}`,
+    );
+  }
+  return { ok: problems.length === 0, problems, tags, latestTag, entries };
+}
+
+/**
+ * Read-only integrity check for a prepared standalone runtime directory.
+ * Verifies required files, manifest checksums, drizzle journal/SQL parity and the embedded
+ * `__DAMAIL_BUILD__` version. Never downloads, extracts or writes anything.
+ */
+export async function checkStandaloneRuntime(dir = OUT_DIR, { expectedLatestMigrationTag, expectVersion } = {}) {
+  const root = path.resolve(dir);
+  const problems = [];
+  const info = {
+    dir: root,
+    latestMigrationTag: null,
+    embeddedVersion: null,
+    manifest: null,
+  };
+
+  for (const rel of REQUIRED_RUNTIME_FILES) {
+    if (!existsSync(path.join(root, rel))) problems.push(`missing runtime component: ${rel}`);
+  }
+
+  let manifest = null;
+  const manifestPath = path.join(root, 'manifest.json');
+  if (existsSync(manifestPath)) {
+    try {
+      manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      info.manifest = {
+        schemaVersion: manifest.schemaVersion,
+        nodeVersion: manifest.nodeVersion,
+        pgVersion: manifest.pgVersion,
+        preparedAt: manifest.preparedAt,
+      };
+    } catch (err) {
+      problems.push(`manifest.json is not valid JSON: ${err.message}`);
+    }
+  }
+  if (manifest) {
+    if (manifest.schemaVersion !== MANIFEST_SCHEMA_VERSION) {
+      problems.push(`manifest schemaVersion ${manifest.schemaVersion} != ${MANIFEST_SCHEMA_VERSION}`);
+    }
+    for (const key of ['nodeSha256', 'pgSha256', 'serverBundleSha256', 'bootstrapSha256']) {
+      if (!SHA256_HEX_RE.test(String(manifest[key] || '').toLowerCase())) {
+        problems.push(`manifest ${key} is not a 64-character hex SHA256`);
+      }
+    }
+    if (
+      manifest.nodeVersion === NODE_VERSION &&
+      NODE_EXPECTED_SHA256 &&
+      String(manifest.nodeSha256 || '').toLowerCase() !== NODE_EXPECTED_SHA256.toLowerCase()
+    ) {
+      problems.push(`manifest nodeSha256 does not match pinned Node ${NODE_VERSION} checksum`);
+    }
+    if (
+      manifest.pgVersion === PG_VERSION &&
+      PG_EXPECTED_SHA256 &&
+      String(manifest.pgSha256 || '').toLowerCase() !== PG_EXPECTED_SHA256.toLowerCase()
+    ) {
+      problems.push(`manifest pgSha256 does not match pinned PostgreSQL ${PG_VERSION} checksum`);
+    }
+    for (const [rel, key] of [
+      ['node/node.exe', 'nodeSha256'],
+      ['server/index.js', 'serverBundleSha256'],
+      ['standalone-bootstrap.mjs', 'bootstrapSha256'],
+    ]) {
+      const file = path.join(root, rel);
+      const expected = String(manifest[key] || '').toLowerCase();
+      if (!existsSync(file) || !SHA256_HEX_RE.test(expected)) continue;
+      const actual = await sha256File(file);
+      if (actual !== expected) {
+        problems.push(`SHA256 mismatch for ${rel}: manifest ${key}=${expected.slice(0, 12)}... actual=${actual.slice(0, 12)}...`);
+      }
+    }
+  }
+
+  const runtimeDrizzleDir = path.join(root, 'server', 'drizzle');
+  if (existsSync(runtimeDrizzleDir)) {
+    const drizzle = verifyDrizzleMigrations(runtimeDrizzleDir, { expectedLatestTag: expectedLatestMigrationTag });
+    problems.push(...drizzle.problems);
+    info.latestMigrationTag = drizzle.latestTag;
+  }
+
+  const bundlePath = path.join(root, 'server', 'index.js');
+  if (existsSync(bundlePath)) {
+    const bundle = readFileSync(bundlePath, 'utf8');
+    const embedded = /["']?version["']?\s*:\s*["']([^"']+)["']/.exec(bundle);
+    info.embeddedVersion = embedded ? embedded[1] : null;
+    if (expectVersion && !new RegExp(`["']?version["']?\\s*:\\s*["']${escapedRegex(expectVersion)}["']`).test(bundle)) {
+      problems.push(
+        `server/index.js does not embed __DAMAIL_BUILD__ version ${expectVersion} (found ${JSON.stringify(info.embeddedVersion)})`,
+      );
+    }
+  }
+
+  return { ok: problems.length === 0, problems, info };
+}
+
+async function main(argv = process.argv.slice(2)) {
+  if (argv.includes('--check')) {
+    const dirIdx = argv.indexOf('--dir');
+    const dir = dirIdx >= 0 && argv[dirIdx + 1] ? path.resolve(argv[dirIdx + 1]) : OUT_DIR;
+    const buildInfo = resolveStandaloneBuildInfo();
+    const repoJournal = JSON.parse(
+      readFileSync(path.join(REPO_ROOT, 'server', 'drizzle', 'meta', '_journal.json'), 'utf8'),
+    );
+    const expectedLatestMigrationTag = repoJournal.entries?.at(-1)?.tag;
+    const result = await checkStandaloneRuntime(dir, {
+      expectVersion: buildInfo.version,
+      expectedLatestMigrationTag,
+    });
+    console.log(JSON.stringify({ check: 'standalone-runtime', ...result }, null, 2));
+    if (!result.ok) {
+      for (const problem of result.problems) console.error(`[prepare-standalone --check] ${problem}`);
+      return 1;
+    }
+    console.log(
+      `[prepare-standalone --check] OK ${dir} (version=${buildInfo.version}, latestMigration=${expectedLatestMigrationTag})`,
+    );
+    return 0;
+  }
+
   // Validate both expected SHA256 checksums up-front before doing any network or staging work (M-18).
   const expectedNodeSha = assertValidSha256(`Node ${NODE_VERSION}`, NODE_EXPECTED_SHA256);
   const expectedPgSha = assertValidSha256(`PostgreSQL ${PG_VERSION}`, PG_EXPECTED_SHA256);
@@ -475,9 +723,19 @@ async function main() {
   const srvMb = (dirSizeBytes(path.join(OUT_DIR, 'server')) / 1048576).toFixed(1);
   const totalMb = (dirSizeBytes(OUT_DIR) / 1048576).toFixed(1);
   log(`Standalone runtime ready: total=${totalMb} MB (node=${nodeMb} MB, pgsql=${pgMb} MB, server=${srvMb} MB)`);
+  return 0;
 }
 
-main().catch((err) => {
-  console.error('[prepare-standalone] ERROR:', err);
-  process.exit(1);
-});
+const isDirectRun =
+  Boolean(process.argv[1]) && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
+
+if (isDirectRun) {
+  main()
+    .then((code) => {
+      if (typeof code === 'number' && code !== 0) process.exit(code);
+    })
+    .catch((err) => {
+      console.error('[prepare-standalone] ERROR:', err);
+      process.exit(1);
+    });
+}
