@@ -411,6 +411,30 @@ fn is_proxied_path(path: &str) -> bool {
         || path.starts_with("/mcp/")
 }
 
+/// Streaming / long-poll requests that must not be cut by the 180s total JSON proxy timeout.
+/// `/mcp` is always exempt: v0.8.0 `wait_for_email` long-polls (up to 30s per call) and future
+/// MCP tools may hold a request open longer than `PROXY_REQUEST_TIMEOUT`.
+fn proxy_is_streaming_request(path: &str, headers: &HeaderMap) -> bool {
+    path == "/api/v1/events"
+        || path == "/api/admin/assistant/chat"
+        || path == "/mcp"
+        || path.starts_with("/mcp/")
+        || headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.contains("text/event-stream"))
+            .unwrap_or(false)
+}
+
+/// Total request timeout for a proxied upstream call (`None` = no total timeout: SSE/streaming/MCP).
+fn proxy_request_timeout(path: &str, headers: &HeaderMap) -> Option<Duration> {
+    if proxy_is_streaming_request(path, headers) {
+        None
+    } else {
+        Some(PROXY_REQUEST_TIMEOUT)
+    }
+}
+
 async fn handle_request(
     req: Request<Incoming>,
     state: Arc<GatewayState>,
@@ -505,14 +529,7 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
     let request_gen = *gen_rx.borrow_and_update();
 
     let is_event_stream_path = path == "/api/v1/events";
-    let is_ai_chat_stream = path == "/api/admin/assistant/chat";
-    let is_sse = is_event_stream_path
-        || is_ai_chat_stream
-        || req_headers
-            .get(header::ACCEPT)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v.contains("text/event-stream"))
-            .unwrap_or(false);
+    let is_sse = proxy_is_streaming_request(&path, &req_headers);
 
     if let Some(cl) = req_headers
         .get(header::CONTENT_LENGTH)
@@ -558,8 +575,8 @@ async fn proxy_to_upstream(req: Request<Incoming>, state: &GatewayState) -> Resp
     };
 
     let mut builder = state.http_client.request(req_method, &target_url);
-    if !is_sse {
-        builder = builder.timeout(PROXY_REQUEST_TIMEOUT);
+    if let Some(timeout) = proxy_request_timeout(&path, &req_headers) {
+        builder = builder.timeout(timeout);
     }
 
     for (name, val) in &req_headers {
@@ -1215,5 +1232,197 @@ mod tests {
         // A lazily loaded chunk that is not embedded must be a 404, never the SPA's index.html
         let missing = get("/assets/ComposeDrawer-missing.js").send().await.unwrap();
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// v0.8.0 contract: `/mcp` (`get_capabilities` / `wait_for_email`) is never cut by the 180s JSON
+    /// proxy timeout, forwards request/response headers (Authorization, Accept, MCP-Protocol-Version,
+    /// Mcp-Session-Id, WWW-Authenticate, ...) and streams slow JSON-RPC responses intact.
+    #[tokio::test]
+    async fn gateway_proxies_slow_mcp_calls_and_preserves_headers() {
+        // --- timeout policy ---
+        let mut json_only = HeaderMap::new();
+        json_only.insert(header::ACCEPT, HeaderValue::from_static("application/json"));
+        let mut stream_accept = HeaderMap::new();
+        stream_accept.insert(
+            header::ACCEPT,
+            HeaderValue::from_static("application/json, text/event-stream"),
+        );
+
+        assert!(
+            PROXY_REQUEST_TIMEOUT >= Duration::from_secs(180),
+            "ordinary JSON proxy timeout must stay >= 180s, got {PROXY_REQUEST_TIMEOUT:?}"
+        );
+        assert_eq!(proxy_request_timeout("/mcp", &stream_accept), None);
+        // Even a client that omits text/event-stream must not be cut off mid tool call.
+        assert_eq!(proxy_request_timeout("/mcp", &json_only), None);
+        assert_eq!(proxy_request_timeout("/mcp/", &json_only), None);
+        assert_eq!(proxy_request_timeout("/api/v1/events", &json_only), None);
+        assert_eq!(
+            proxy_request_timeout("/api/admin/assistant/chat", &json_only),
+            None
+        );
+        assert_eq!(
+            proxy_request_timeout("/api/v1/stats", &json_only),
+            Some(PROXY_REQUEST_TIMEOUT)
+        );
+        // Accept: text/event-stream keeps the existing streaming exemption for other paths.
+        assert_eq!(proxy_request_timeout("/api/v1/stats", &stream_accept), None);
+        assert!(proxy_is_streaming_request("/mcp", &json_only));
+
+        // --- end-to-end through the gateway with a stub upstream ---
+        let dir = tempdir().unwrap();
+        let cookies = Arc::new(ProfileCookieStore::load_sandbox_aes(
+            dir.path().join("cookies.dat"),
+        ));
+        let srv = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let upstream_task = tokio::spawn(async move {
+            async fn read_request(sock: &mut tokio::net::TcpStream) -> (String, String) {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let header_end = loop {
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos;
+                    }
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break buf.len();
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                };
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let content_length = head
+                    .lines()
+                    .find_map(|line| {
+                        let lower = line.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                while buf.len() < header_end + 4 + content_length {
+                    let n = sock.read(&mut tmp).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                let body_end = (header_end + 4 + content_length).min(buf.len());
+                let body = String::from_utf8_lossy(&buf[header_end + 4..body_end]).to_string();
+                (head, body)
+            }
+
+            // Request 1: initialize / tools request answered immediately.
+            let Ok((mut sock1, _)) = srv.accept().await else {
+                return String::new();
+            };
+            let (head1, body1) = read_request(&mut sock1).await;
+            let resp1 = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":{"name":"damail","version":"0.8.0"},"capabilities":{"tools":{}}}}"#;
+            let reply1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: srv-session-9\r\nWWW-Authenticate: Bearer resource_metadata=\"http://127.0.0.1/.well-known/oauth-protected-resource\"\r\nX-Upstream-Echo: keep-me\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp1.len(),
+                resp1
+            );
+            let _ = sock1.write_all(reply1.as_bytes()).await;
+            let _ = sock1.flush().await;
+
+            // Request 2: slow wait_for_email tool call (upstream delays ~1.2s).
+            let Ok((mut sock2, _)) = srv.accept().await else {
+                return format!("{head1}\n---BODY1---\n{body1}");
+            };
+            let (head2, body2) = read_request(&mut sock2).await;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let resp2 = r#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"{\"matched\":false}"}],"structuredContent":{"matched":false,"message_id":null,"last_sync_at":null,"waited_ms":1200}}}"#;
+            let reply2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                resp2.len(),
+                resp2
+            );
+            let _ = sock2.write_all(reply2.as_bytes()).await;
+            let _ = sock2.flush().await;
+            format!("{head1}\n---BODY1---\n{body1}\n===REQ2===\n{head2}\n---BODY2---\n{body2}")
+        });
+
+        let gw = start_gateway(cookies, Arc::new(MemoryAssets), None, Some(0))
+            .await
+            .unwrap();
+        gw.set_active_upstream(Some(ActiveUpstream {
+            profile_id: "srv-mcp".into(),
+            base_url: format!("http://127.0.0.1:{port}"),
+        }));
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let cookie = format!("{GATEWAY_COOKIE_NAME}={}", gw.gateway_secret);
+
+        // 1. initialize / tools request: request + response headers must pass through verbatim.
+        let r1 = client
+            .post(format!("{}/mcp", gw.origin()))
+            .header(header::COOKIE, &cookie)
+            .header(header::AUTHORIZATION, "Bearer dm_test_key_123")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .header("Mcp-Session-Id", "client-session-1")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"verify","version":"1.0"}}}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r1.status(), StatusCode::OK);
+        assert_eq!(r1.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(r1.headers()["mcp-session-id"], "srv-session-9");
+        assert_eq!(r1.headers()["x-upstream-echo"], "keep-me");
+        assert!(r1.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .contains("resource_metadata"));
+        let body1 = r1.text().await.unwrap();
+        assert!(body1.contains(r#""version":"0.8.0""#), "body1={body1}");
+
+        // 2. slow wait_for_email tool call: gateway must wait and pass the JSON-RPC result through.
+        let started = tokio::time::Instant::now();
+        let r2 = client
+            .post(format!("{}/mcp", gw.origin()))
+            .header(header::COOKIE, &cookie)
+            .header(header::AUTHORIZATION, "Bearer dm_test_key_123")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"wait_for_email","arguments":{"account_id":1,"after":"2026-12-30T00:00:00Z","timeout_seconds":30}}}"#)
+            .send()
+            .await
+            .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(r2.status(), StatusCode::OK);
+        let body2 = r2.text().await.unwrap();
+        assert!(
+            elapsed >= Duration::from_millis(1000),
+            "gateway must wait for slow /mcp responses, waited {elapsed:?}"
+        );
+        assert!(body2.contains(r#""matched":false"#), "body2={body2}");
+        assert!(body2.contains(r#""waited_ms":1200"#), "body2={body2}");
+
+        let seen = upstream_task.await.unwrap();
+        let all = seen.to_ascii_lowercase();
+        assert!(
+            seen.to_ascii_lowercase().starts_with("post /mcp http/1.1"),
+            "upstream request line/headers:\n{seen}"
+        );
+        assert!(all.contains("authorization: bearer dm_test_key_123"), "missing Authorization:\n{seen}");
+        assert!(
+            all.contains("accept: application/json, text/event-stream"),
+            "missing Accept:\n{seen}"
+        );
+        assert!(all.contains("content-type: application/json"), "missing Content-Type:\n{seen}");
+        assert!(
+            all.contains("mcp-protocol-version: 2025-06-18"),
+            "missing MCP-Protocol-Version:\n{seen}"
+        );
+        assert!(
+            all.contains("mcp-session-id: client-session-1"),
+            "missing Mcp-Session-Id:\n{seen}"
+        );
+        assert!(all.contains("initialize"), "first body must carry the JSON-RPC initialize payload");
+        assert!(all.contains("wait_for_email"), "second body must carry the wait_for_email tool call");
     }
 }
