@@ -382,6 +382,31 @@ pub fn query_process_image_path(_pid: u32) -> Option<PathBuf> {
     None
 }
 
+/// Pure predicate for path-scoped process cleanup: the executable file name must equal
+/// `expected_filename` (case-insensitive) and, when `allowed_root` is provided, the full image path
+/// must reside strictly inside that directory. Never matches on process name alone.
+pub fn matches_target_process(
+    image_path: &Path,
+    expected_filename: &str,
+    allowed_root: Option<&Path>,
+) -> bool {
+    if expected_filename.is_empty() {
+        return false;
+    }
+    let name_matches = image_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case(expected_filename))
+        .unwrap_or(false);
+    if !name_matches {
+        return false;
+    }
+    match allowed_root {
+        Some(root) => is_path_under_dir(image_path, root),
+        None => true,
+    }
+}
+
 /// Terminate `pid` ONLY if its executable filename matches `expected_filename` (case-insensitive)
 /// and (when `allowed_root` is provided) its image path resides strictly inside `allowed_root`.
 #[cfg(target_os = "windows")]
@@ -399,18 +424,8 @@ pub fn terminate_pid_if_matches(
     let Some(image_path) = query_process_image_path(pid) else {
         return false;
     };
-    let name_matches = image_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.eq_ignore_ascii_case(expected_filename))
-        .unwrap_or(false);
-    if !name_matches {
+    if !matches_target_process(&image_path, expected_filename, allowed_root) {
         return false;
-    }
-    if let Some(root) = allowed_root {
-        if !is_path_under_dir(&image_path, root) {
-            return false;
-        }
     }
     unsafe {
         let Ok(handle) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else {
@@ -1688,6 +1703,60 @@ mod tests {
             Path::new(r"C:\Program Files\PostgreSQL\17\bin\postgres.exe"),
             Path::new(r"C:\Users\Alice\AppData\Local\DaMail Desktop")
         ));
+    }
+
+    #[test]
+    fn matches_target_process_restricts_cleanup_by_image_path_not_process_name() {
+        let root = Path::new("C:/Users/Alice/AppData/Local/DaMail Desktop");
+        // Executables inside the discovered runtime/install root match (any case, either separator style).
+        assert!(matches_target_process(
+            Path::new("C:/Users/Alice/AppData/Local/DaMail Desktop/standalone/node/node.exe"),
+            "node.exe",
+            Some(root)
+        ));
+        assert!(matches_target_process(
+            Path::new("C:/Users/Alice/AppData/Local/DaMail Desktop/standalone/pgsql/bin/postgres.exe"),
+            "postgres.exe",
+            Some(root)
+        ));
+        assert!(matches_target_process(
+            Path::new("c:/users/alice/appdata/local/damail desktop/standalone/node/NODE.EXE"),
+            "node.exe",
+            Some(root)
+        ));
+        #[cfg(target_os = "windows")]
+        assert!(matches_target_process(
+            Path::new(r"\\?\C:\Users\Alice\AppData\Local\DaMail Desktop\standalone\pgsql\bin\postgres.exe"),
+            "postgres.exe",
+            Some(root)
+        ));
+        // System / user-wide node.exe or postgres.exe outside the root must never match.
+        assert!(!matches_target_process(
+            Path::new("C:/Program Files/nodejs/node.exe"),
+            "node.exe",
+            Some(root)
+        ));
+        assert!(!matches_target_process(
+            Path::new("C:/Program Files/PostgreSQL/17/bin/postgres.exe"),
+            "postgres.exe",
+            Some(root)
+        ));
+        // A sibling directory sharing the root prefix must not match.
+        assert!(!matches_target_process(
+            Path::new("C:/Users/Alice/AppData/Local/DaMail Desktop2/node.exe"),
+            "node.exe",
+            Some(root)
+        ));
+        // A different executable name inside the root must not match.
+        assert!(!matches_target_process(
+            Path::new("C:/Users/Alice/AppData/Local/DaMail Desktop/nodejs.exe"),
+            "node.exe",
+            Some(root)
+        ));
+        // Without a root constraint the filename must still match exactly (never postgres.exe as node.exe).
+        assert!(matches_target_process(Path::new("C:/Temp/node.exe"), "node.exe", None));
+        assert!(!matches_target_process(Path::new("C:/Temp/postgres.exe"), "node.exe", None));
+        assert!(!matches_target_process(Path::new("C:/Temp/node.exe"), "", None));
     }
 
     #[test]
