@@ -171,6 +171,10 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
   const [active, setActive] = useState(-1);
   const [history, setHistory] = useState(readHistory);
   const [helpOpen, setHelpOpen] = useState(false);
+  // 输入框为空时点「AI 搜索」：先切到 AI 输入状态，输入描述后回车才搜索
+  const [aiArmed, setAiArmed] = useState(false);
+  useEffect(() => setAiArmed(false), [aiMode, q]);
+  const aiInput = aiMode || aiArmed;
   const ref = useRef<InputRef>(null);
   const nextCursor = useRef<number | null>(null);
 
@@ -234,7 +238,7 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
 
   // 每次渲染重新算（很便宜），这样 onSearch 等回调总是最新的
   const groups = ((): Group[] => {
-    if (aiMode || word.inQuote) return [];
+    if (aiInput || word.inQuote) return [];
     const neg = word.neg ? '-' : '';
     const list: Group[] = [];
 
@@ -413,14 +417,17 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (activeItem) activeItem.run();
-      else if (aiMode) onSearch(input, true);
+      else if (aiInput) onSearch(input, true);
       else submit(input);
     } else if (e.key === 'Escape') {
       if (showPanel) {
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
-      } else ref.current?.blur();
+      } else {
+        setAiArmed(false);
+        ref.current?.blur();
+      }
     }
   };
 
@@ -476,7 +483,7 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
         className="mail-search"
         variant="filled"
         allowClear
-        placeholder={placeholder}
+        placeholder={aiArmed ? t.mail.aiPlaceholder : placeholder}
         prefix={<SearchOutlined />}
         value={input}
         role="combobox"
@@ -504,6 +511,7 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
         onBlur={() => {
           setOpen(false);
           setActive(-1);
+          if (!input.trim()) setAiArmed(false);
         }}
         onKeyDown={onKeyDown}
         suffix={
@@ -512,11 +520,16 @@ export function SearchBox({ q, aiMode, narrow, placeholder, onSearch }: Props) {
               <Button
                 size="small"
                 type="text"
-                className={`mail-search-ai${aiMode ? ' on' : ''}`}
+                className={`mail-search-ai${aiInput ? ' on' : ''}`}
                 icon={<BulbOutlined />}
-                aria-pressed={aiMode}
-                disabled={!aiMode && !input.trim()}
-                onClick={() => onSearch(aiMode ? q : input, !aiMode)}
+                aria-pressed={aiInput}
+                // 不让输入框失去焦点，否则再点一次关不掉
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (aiMode || input.trim()) return onSearch(aiMode ? q : input, !aiMode);
+                  setAiArmed(!aiArmed);
+                  ref.current?.focus();
+                }}
               >
                 {!narrow && t.mail.aiSearch}
               </Button>

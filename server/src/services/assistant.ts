@@ -49,7 +49,7 @@ const tools = {
     description:
       '搜索邮件，按时间倒序返回摘要。query 支持 from: to: subject: account: folder:(inbox|sent|trash|junk) is:unread is:starred is:needs-reply has:attachment has:code ' +
       `category:(${CATEGORIES.join('|')}) priority:high after:YYYY-MM-DD before:YYYY-MM-DD "短语" -排除词，其余词匹配主题和正文。` +
-      '多个词表示同时包含，不支持 OR，想找几种说法就分别搜几次。为空返回最新邮件。' +
+      '多个词表示同时包含，不支持 OR，想找几种说法就分别搜几次。为空返回最新邮件。同一封邮件在多个文件夹或邮箱里只返回一条，其他副本列在 copies 里。' +
       '常用：账单 / 付款用 category:finance，待回复用 is:needs-reply，验证码用 has:code，重要用 priority:high。',
     schema: z.object({
       query: z.string().max(MAX_QUERY_LENGTH, { error: queryTooLong }).optional().describe(`搜索语句，最多 ${MAX_QUERY_CONDITIONS} 个条件`),
@@ -174,7 +174,7 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
   switch (name) {
     case 'search_emails': {
       const a = tools.search_emails.schema.parse(input);
-      const res = await searchMessages({ scope, q: a.query, limit: a.limit ?? 15 });
+      const res = await searchMessages({ scope, q: a.query, limit: a.limit ?? 15, dedupe: true });
       return {
         summary: L(`找到 ${res.items.length}${res.nextCursor ? '+' : ''} 封`, `Found ${res.items.length}${res.nextCursor ? '+' : ''}`),
         data: res.items.map((m) => ({
@@ -188,6 +188,7 @@ async function runTool(auth: AuthContext, name: ToolName, input: unknown): Promi
           category: m.category,
           priority: m.priority,
           summary: m.summary ?? m.snippet,
+          ...(m.copies?.length ? { copies: m.copies } : {}),
         })),
       };
     }

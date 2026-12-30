@@ -66,6 +66,7 @@ const zh = {
   mail: (id: number) => `邮件 #${id}`,
   citeUnavailable: '邮件已不可用',
   code: '代码',
+  image: (alt: string) => (alt ? `[图片：${alt}]` : '[图片]'),
   panelError: 'AI 助手出错了',
 };
 
@@ -140,6 +141,7 @@ const en: typeof zh = {
   mail: (id: number) => `Email #${id}`,
   citeUnavailable: 'Email no longer available',
   code: 'Code',
+  image: (alt: string) => (alt ? `[Image: ${alt}]` : '[Image]'),
   panelError: 'The AI assistant ran into a problem',
 };
 

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { db } from '../db/index.js';
 import { messages, messageTranslations, type MessageTranslation } from '../db/schema.js';
 import { L } from '../i18n/index.js';
+import { channelUsable } from '../lib/ai-channel.js';
 import { prompt } from './catalog.js';
 import { checkAiBudget } from './ai-budget.js';
 import { ActionError } from './actions.js';
@@ -168,7 +169,13 @@ export async function translateMessage(scope: Scope, messageId: number, opts: { 
     if (saved) return brief(saved);
   }
   if (!cfg.enabled) throw new ActionError(L('AI 未启用，请先在「智能 › 模型配置」里启用', 'AI is not enabled. Turn it on under AI › Models'), 400);
-  if (!cfg.apiKey) throw new ActionError(L('翻译用的渠道还没有 API Key', 'The translation channel has no API key'), 400);
+  if (!channelUsable(cfg))
+    throw new ActionError(
+      cfg.provider === 'anthropic'
+        ? L('翻译用的渠道还没有 API Key', 'The translation channel has no API key')
+        : L('翻译用的渠道还没有填写 Base URL', 'The translation channel has no base URL'),
+      400,
+    );
 
   await checkAiBudget(opts.budgetConfirmed);
   const res = m.htmlBody ? await translateHtml(cfg, m.subject, m.htmlBody) : await translateText(cfg, m.subject, (m.textBody ?? '').trim());

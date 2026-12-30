@@ -8,6 +8,7 @@ import { graphBatch, type BatchItem } from '../sync/graph.js';
 import { withImapFolder } from '../sync/imap-writer.js';
 import { isGmailAllMail, nextUid, refreshUnread } from '../sync/status.js';
 import type { Scope } from './mail.js';
+import { removeMissing } from './removed-messages.js';
 import { L } from '../i18n/index.js';
 
 export type FlagPatch = { seen?: boolean; flagged?: boolean; answered?: boolean };
@@ -190,6 +191,7 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
   }
 
   let moved = 0;
+  let rejected = 0;
   let error: string | null = null;
   const touched = new Set<number>();
   for (const g of groups) {
@@ -224,11 +226,18 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
           continue;
         }
         for (const [from, to] of res.uidMap ?? []) uidMap.set(from, to);
-        // 服务器说成功、却没给出新 UID 的，看原文件夹里还在不在：还在就是没移走
-        const unsure = addLabel ? [] : part.filter((uid) => !uidMap.has(uid));
-        if (!unsure.length) continue;
-        const left = await client.search({ uid: unsure.join(',') }, { uid: true });
-        for (const uid of left || []) if (unsure.includes(uid)) failed.add(uid);
+      }
+      const unsure = g.rows.map((r) => r.uid).filter((uid) => !uidMap.has(uid) && !failed.has(uid));
+      if (uidMap.size) {
+        // 服务器会列出移走的邮件（UIDPLUS），没列出的就是没移走。不能靠搜索判断：
+        // QQ 邮箱漏报时邮件还在、却搜不到。本地先不动，真不在了由下次核对移除
+        for (const uid of unsure) failed.add(uid);
+      } else if (!addLabel) {
+        // 服务器没有列出，只能看原文件夹里还在不在：还在就是没移走
+        for (const part of chunks(unsure)) {
+          const left = new Set((await client.search({ uid: part.join(',') }, { uid: true })) || []);
+          for (const uid of part) if (left.has(uid)) failed.add(uid);
+        }
       }
     });
     if (!ok) {
@@ -237,12 +246,17 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
     }
 
     const done = g.rows.filter((r) => !failed.has(r.uid));
-    if (failed.size) error ??= imapRejected(failed.size);
+    rejected += failed.size;
+    const unlisted: number[] = [];
     for (const r of done) {
       const newUid = uidMap.get(r.uid);
-      // 目标文件夹已同步且服务器返回了新 UID（UIDPLUS）时原地改写，否则删掉本地记录，等下次同步
+      if (!newUid) {
+        unlisted.push(r.id);
+        continue;
+      }
+      // 目标文件夹已同步时原地改写，否则删掉本地记录
       const archived = isGmailAllMail(dest);
-      if ((dest.syncEnabled || (archived && dest.syncArchived)) && newUid) {
+      if (dest.syncEnabled || (archived && dest.syncArchived)) {
         try {
           await db.update(messages).set({ folderId: dest.id, uid: newUid, archived }).where(eq(messages.id, r.id));
           continue;
@@ -253,11 +267,14 @@ async function moveNow(scope: Scope, ids: number[], target: MoveTarget) {
       }
       await db.delete(messages).where(and(eq(messages.id, r.id), eq(messages.folderId, g.folderId)));
     }
+    // 服务器没有列出的也可能只是漏报、其实没移走：留下恢复记录，重新出现时恢复原样
+    if (unlisted.length) await removeMissing(and(inArray(messages.id, unlisted), eq(messages.folderId, g.folderId))!);
     moved += done.length;
     touched.add(g.folderId).add(dest.id);
   }
   if (touched.size) await refreshUnread([...touched]);
   publishUpdated(groups);
+  if (rejected) error ??= imapRejected(rejected);
   if (error) throw new ActionError(error, 409);
   return { moved, destination: [...new Set([...destinations.values()].map((d) => d.name))].join('、') };
 }

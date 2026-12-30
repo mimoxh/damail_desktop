@@ -44,7 +44,7 @@ ChatGPT 自定义 MCP 连接器要求标准 OAuth。用户在 ChatGPT 添加 DaM
 
 | OAuth scope | 内部权限 | 能做什么 | 可见的 MCP 工具 |
 | --- | --- | --- | --- |
-| `mail:read` | read | 读邮件、会话、附件、草稿、统计、日报、通讯录 | `list_accounts` `list_folders` `semantic_search` `search_emails` `get_email` `get_thread` `get_attachment` `get_stats` `list_waiting` `list_subscriptions` `list_contacts` `translate_email` `get_report` `list_reports` `list_drafts` `get_draft` |
+| `mail:read` | read | 读邮件、会话、附件、草稿、统计、日报、通讯录 | `get_capabilities` `list_accounts` `list_folders` `semantic_search` `search_emails` `get_email` `get_thread` `get_attachment` `wait_for_email` `get_stats` `list_waiting` `list_subscriptions` `list_contacts` `translate_email` `get_report` `list_reports` `list_drafts` `get_draft` |
 | `mail:organize` | organize | 标记、移动、跟进提醒 | `mark_emails` `move_emails` `set_follow_up` `clear_follow_up` |
 | `mail:draft` | draft | 写草稿、提交网页审批、撤销 | `create_draft` `update_draft` `delete_draft` `add_attachment` `remove_attachment` `request_send` `cancel_send` |
 | `mail:send` | send | 不经网页审批直接发送**本授权创建的**草稿 | `send_draft` |
@@ -54,6 +54,8 @@ ChatGPT 自定义 MCP 连接器要求标准 OAuth。用户在 ChatGPT 添加 DaM
 - 未知 scope → `invalid_scope`；`openid` 被接受但忽略（不签发 ID Token）；没有任何 `mail:*` → `invalid_scope`
 - 退订、收信规则、通知渠道、忽略名单等工具**不对 OAuth 开放**
 - 每次工具调用在服务端检查权限。权限不足时默认 HTTP 403 + `WWW-Authenticate: Bearer error="insufficient_scope", scope="..."`；`MCP_OAUTH_SCOPE_CHALLENGE=tool` 时改为工具返回 `isError` 和 `_meta["mcp/www_authenticate"]`（两种模式下工具层都带这个兜底字段）。每个工具还声明 `_meta.securitySchemes`
+
+`wait_for_email` 使用 `mail:read`，仅检查授权的收件账户，等待期间不会发信或修改邮件。
 
 ### 资源归属与邮箱范围
 
@@ -141,19 +143,78 @@ COMMIT;
 
 这些设置存在 `settings` 表（key `mcp_oauth`），修改记审计日志 `mcp_oauth.settings`。网页上**从没保存过时沿用环境变量**（`MCP_OAUTH_ENABLED` / `CIMD_CLIENTS` / `REDIRECT_URIS` / `STATIC_CLIENTS` / `FETCH_PROXY_ID` / `SEND_LIMIT_PER_HOUR` / `SCOPE_CHALLENGE`），页面顶部会提示；保存一次后以网页为准，这些环境变量可以删掉。存的设置失效时（例如所选代理被删、`PUBLIC_URL` 改成了 http），启动时自动停用 OAuth 并在日志里说明，到网页上修正后保存即可。
 
-仍由环境变量决定（基本不用改）：`PUBLIC_URL`（决定 issuer 和 MCP 地址）、`MCP_OAUTH_ISSUER` / `MCP_OAUTH_RESOURCE`、各有效期、`MCP_OAUTH_RATE_LIMIT_PER_MIN`、`MCP_OAUTH_FETCH_TIMEOUT_MS`。
+仍由环境变量决定（基本不用改）：`PUBLIC_URL`（决定默认 issuer、默认 MCP 地址、邮箱服务商 OAuth 回调及通知链接）、`MCP_OAUTH_ISSUER` / `MCP_OAUTH_RESOURCE`、各有效期、`MCP_OAUTH_RATE_LIMIT_PER_MIN`、`MCP_OAUTH_FETCH_TIMEOUT_MS`。
+
+#### 双域名分离部署（保留 `PUBLIC_URL`）
+
+如果实例已经用内网或 Tailscale HTTPS 域名作为 `PUBLIC_URL`（例如已配置 Gmail / Microsoft OAuth 回调 `${PUBLIC_URL}/api/oauth/{google,microsoft}/callback`），不想改动已有回调时，可以保持 `PUBLIC_URL` 不变，单独为 MCP OAuth 指定公网域名：
+
+```env
+PUBLIC_URL=https://internal.example.com
+MCP_OAUTH_ISSUER=https://mcp.example.com
+MCP_OAUTH_RESOURCE=https://mcp.example.com/mcp
+```
+
+边界说明：
+
+- `server/src/oauth/` 完全按 `MCP_OAUTH_ISSUER` 与 `MCP_OAUTH_RESOURCE` 运行，只需保证两者同源、`issuer` 不带路径且非本机为 HTTPS（代码实际校验的是两者同源，而非与 `PUBLIC_URL` 同源）。
+- 邮件服务商 OAuth 回调、通知里的跳转链接及启动日志中的 `(MCP: ...)` 仍使用 `PUBLIC_URL`。
+- 两个域名指向同一实例时，会话 Cookie 随访问域名签发，在 `mcp.example.com` 的登录 / 同意页独立登录即可。
 
 反向代理整站转发（例如 Nginx / OpenResty 的 `location /`）时已经覆盖 `/oauth/*` 和 `/.well-known/*`，不需要单独配置。
+
+#### 反向代理长连接超时（排查偶发 `502 EOF`）
+
+服务端使用 `@hono/node-server` 默认的 `serve(...)`，未自定义 `keepAliveTimeout`，因此沿用 Node.js HTTP 默认的 5 秒空闲连接超时。如果前置 Caddy 或启用了上游连接池的 Nginx / OpenResty，反代复用即将被 Node 关闭的空闲连接时可能出现偶发 `502`（Caddy 日志常见 `msg: "EOF"`）。建议将上游连接池空闲超时收紧到低于 5 秒（或直接关闭上游 keepalive）：
+
+```caddy
+reverse_proxy http://127.0.0.1:8787 {
+	# 若前面还有 CDN（如 Cloudflare），可按实际头传递真实 IP：
+	# header_up X-Real-IP {http.request.header.CF-Connecting-IP}
+	transport http {
+		keepalive off # 或 keepalive 2s（须低于 Node 默认 5 秒）
+	}
+}
+```
+
+Nginx 是否复用上游长连接取决于版本：1.29.7 之前默认不复用，只有配置了 `upstream { keepalive ...; }` 才会；从 1.29.7 起 `upstream` 默认启用 keepalive，空闲超时默认 60 秒，比 Node 的 5 秒长。只要启用了（包括新版默认启用），就在 `upstream` 块内把 `keepalive_timeout` 设为 `4s` 以下：
+
+```nginx
+upstream damail {
+	server 127.0.0.1:8787;
+	keepalive_timeout 2s; # 须低于 Node 默认 5 秒
+}
+```
+
+再把 `location` 里的 `proxy_pass` 改为 `http://damail`。
 
 ### 6.4 在 ChatGPT 中添加
 
 1. ChatGPT → 插件 → 添加 → 添加自定义 MCP 服务器，服务器 URL 填 `https://你的域名/mcp`，身份验证选 OAuth
 2. 展开「高级 OAuth 设置」，记下「CIMD 客户端元数据 URL」和「回调 URL」（DaMail 支持 RFC 9207 时，ChatGPT 使用全局的 `https://chatgpt.com/oauth/client.json` 和 `https://chatgpt.com/connector_platform_oauth_redirect`；**以页面上显示的为准**）
 3. DaMail「开放接口 → OAuth 设置」→ 添加客户端，填上面的元数据 URL → 读取 → 勾选与 ChatGPT 页面一致的回调地址 → 添加；服务器访问不了 chatgpt.com 时先在「代理选择」里选代理；打开启用，保存
-4. 回到 ChatGPT：如果注册方法显示「CIMD（不可用）」，把高级设置收起再展开让它重新发现。**关闭「开启 OIDC」**（DaMail 不签发 ID Token，开着会让 ChatGPT 请求全部作用域），默认请求的权限范围保留 `mail:read`
+4. 回到 ChatGPT：如果注册方法显示「CIMD（不可用）」，把高级设置收起再展开让它重新发现。**关闭「开启 OIDC」**（DaMail 不签发 ID Token，开着会让 ChatGPT 请求全部作用域），默认请求的权限范围按需填写（空格分隔，详见下方对照）
 5. 勾选风险确认 → 创建 → 在 DaMail 登录 / 同意页确认权限与邮箱范围 → 允许
 6. 在 DaMail「已授权的应用」里确认出现该授权；先用只读工具测试，再按需授予草稿权限
 7. ChatGPT 用 `private_key_jwt` 认证，DaMail 会抓取它的 `jwks_uri`（与 client_id 同源，同样走所选代理）；失败时看服务端日志 `[oauth]`
+
+#### 客户端请求的权限范围（scope）参考
+
+元数据 `scopes_supported` 实际声明以下 5 个 scope（与 `server/src/oauth/scopes.ts` 及 `provider.ts` 一致），初始 `401` 和受保护资源元数据仍只要求最小权限 `mail:read`：
+
+| Scope | 含义 |
+| --- | --- |
+| `mail:read` | 查看邮箱列表、搜索和阅读邮件、会话、附件、草稿，以及统计和日报 |
+| `mail:organize` | 标记已读 / 星标、无需回复、归档、移到已删除或其他文件夹、设置跟进提醒（不会永久删除） |
+| `mail:draft` | 创建、修改、删除草稿，添加 / 移除附件，提交网页审批（不能直接发信） |
+| `mail:send` | 不经网页审批，直接发送本次授权创建的草稿（保留撤销窗口与每小时上限） |
+| `offline_access` | 声明需要长期访问。DaMail 会给所有支持 refresh token 的客户端签发（默认 30 天，每次刷新轮换），不取决于是否请求这个 scope |
+
+关闭「开启 OIDC」后，可按最小权限原则在「默认请求的权限范围」里选择其一（同意页仍可逐项取消勾选并限定邮箱范围）：
+
+- 仅只读：`mail:read`（或 `mail:read offline_access`）
+- 日常读写草稿（发信走网页审批）：`mail:read mail:organize mail:draft offline_access`
+- 含直接发信（谨慎开启）：`mail:read mail:organize mail:draft mail:send offline_access`
 
 ### 6.5 curl 自检（把域名替换为你的）
 

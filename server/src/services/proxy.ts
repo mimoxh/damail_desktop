@@ -77,12 +77,18 @@ export async function accountsUsingProxy(id: number) {
   return rows;
 }
 
-/** 通过代理建立到 host:port 的 TCP 隧道 */
-export async function openTunnel(url: string, host: string, port: number, timeoutMs = 20_000): Promise<net.Socket> {
+const DEFAULT_PORTS: Record<string, number> = { http: 80, https: 443, socks4: 1080, socks5: 1080 };
+
+/** 拆开代理地址。端口是协议的默认端口时 URL.port 为空，要自己补上 */
+export function proxyEndpoint(url: string) {
   const u = new URL(url);
   const protocol = u.protocol.replace(/:$/, '');
-  const proxyHost = u.hostname.replace(/^\[|\]$/g, '');
-  const proxyPort = Number(u.port);
+  return { url: u, protocol, host: u.hostname.replace(/^\[|\]$/g, ''), port: Number(u.port) || DEFAULT_PORTS[protocol]! };
+}
+
+/** 通过代理建立到 host:port 的 TCP 隧道 */
+export async function openTunnel(url: string, host: string, port: number, timeoutMs = 20_000): Promise<net.Socket> {
+  const { url: u, protocol, host: proxyHost, port: proxyPort } = proxyEndpoint(url);
   const username = decodeURIComponent(u.username);
   const password = decodeURIComponent(u.password);
 

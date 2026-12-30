@@ -431,9 +431,11 @@ export const v1Routes = new Hono<AppEnv>()
     const content = Buffer.from(await file.arrayBuffer());
     return c.json(await addAttachment(c.var.auth, Number(c.req.param('id')), { name: file.name, type: file.type, content }));
   })
-  .delete('/drafts/:id/attachments/:index', requireScope('draft'), async (c) =>
-    c.json(await removeAttachment(c.var.auth, Number(c.req.param('id')), Number(c.req.param('index')))),
-  )
+  // 带 path 参数（草稿 attachments[].path）时按它删除，忽略下标：连着删几个时下标会移位
+  .delete('/drafts/:id/attachments/:index', requireScope('draft'), async (c) => {
+    const path = c.req.query('path');
+    return c.json(await removeAttachment(c.var.auth, Number(c.req.param('id')), path ? { path } : Number(c.req.param('index'))));
+  })
   .post('/drafts/:id/submit', requireScope('draft'), async (c) => {
     const { note } = z.object({ note: z.string().max(2000).optional() }).parse(await body(c));
     return c.json(await submitDraft(c.var.auth, Number(c.req.param('id')), note));

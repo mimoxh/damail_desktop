@@ -12,7 +12,7 @@ import { intlLocale, t } from '../../i18n';
 type Analysis = {
   enabled: boolean;
   accountIds: number[] | null;
-  ai: { enabled: boolean; hasApiKey: boolean; model: string; channelName: string | null };
+  ai: { enabled: boolean; channelReady: boolean; model: string; channelName: string | null };
   accounts: Array<{ accountId: number; inbox: number; analyzed: number }>;
   last24h: number;
   queued: number;
@@ -72,7 +72,7 @@ export function AnalysisPage() {
       </div>
     );
   const d = data.data;
-  const aiReady = d.ai.enabled && d.ai.hasApiKey;
+  const aiReady = d.ai.enabled && d.ai.channelReady;
 
   const coverage = new Map(d.accounts.map((a) => [a.accountId, a]));
   const inScope = d.accounts.filter((a) => !accountIds || accountIds.includes(a.accountId));
@@ -131,7 +131,7 @@ export function AnalysisPage() {
             <Alert
               type="warning"
               showIcon
-              title={d.ai.enabled ? t.analysis.noKey : t.analysis.aiDisabled}
+              title={d.ai.enabled ? t.analysis.channelNotReady : t.analysis.aiDisabled}
               description={t.analysis.needModel}
               action={
                 <Link to="/ai/models">

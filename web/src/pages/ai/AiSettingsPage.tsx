@@ -51,6 +51,8 @@ type Which = 'default' | 'assistant' | 'translate';
 type FormValues = ModelFields & {
   enabled: boolean;
   effort: AiEffort;
+  // 默认渠道是 OpenAI 时用；'' 表示不发送
+  openaiEffort: AiEffort | '';
   // '' 表示服务商默认
   assistantEffort: AiEffort | '';
   translateLanguage: string;
@@ -590,6 +592,7 @@ export function AiSettingsPage() {
       channelId,
       model,
       effort,
+      openaiEffort,
       assistantChannelId,
       assistantModel,
       assistantEffort,
@@ -603,6 +606,7 @@ export function AiSettingsPage() {
       channelId: channelId || undefined,
       model,
       effort,
+      openaiEffort: openaiEffort ?? '',
       assistantChannelId: assistantChannelId ?? '',
       assistantModel: assistantModel ?? '',
       assistantEffort: assistantEffort ?? '',
@@ -626,6 +630,7 @@ export function AiSettingsPage() {
     channels: channels.map(toChannelInput),
     channelId: v.channelId ?? '',
     model: v.model?.trim() ?? '',
+    openaiEffort: v.openaiEffort || null,
     assistantChannelId: v.assistantChannelId || null,
     assistantModel: v.assistantModel?.trim() || null,
     assistantEffort: v.assistantEffort || null,
@@ -634,7 +639,7 @@ export function AiSettingsPage() {
   });
 
   const save = async () => {
-    // validateFields 只返回挂载的字段，OpenAI 渠道下推理强度没有显示，要从 store 里取
+    // validateFields 只返回挂载的字段；两种服务商的推理强度各存各的，没显示的那个要从 store 里取
     const values = { ...(form.getFieldsValue(true) as FormValues), ...(await form.validateFields()) };
     setSaving(true);
     try {
@@ -659,7 +664,10 @@ export function AiSettingsPage() {
           ? v.translateModel?.trim() || (translateFollows ? v.model : '')
           : v.model;
     if (!model) return message.warning(t.aiSettings.pickModelFirst);
-    const effort = which === 'assistant' ? v.assistantEffort || null : which === 'translate' ? 'low' : v.effort;
+    // 和服务端一致：OpenAI 只有默认渠道能设置强度，没设置时翻译也不发送
+    const openaiEffort = ch.id === v.channelId ? v.openaiEffort || null : null;
+    const defaultEffort = isOpenAI(ch.provider) ? openaiEffort : v.effort;
+    const effort = which === 'assistant' ? v.assistantEffort || null : which === 'translate' ? defaultEffort && 'low' : defaultEffort;
     setTesting(which);
     setTest(null);
     try {
@@ -718,6 +726,7 @@ export function AiSettingsPage() {
       requiredMark={false}
       initialValues={{
         effort: 'low',
+        openaiEffort: '',
         enabled: false,
         assistantChannelId: '',
         assistantEffort: '',
@@ -901,7 +910,11 @@ export function AiSettingsPage() {
                     >
                       <ModelInput options={modelOptions(defaultChannel)} placeholder={t.aiSettings.pickOrType} />
                     </Form.Item>
-                    {!isOpenAI(defaultChannel?.provider) && (
+                    {isOpenAI(defaultChannel?.provider) ? (
+                      <Form.Item name="openaiEffort" label={t.aiSettings.effort} extra={t.aiSettings.openaiEffortExtra} style={{ marginBottom: 0 }}>
+                        <Segmented options={[{ value: '', label: t.aiSettings.default }, ...effortOptions('openai')]} />
+                      </Form.Item>
+                    ) : (
                       <Form.Item name="effort" label={t.aiSettings.effort} extra={t.aiSettings.effortExtra} style={{ marginBottom: 0 }}>
                         <Segmented options={effortOptions('anthropic').slice(0, 3)} />
                       </Form.Item>

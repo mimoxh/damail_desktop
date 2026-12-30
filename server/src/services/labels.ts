@@ -16,6 +16,7 @@ import { CATEGORIES, prompt } from './catalog.js';
 import { isIgnoredSql } from './contacts.js';
 import { enqueue, registerJob } from './jobs.js';
 import type { Scope } from './mail.js';
+import { riskCondSql, securityMode } from './security.js';
 
 export const LABEL_LIMIT = 50;
 export const LABEL_NAME_MAX = 20;
@@ -68,12 +69,13 @@ const i18nInput = z
       });
   });
 
-export const labelInput = z.object({
-  i18n: i18nInput,
-  color: z.enum(LABEL_COLORS).default('blue'),
-  pinned: z.boolean().default(true),
+const labelFields = z.object({ i18n: i18nInput, color: z.enum(LABEL_COLORS), pinned: z.boolean() });
+// 默认值只用于创建：zod 的 default 在 partial() 之后仍然生效，修改时会把没提交的字段改回默认值
+export const labelInput = labelFields.extend({
+  color: labelFields.shape.color.default('blue'),
+  pinned: labelFields.shape.pinned.default(true),
 });
-export const labelPatch = labelInput.partial();
+export const labelPatch = labelFields.partial();
 
 const notFound = () => new ActionError(L('标签不存在', 'Label not found'), 404);
 const duplicate = (n: string) => new ActionError(L(`已经有叫「${n}」的标签了`, `A label named "${n}" already exists`), 409);
@@ -343,10 +345,11 @@ function baseDomain(domain: string) {
 }
 
 /**
- * 不用 AI 先分组：最近 90 天（不含已删除、垃圾邮件、忽略名单、AI 判为垃圾的），按发件人地址分组，
+ * 不用 AI 先分组：最近 90 天（不含已删除、垃圾邮件、忽略名单、AI 判为垃圾的和危险邮件），按发件人地址分组，
  * 同一公司域名下的多个地址合成一组；去掉太小的组和已经基本被现有标签覆盖的组
  */
 export async function buildSuggestGroups(scope: Scope = { accountIds: null }): Promise<SuggestGroup[]> {
+  const dangerous = riskCondSql(await securityMode(), 'dangerous', sql`m.id`, sql`i.phishing`);
   const rows = await db.execute<GroupRow & { labeled: boolean }>(sql`
     SELECT m.id, m.from_address, m.from_name, m.subject, i.summary, i.category, m.date,
            EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND NOT ml.removed) AS labeled
@@ -357,6 +360,7 @@ export async function buildSuggestGroups(scope: Scope = { accountIds: null }): P
       AND ${NOT_TRASH} AND coalesce(f.special_use, '') <> '\\Sent'
       AND m.from_address IS NOT NULL
       AND coalesce(i.category, '') <> 'spam'
+      AND NOT coalesce(${dangerous}, false)
       AND NOT ${isIgnoredSql(sql`m.from_address`)}
       ${scopeSql(scope, 'm.account_id')}
     ORDER BY m.date DESC

@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { categoryLabel } from './ai.js';
 import { TZ, addDays, receivedCte, rows, sentCte, startOfDay, startOfWeek } from './reports.js';
+import { riskCondSql, securityMode } from './security.js';
 
 /**
  * 分析看板：最近 N 天的收发趋势、时段分布、分类、发件人和积压情况。
@@ -20,14 +21,17 @@ export async function getAnalytics(days: AnalyticsRange) {
   const bucket = days > 90 ? 'week' : 'day';
   const recv = receivedCte(start, until);
   const sent = sentCte(start, until);
+  // 待回复不算危险邮件，和邮件列表一致
+  const needsReply = sql`(i.needs_reply AND i.reply_dismissed_at IS NULL
+    AND NOT coalesce(${riskCondSql(await securityMode(), 'dangerous', sql`i.message_id`, sql`i.phishing`)}, false))`;
 
   const [totals] = await rows<{ received: string; senders: string; analyzed: string; needs_reply: string; replied: string }>(sql`
     WITH ${recv}
     SELECT count(*) AS received,
            count(DISTINCT lower(from_address)) AS senders,
            count(i.message_id) AS analyzed,
-           count(*) FILTER (WHERE i.needs_reply AND i.reply_dismissed_at IS NULL) AS needs_reply,
-           count(*) FILTER (WHERE i.needs_reply AND i.reply_dismissed_at IS NULL AND recv.answered) AS replied
+           count(*) FILTER (WHERE ${needsReply}) AS needs_reply,
+           count(*) FILTER (WHERE ${needsReply} AND recv.answered) AS replied
     FROM recv LEFT JOIN message_insights i ON i.message_id = recv.id`);
   const [prev] = await rows<{ n: string }>(sql`WITH ${receivedCte(prevStart, start)} SELECT count(*) AS n FROM recv`);
   const [sentTotal] = await rows<{ n: string }>(sql`WITH ${sent} SELECT count(*) AS n FROM sent`);

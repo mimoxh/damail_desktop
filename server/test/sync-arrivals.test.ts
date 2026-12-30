@@ -192,6 +192,8 @@ test('Graph 410 后各页静默，仅新入库的近期邮件执行自动化，�
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url.endsWith('/expired')) return Response.json({}, { status: 410 });
     if (url.endsWith('/$value')) return new Response(source(url.includes('/old') ? 4 : 0));
+    // 新邮件缺少已读、星标时单独查一次
+    if (url.includes('?$select=isRead')) return Response.json({ isRead: false, flag: { flagStatus: 'notFlagged' } });
     if (url.includes('/messages/delta?')) return Response.json({ value: [{ id: 'existing' }, { id: 'missed' }], '@odata.nextLink': '/next' });
     if (url.endsWith('/next')) return Response.json({ value: [{ id: 'old1' }, { id: 'missed2' }], '@odata.deltaLink': '/fresh' });
     assert.ok(url.endsWith('/fresh'));

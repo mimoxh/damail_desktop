@@ -2,7 +2,9 @@ import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { findAttachmentPart } from '../lib/mime-part.js';
 import { accounts, drafts, folders, messageInsights, messages, threadAliases, type Message, type MessageInsight } from '../db/schema.js';
+import { isCaseless, shortTermGrams } from '../lib/cjk-grams.js';
 import { escapeLike, parseSearchQuery } from '../lib/search-query.js';
+import { gramsReady } from './message-grams.js';
 import { isIgnoredSql } from './contacts.js';
 import { dueFollowUpCount, findWaiting, followUpsFor, type WaitingInfo } from './followups.js';
 import { parseRaw, readRaw } from './ingest.js';
@@ -44,6 +46,23 @@ const FOLDER_ALIASES: Record<string, string> = {
 
 const like = (v: string) => `%${escapeLike(v)}%`;
 
+/** 正文等全文里包含 t。不分大小写；没有大小写之分的词用 LIKE，省去把每封正文转成小写 */
+const textHas = (t: string) => sql`${messages.searchText} ${isCaseless(t) ? sql`LIKE` : sql`ILIKE`} ${like(t)}`;
+
+/** 一两个字的中日韩词走短词索引，返回查出邮件 ID 的子查询；用不上时返回 null */
+function shortTermIds(t: string) {
+  const short = gramsReady() ? shortTermGrams(t) : null;
+  return short && { exact: short.exact, ids: sql`SELECT g.message_id FROM message_grams g WHERE g.grams @> ${sql.param(short.grams)}::int4[]` };
+}
+
+/** 邮件包含关键词 t，结果和 textHas 相同 */
+function hasTerm(t: string): SQL {
+  const short = shortTermIds(t);
+  if (!short) return textHas(t);
+  const hit = sql`${messages.id} IN (${short.ids})`;
+  return short.exact ? hit : sql`(${hit} AND ${textHas(t)})`;
+}
+
 function isInbox() {
   return sql`(${folders.specialUse} = '\\Inbox' OR upper(${folders.path}) = 'INBOX')`;
 }
@@ -81,6 +100,7 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
     view === 'important' ||
     Boolean(q.risk) ||
     q.priority.length > 0 ||
+    q.notPriority.length > 0 ||
     q.needsReply !== undefined ||
     q.hasCode !== undefined;
   const mode = needsRiskSql ? await securityMode() : null;
@@ -92,37 +112,46 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   if (view === 'risky') conds.push(riskCond('risky'));
   if (q.risk) conds.push(q.risk.negate ? sql`NOT coalesce(${riskCond(q.risk.level)}, false)` : riskCond(q.risk.level));
 
-  for (const t of q.terms) conds.push(sql`${messages.searchText} ILIKE ${like(t)}`);
-  for (const t of q.excludes) conds.push(sql`${messages.searchText} NOT ILIKE ${like(t)}`);
-  for (const v of q.from) conds.push(sql`(${messages.fromAddress} ILIKE ${like(v)} OR ${messages.fromName} ILIKE ${like(v)})`);
-  for (const v of q.to) conds.push(sql`(${messages.to}::text ILIKE ${like(v)} OR ${messages.cc}::text ILIKE ${like(v)})`);
-  for (const v of q.subject) conds.push(sql`${messages.subject} ILIKE ${like(v)}`);
-  for (const v of q.account) {
-    conds.push(
+  for (const t of q.terms) conds.push(hasTerm(t));
+  for (const t of q.excludes) conds.push(sql`NOT ${textHas(t)}`);
+  // 排除条件：没有发件人、没有 AI 分析的邮件比较结果是 NULL，要算「不符合」而留下来
+  const matchAll = (cond: (v: string) => SQL, include: string[], exclude: string[]) => {
+    for (const v of include) conds.push(cond(v));
+    for (const v of exclude) conds.push(sql`NOT coalesce(${cond(v)}, false)`);
+  };
+  matchAll((v) => sql`(${messages.fromAddress} ILIKE ${like(v)} OR ${messages.fromName} ILIKE ${like(v)})`, q.from, q.notFrom);
+  matchAll((v) => sql`(${messages.to}::text ILIKE ${like(v)} OR ${messages.cc}::text ILIKE ${like(v)})`, q.to, q.notTo);
+  matchAll((v) => sql`(${messages.subject} ILIKE ${like(v)})`, q.subject, q.notSubject);
+  matchAll(
+    (v) =>
       sql`(${accounts.email} ILIKE ${like(v)} OR ${accounts.name} ILIKE ${like(v)} OR ${accounts.provider} = ${v.toLowerCase()} OR ${accounts.id}::text = ${v})`,
-    );
-  }
-  for (const v of q.folder) {
+    q.account,
+    q.notAccount,
+  );
+  const inFolder = (v: string) => {
     const special = FOLDER_ALIASES[v.toLowerCase()];
-    if (special === '\\Inbox') conds.push(isInbox());
-    else if (special === '\\Archive') conds.push(isArchivedSql());
-    else if (special) conds.push(sql`${folders.specialUse} = ${special}`);
-    else conds.push(sql`(${folders.path} ILIKE ${like(v)} OR ${folders.name} ILIKE ${like(v)})`);
-  }
+    if (special === '\\Inbox') return isInbox();
+    if (special === '\\Archive') return isArchivedSql();
+    if (special) return sql`(${folders.specialUse} = ${special})`;
+    return sql`(${folders.path} ILIKE ${like(v)} OR ${folders.name} ILIKE ${like(v)})`;
+  };
+  matchAll(inFolder, q.folder, q.notFolder);
   if (q.isUnread !== undefined) conds.push(eq(messages.seen, !q.isUnread));
   if (q.isStarred !== undefined) conds.push(eq(messages.flagged, q.isStarred));
   if (q.isAnswered !== undefined) conds.push(eq(messages.answered, q.isAnswered));
   if (q.hasAttachment !== undefined) conds.push(eq(messages.hasAttachments, q.hasAttachment));
   if (q.category.length) conds.push(inArray(messageInsights.category, q.category));
-  if (q.priority.length) {
+  if (q.notCategory.length) conds.push(sql`NOT coalesce(${inArray(messageInsights.category, q.notCategory)}, false)`);
+  if (q.priority.length || q.notPriority.length) {
     const effectivePriority = sql`(CASE WHEN ${messageInsights.priority} = 'high' AND ${isDangerousSql()} THEN 'normal' ELSE ${messageInsights.priority} END)`;
-    conds.push(sql`${effectivePriority} IN (${sql.join(q.priority.map((p) => sql`${p}`), sql`, `)})`);
+    const priorityIn = (list: string[]) => sql`${effectivePriority} IN (${sql.join(list.map((p) => sql`${p}`), sql`, `)})`;
+    if (q.priority.length) conds.push(priorityIn(q.priority));
+    if (q.notPriority.length) conds.push(sql`NOT coalesce(${priorityIn(q.notPriority)}, false)`);
   }
   // 标签按名字匹配（任意一种语言的名称，不区分大小写）；多个 label: 表示都要有
   const hasLabel = (name: string) =>
     sql`EXISTS (SELECT 1 FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE ml.message_id = ${messages.id} AND NOT ml.removed AND EXISTS (SELECT 1 FROM jsonb_each(l.i18n) e WHERE lower(e.value->>'name') = lower(${name})))`;
-  for (const v of q.label) conds.push(hasLabel(v));
-  for (const v of q.notLabel) conds.push(sql`NOT ${hasLabel(v)}`);
+  matchAll(hasLabel, q.label, q.notLabel);
   if (q.needsReply !== undefined)
     conds.push(
       sql`(coalesce(${messageInsights.needsReply}, false) AND ${messageInsights.replyDismissedAt} IS NULL AND NOT ${isDangerousSql()}) = ${q.needsReply}`,
@@ -132,6 +161,8 @@ async function buildFilters(opts: ListOptions): Promise<SQL[]> {
   }
   if (q.after) conds.push(sql`${messages.date} >= ${q.after.toISOString()}`);
   if (q.before) conds.push(sql`${messages.date} < ${q.before.toISOString()}`);
+  if (q.notAfter) conds.push(sql`${messages.date} < ${q.notAfter.toISOString()}`);
+  if (q.notBefore) conds.push(sql`${messages.date} >= ${q.notBefore.toISOString()}`);
   return conds;
 }
 
@@ -196,11 +227,13 @@ export async function listThreads(opts: ListOptions & { group?: 'thread' | 'mess
   // 匹配少的关键词走全文索引，找出全部匹配再分组；匹配多的（常见词）和其他列表一样从新到旧分批取，
   // 不用给几万封匹配邮件全部分组。两种取法结果相同
   const byKeyword = parseSearchQuery(opts.q).terms.length > 0;
-  const rows = await runSearch(Boolean(opts.q), async (conn) =>
-    byKeyword && !(await matchesAtLeast(conn, conds, DENSE_MATCHES))
-      ? groupThreads(conn, opts, conds, { cursor, limit: limit + 1 })
-      : recentThreads(conn, opts, conds, cursor, limit + 1),
-  );
+  const rows = await runSearch(Boolean(opts.q), async (conn) => {
+    const ids = byKeyword ? await matchingIds(conn, conds, DENSE_MATCHES) : null;
+    // 不到上限说明已经是全部匹配，直接用这些邮件分组，不必按原条件再查一遍
+    return ids && ids.length < DENSE_MATCHES
+      ? groupThreads(conn, opts, [sql`${messages.id} = ANY(${sql.param(ids)}::bigint[])`], { cursor, limit: limit + 1 })
+      : recentThreads(conn, opts, conds, cursor, limit + 1);
+  });
 
   const page = rows.slice(0, limit);
   if (!page.length) return { items: [], nextCursor: null };
@@ -223,12 +256,10 @@ const matchedFrom = sql`FROM ${messages}
 
 const DENSE_MATCHES = 2000;
 
-/** 匹配的邮件是否至少有 n 封；数到 n 就停 */
-async function matchesAtLeast(conn: Conn, conds: SQL[], n: number) {
-  const { rows } = await conn.execute<{ n: number }>(sql`
-    SELECT count(*)::int AS n FROM (SELECT 1 ${matchedFrom} ${whereSql(conds)} LIMIT ${n}) probe
-  `);
-  return rows[0]!.n >= n;
+/** 匹配的邮件 ID，找到 max 封就停 */
+async function matchingIds(conn: Conn, conds: SQL[], max: number) {
+  const { rows } = await conn.execute<{ id: string }>(sql`SELECT ${messages.id} AS id ${matchedFrom} ${whereSql(conds)} LIMIT ${max}`);
+  return rows.map((r) => r.id);
 }
 
 /**
@@ -339,6 +370,17 @@ async function groupThreads(
 function sameMailKey(m: SQL, fallback: SQL) {
   return sql`CASE WHEN ${m}.message_id IS NULL THEN 'id:' || ${fallback}
     ELSE ${m}.message_id || chr(10) || lower(coalesce(${m}.from_address, '')) || chr(10) || ${m}.subject END`;
+}
+
+/**
+ * 同一封邮件的几个副本里选哪个作代表，小的优先：收件箱、普通文件夹、「所有邮件」、其他汇总文件夹（星标、Gmail 的「重要」）。
+ * 归档会跳过已经在「所有邮件」里的那一份，选它作代表的话，按搜索结果的 id 归档时邮件会留在收件箱
+ */
+function copyRank() {
+  return sql`CASE WHEN ${isInbox()} THEN 0
+    WHEN ${folders.specialUse} = '\\All' THEN 2
+    WHEN ${folders.specialUse} = '\\Flagged' OR (${folders.specialUse} IS NULL AND ${folders.path} ~ '^\\[(Gmail|Google Mail)\\]/') THEN 3
+    ELSE 1 END`;
 }
 
 // 两种列表都只取摘要列，长正文、附件清单、搜索全文等留到阅读时再取。
@@ -550,16 +592,16 @@ export async function searchMessages(opts: ListOptions & { dedupe?: boolean; inc
       WITH matched AS (
         SELECT ${messages.id} AS id, ${messages.date} AS date, ${messages.accountId} AS account_id, ${folders.path} AS folder,
                ${messages.seen} AS seen, ${messages.flagged} AS flagged, ${messageInsights.phishing} AS phishing,
-               ${sameMailKey(sql`${messages}`, sql`${messages.id}::text`)} AS mail_key
+               ${copyRank()} AS rank, ${sameMailKey(sql`${messages}`, sql`${messages.id}::text`)} AS mail_key
         FROM ${messages}
         JOIN ${folders} ON ${folders.id} = ${messages.folderId}
         JOIN ${accounts} ON ${accounts.id} = ${messages.accountId}
         LEFT JOIN ${messageInsights} ON ${messageInsights.messageId} = ${messages.id}
         ${whereSql(conds)}
       ), grouped AS (
-        SELECT (array_agg(id ORDER BY date DESC, id DESC))[1] AS id, max(date) AS date,
+        SELECT (array_agg(id ORDER BY date DESC, rank, id DESC))[1] AS id, max(date) AS date,
                bool_and(seen) AS seen, bool_or(flagged) AS flagged,
-               json_agg(json_build_object('id', id, 'accountId', account_id, 'folder', folder, 'phishing', phishing) ORDER BY date DESC, id DESC) AS copies
+               json_agg(json_build_object('id', id, 'accountId', account_id, 'folder', folder, 'phishing', phishing) ORDER BY date DESC, rank, id DESC) AS copies
         FROM matched GROUP BY mail_key
       )
       SELECT id, seen, flagged, copies FROM grouped
@@ -1065,6 +1107,21 @@ async function loadContacts(scope: Scope): Promise<ContactEntry[]> {
   return res.rows;
 }
 
+/** 全文或 AI 摘要包含任意一个词的邮件 */
+function candidateIds(terms: string[]) {
+  const branches: SQL[] = [];
+  const texts: SQL[] = [];
+  for (const t of terms) {
+    const short = shortTermIds(t);
+    if (short?.exact) branches.push(short.ids);
+    else if (short) branches.push(sql`SELECT ${messages.id} FROM ${messages} WHERE ${hasTerm(t)}`);
+    else texts.push(textHas(t));
+  }
+  if (texts.length) branches.push(sql`SELECT ${messages.id} FROM ${messages} WHERE ${sql.join(texts, sql` OR `)}`);
+  branches.push(sql`SELECT i.message_id FROM message_insights i WHERE ${sql.join(terms.map((t) => sql`i.summary ILIKE ${like(t)}`), sql` OR `)}`);
+  return sql.join(branches, sql` UNION `);
+}
+
 /**
  * 语义搜索的候选召回：先套用搜索语法里的过滤条件，再按命中的关键词组数打分。
  * groups 里每组是同义词（任一命中即算这一组命中），至少命中一组才算候选。
@@ -1076,12 +1133,13 @@ export async function searchCandidates(scope: Scope, q: string, groups: string[]
     .map(
       (g) =>
         sql`(CASE WHEN ${sql.join(
-          g.map((t) => sql`(${messages.searchText} ILIKE ${like(t)} OR coalesce(${messageInsights.summary}, '') ILIKE ${like(t)})`),
+          g.map((t) => sql`(${textHas(t)} OR coalesce(${messageInsights.summary}, '') ILIKE ${like(t)})`),
           sql` OR `,
         )} THEN 1 ELSE 0 END)`,
     );
   const score = groupHits.length ? sql.join(groupHits, sql` + `) : sql`0::int`;
-  if (groupHits.length) conds.push(sql`(${score}) > 0`);
+  // 打分的 CASE 用不上索引：先用能走索引的查询找出命中任意一个词的邮件，只给这些打分
+  if (groupHits.length) conds.push(sql`${messages.id} IN (${candidateIds(groups.flat())})`);
 
   const rows = await runSearch(true, (conn) => conn
     .select({

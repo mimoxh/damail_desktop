@@ -51,7 +51,7 @@ AI 预算用尽后，需要调用模型的语义搜索、翻译和重新分析�
 
 `GET /api/v1/messages` 返回 `{items, nextCursor}`。保持筛选条件相同，把 `nextCursor` 作为下一页的 `cursor`，到 `null` 为止。`limit` 默认 30，上限 200。风险邮件带 `risk`（`suspicious` 或 `dangerous`），危险邮件的高优先级会降为普通。
 
-- `dedupe=1` 合并 Message-ID、发件地址和主题相同的邮件。显示日期最新的一封，同日期取 id 最大的一封。`copies` 数组列出筛选范围内的其他副本，每项含 `id`、`accountId` 和 `folder`，没有副本时为 `[]`。只要其中一封未读，整组就算未读。星标取任一封，风险取最高等级。
+- `dedupe=1` 合并 Message-ID、发件地址和主题相同的邮件。显示日期最新的一封。日期相同时依次优先收件箱、其他文件夹、「所有邮件」、星标等汇总文件夹，仍相同则取 id 最大的一封。`copies` 数组列出筛选范围内的其他副本，每项含 `id`、`accountId` 和 `folder`，没有副本时为 `[]`。只要其中一封未读，整组就算未读。星标取任一封，风险取最高等级。
 - `include=attachments,text` 可任选一项或两项。`attachments` 含 `index`、`filename`、`contentType`、`size`、`cid`、`inline`，`text` 为本地纯文本正文，带正文时每页最多 50 封。
 - 指定有效的 `include` 时返回 `truncated`。若为 `true`，本地仅有预览，附件列表也可能不全。读取 `GET /api/v1/messages/:id` 可补齐整封邮件。
 

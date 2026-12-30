@@ -62,6 +62,15 @@ function scopeSql(scope: Scope, accountId?: number, alias = sql`m`) {
   return sql.join(parts, sql` `);
 }
 
+/**
+ * 还没发出的草稿：在草稿箱里，或者是 Gmail「所有邮件」里同一封草稿的副本。
+ * 发送后草稿箱里可能还留着一份，已发送文件夹里的那封始终算发出
+ */
+const isUnsentDraft = sql`(coalesce(f.special_use, '') = '\\Drafts' OR (coalesce(f.special_use, '') <> '\\Sent' AND EXISTS (
+  SELECT 1 FROM messages d JOIN folders df ON df.id = d.folder_id
+  WHERE d.account_id = m.account_id AND d.message_id = m.message_id AND df.special_use = '\\Drafts'
+)))`;
+
 /** 等对方回复的会话，设了提醒且到期的排在最前，其余按等待时间从久到近 */
 export async function findWaiting(scope: Scope, accountId?: number): Promise<WaitingRow[]> {
   const self = await selfAddresses();
@@ -81,8 +90,8 @@ export async function findWaiting(scope: Scope, accountId?: number): Promise<Wai
     date: Date;
   }>(sql`
     WITH cand AS (
-      SELECT m.thread_id FROM messages m
-      WHERE m.date > now() - make_interval(days => ${WINDOW_DAYS}) AND lower(m.from_address) = ANY(${selfParam}::text[]) ${scopeSql(scope, accountId)}
+      SELECT m.thread_id FROM messages m JOIN folders f ON f.id = m.folder_id
+      WHERE NOT ${isUnsentDraft} AND m.date > now() - make_interval(days => ${WINDOW_DAYS}) AND lower(m.from_address) = ANY(${selfParam}::text[]) ${scopeSql(scope, accountId)}
       UNION
       SELECT m.thread_id FROM messages m
       JOIN follow_ups fu ON fu.account_id = m.account_id AND fu.message_id = m.message_id
@@ -90,7 +99,7 @@ export async function findWaiting(scope: Scope, accountId?: number): Promise<Wai
     )
     SELECT DISTINCT ON (m.thread_id) m.id, m.thread_id, m.account_id, m.message_id, m.in_reply_to, m.subject, m.snippet, m.to, m.cc, m.from_address, m.date
     FROM messages m JOIN folders f ON f.id = m.folder_id
-    WHERE m.thread_id IN (SELECT thread_id FROM cand) AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk') ${scopeSql(scope, accountId)}
+    WHERE m.thread_id IN (SELECT thread_id FROM cand) AND coalesce(f.special_use, '') NOT IN ('\\Trash', '\\Junk') AND NOT ${isUnsentDraft} ${scopeSql(scope, accountId)}
     ORDER BY m.thread_id, m.date DESC, m.id DESC
   `);
   const mine = latest.rows.filter((r) => r.from_address && self.includes(r.from_address.toLowerCase()));

@@ -18,7 +18,7 @@ The search box supports these filters, which can be combined. Everything else is
 | `after:` / `before:` | `after:2026-10-01` `after:7d` | Date range; `before` excludes that day. Relative dates: `today` `yesterday` `7d` (last 7 days, including today) `2w` `3m` `1y` |
 | `label:` | `label:clients` | Label |
 | `"..."` | `"quarterly budget"` | Exact phrase |
-| `-` | `-newsletter` | Exclude a keyword |
+| `-` | `-newsletter` `-from:alice@example.com` | Exclude a keyword, or anything matching a filter |
 
 With AI analysis enabled you can also use:
 
@@ -28,6 +28,8 @@ With AI analysis enabled you can also use:
 | `priority:` | `high` `normal` `low` |
 | `is:needs-reply` | Needs a reply |
 | `has:code` | Contains a verification code |
+
+Put `-` before any filter in either table to exclude what it matches, such as `-folder:archive` or `-category:marketing`. Mail without a sender or without an AI analysis isn't excluded. `-after:2026-10-01` means before that day, and `-before:2026-10-01` means that day or later.
 
 Chinese keywords work too, such as `发件人:`, `未读` and `今天`; they're converted to the syntax above when you search. To search for a word like `今天` literally, put it in quotes.
 

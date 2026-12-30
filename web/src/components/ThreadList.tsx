@@ -33,6 +33,7 @@ import { formatSendAt } from '../lib/format';
 import { mailRowId, type MailRow } from '../lib/mailLayout';
 import { SUBMENU_PLACEMENTS } from '../lib/submenuPlacements';
 import { archiveSources, archiveSyncPatch } from '../lib/folderTree';
+import { readerQuery } from '../lib/readerQuery';
 import { olderMailOnly } from '../lib/syncRange';
 import { threadAccounts } from '../lib/threadAccounts';
 import { createThreadLongPress } from '../lib/threadLongPress';
@@ -459,6 +460,12 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, toInbox
     }
   };
 
+  // 鼠标按下时就开始取会话，松开打开时少等一会儿。触屏按下多半是要滚动，不预取；多选时点击是勾选，也不预取
+  const prefetch = (e: React.PointerEvent, th: MailRow) => {
+    if (e.button !== 0 || e.pointerType !== 'mouse' || e.shiftKey || e.metaKey || e.ctrlKey || checked.size) return;
+    void qc.prefetchQuery(readerQuery(th.threadId, single ? th.latestMessageId : undefined));
+  };
+
   const renderItem = (th: MailRow) => {
     const isChecked = checked.has(th.rowId);
     return (
@@ -468,6 +475,7 @@ export function ThreadList({ layout, view, accountId, folderId, inTrash, toInbox
         onPointerDownCapture={longPress.reset}
         onPointerDown={(e) => {
           startDrag(e, th.rowId);
+          prefetch(e, th);
           if (e.pointerType === 'touch' && e.isPrimary) longPress.start(e, () => toggle(th.rowId, false));
         }}
         onPointerMove={longPress.move}

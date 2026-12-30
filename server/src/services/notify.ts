@@ -315,6 +315,7 @@ export function emitDraftEvent(event: keyof ReturnType<typeof DRAFT_TITLE>, d: D
   const to = d.to.map((a) => a.name || a.address).join(L('、', ', ')) || L('(无收件人)', '(no recipients)');
   const lines = [L(`收件人：${to}`, `To: ${to}`)];
   if (event === 'draft.pending' && d.note) lines.push(L(`说明：${d.note}`, `Note: ${d.note}`));
+  if (event === 'draft.sent' && d.error) lines.push(L(`注意：${d.error}`, `Warning: ${d.error}`));
   if (event === 'draft.failed' && d.error) lines.push(L(`原因：${d.error}`, `Reason: ${d.error}`));
   void emitEvent(event, {
     title: `${DRAFT_TITLE()[event]}${L('：', ': ')}${d.subject || L('(无主题)', '(no subject)')}`,

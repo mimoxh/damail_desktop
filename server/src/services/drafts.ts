@@ -1,19 +1,22 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { and, desc, eq, gt, inArray, lte, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, lte, ne, sql, type SQL } from 'drizzle-orm';
 import { convert as htmlToText } from 'html-to-text';
 import addressparser from 'nodemailer/lib/addressparser/index.js';
 import { z } from 'zod';
 import { actorOf, type AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { accounts, drafts, messages, type Account, type Address, type Draft, type DraftAttachment, type Message } from '../db/schema.js';
+import { accounts, drafts, messages, unsubscriptions, type Account, type Address, type Draft, type DraftAttachment, type Message } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
+import { errorMessage } from '../lib/db-errors.js';
 import { bus } from '../lib/events.js';
+import { cidKey, cidRefs, isImagePart, replaceCids } from '../lib/quote-images.js';
 import { ActionError } from './actions.js';
 import { parseRaw, readRaw } from './ingest.js';
 import { inScope } from './mail.js';
+import { completeMessage } from './message-source.js';
 import { emitDraftEvent } from './notify.js';
 import { dateTimeFormat, L } from '../i18n/index.js';
 
@@ -244,16 +247,62 @@ export async function saveAttachment(draftId: number, filename: string, contentT
   return { path: path.relative(config.uploadDir, file), filename, contentType: contentType || 'application/octet-stream', size: content.length };
 }
 
-/** 转发时把原邮件的非内嵌附件复制到草稿 */
-async function copyForwardAttachments(draftId: number, msg: Message): Promise<DraftAttachment[]> {
-  if (!msg.rawPath || !msg.hasAttachments) return [];
-  const parsed = await parseRaw(await readRaw(msg.rawPath));
-  const out: DraftAttachment[] = [];
-  for (const att of parsed.attachments) {
-    if (att.contentDisposition === 'inline' && att.cid) continue;
-    out.push(await saveAttachment(draftId, att.filename ?? 'attachment', att.contentType, att.content));
+/** 回复、转发前取回完整的原邮件：超过大小上限的邮件本地只存了开头一段，附件和正文都不完整 */
+async function fullSource(msg: Message, mode: DraftMode): Promise<Message> {
+  try {
+    return await completeMessage(msg);
+  } catch (err) {
+    // 回复最多是引用的原文不全，照常起草；转发会把残缺的附件发出去，必须报错
+    if (mode !== 'forward') {
+      console.warn(`[drafts] 邮件 ${msg.id} 的完整内容取不到，按已同步的部分引用：${errorMessage(err)}`);
+      return msg;
+    }
+    throw new ActionError(
+      L(`取不到完整的原邮件，无法转发：${errorMessage(err)}`, `Could not fetch the complete original message, so it cannot be forwarded: ${errorMessage(err)}`),
+      err instanceof ActionError ? err.status : 502,
+    );
   }
-  return out;
+}
+
+/**
+ * 把原邮件的附件复制到草稿：
+ * - 引用正文用 cid: 显示的图片，回复和转发都带上，并换成新的 cid（原来的可能重复，或和正文写法不一致）
+ * - 其余附件只在转发时带上
+ */
+async function copySourceAttachments(draftId: number, msg: Message, mode: DraftMode, quoteHtml: string) {
+  const out: DraftAttachment[] = [];
+  const forward = mode === 'forward';
+  const refs = msg.htmlBody ? cidRefs(quoteHtml) : new Set<string>();
+  if (!refs.size && !(forward && (msg.hasAttachments || msg.attachments.length))) return { attachments: out, quoteHtml };
+  let parsed: Awaited<ReturnType<typeof parseRaw>>;
+  try {
+    if (!msg.rawPath) throw new Error('no raw source');
+    parsed = await parseRaw(await readRaw(msg.rawPath));
+  } catch (err) {
+    console.warn(`[drafts] 邮件 ${msg.id} 的原始内容读取失败：${errorMessage(err)}`);
+    if (!forward) return { attachments: out, quoteHtml };
+    throw new ActionError(L('读取不到原邮件的附件，无法转发', 'The attachments of the original message could not be read, so it cannot be forwarded'), 502);
+  }
+  const cids = new Map<string, string>();
+  const embedded = new Map<string, Buffer>();
+  for (const att of parsed.attachments) {
+    const key = att.contentId ? cidKey(att.contentId) : '';
+    if (key && refs.has(key) && isImagePart(att.contentType, att.filename)) {
+      const first = embedded.get(key);
+      if (!first) {
+        const cid = `quote${cids.size + 1}.${randomBytes(6).toString('hex')}@damail.local`;
+        const name = att.filename ?? `image${cids.size + 1}.${/^image\/(\w+)/i.exec(att.contentType)?.[1] ?? 'bin'}`;
+        out.push({ ...(await saveAttachment(draftId, name, att.contentType, att.content)), cid });
+        cids.set(key, cid);
+        embedded.set(key, att.content);
+        continue;
+      }
+      // 同一张图重复附了几份
+      if (first.equals(att.content)) continue;
+    }
+    if (forward) out.push(await saveAttachment(draftId, att.filename ?? 'attachment', att.contentType, att.content));
+  }
+  return { attachments: out, quoteHtml: replaceCids(quoteHtml, cids) };
 }
 
 function publish(d: Pick<Draft, 'id' | 'accountId' | 'status'>) {
@@ -281,6 +330,7 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
     if (!msg || !inScope(auth.scope, msg.accountId)) throw new ActionError(L('原邮件不存在或无权访问', 'Original message not found or not accessible'), 404);
   }
   const account = await loadAccount(auth, data.accountId ?? msg?.accountId);
+  if (msg) msg = await fullSource(msg, data.mode);
 
   const values: typeof drafts.$inferInsert = {
     accountId: account.id,
@@ -310,7 +360,7 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
     if (list) values[key] = list;
   }
 
-  // 插入和复制转发附件放在同一个事务里：附件就位之前草稿对其他请求不可见，
+  // 插入和复制原邮件附件放在同一个事务里：附件就位之前草稿对其他请求不可见，
   // 不会出现 Agent 先提交、用户看到空附件批准、附件随后才写进待发邮件的情况
   let createdId: number | undefined;
   let draft: Draft;
@@ -318,10 +368,10 @@ export async function createDraft(auth: AuthContext, input: DraftCreateInput, so
     draft = await db.transaction(async (tx) => {
       const [row] = await tx.insert(drafts).values(values).returning();
       createdId = row!.id;
-      if (!msg || data.mode !== 'forward') return row!;
-      const attachments = await copyForwardAttachments(row!.id, msg);
-      if (!attachments.length) return row!;
-      const [withAttachments] = await tx.update(drafts).set({ attachments }).where(eq(drafts.id, row!.id)).returning();
+      if (!msg) return row!;
+      const copied = await copySourceAttachments(row!.id, msg, data.mode, row!.quoteHtml ?? '');
+      if (!copied.attachments.length) return row!;
+      const [withAttachments] = await tx.update(drafts).set(copied).where(eq(drafts.id, row!.id)).returning();
       return withAttachments!;
     });
   } catch (err) {
@@ -366,8 +416,47 @@ async function loadOwned(auth: AuthContext, id: number): Promise<Draft> {
   return d;
 }
 
-/** OAuth 客户端直接发信的频率上限（按授权统计最近一小时入队 / 已发出的数量） */
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * 退订邮件（unsubscriptions.draftId）的状态跟着草稿走：真正发出才算退订；撤销、失败、拒绝、删除都不算。
+ * 返回受影响的来源邮件，事务提交后交给 publishUnsubscribe 刷新界面。
+ */
+async function trackUnsubscribe(tx: Tx, d: { id: number; status: string; error?: string | null }) {
+  const waiting = ['pending', 'queued', 'sending'].includes(d.status);
+  const status = d.status === 'sent' ? 'done' : waiting ? 'sending' : 'failed';
+  return tx
+    .update(unsubscriptions)
+    .set({ status, error: status === 'failed' ? (d.error ?? null) : null, ...(status === 'done' ? { createdAt: new Date() } : {}) })
+    // 已经发出的不会再变回来（例如之后删除发送记录）
+    .where(and(eq(unsubscriptions.draftId, d.id), ne(unsubscriptions.status, 'done')))
+    .returning({ accountId: unsubscriptions.accountId, messageId: unsubscriptions.messageId });
+}
+
+async function publishUnsubscribe(changed: Awaited<ReturnType<typeof trackUnsubscribe>>) {
+  for (const u of changed) {
+    if (!u.messageId) continue;
+    // 状态已经提交，这里只是刷新界面；查询失败不能让调用方以为状态没改成
+    const [m] = await db
+      .select({ folderId: messages.folderId })
+      .from(messages)
+      .where(eq(messages.id, u.messageId))
+      .catch((err) => (console.warn('[drafts] 刷新退订状态失败：', errorMessage(err)), []));
+    if (m) bus.publish({ type: 'messages.updated', accountId: u.accountId, folderId: m.folderId });
+  }
+}
+
+/** 改草稿状态都走这里：在同一个事务里更新对应的退订记录。change 没改到草稿时返回 undefined */
+export async function changeStatus(change: (tx: Tx) => Promise<Draft | undefined>): Promise<Draft | undefined> {
+  let changed: Awaited<ReturnType<typeof trackUnsubscribe>> = [];
+  const row = await db.transaction(async (tx) => {
+    const d = await change(tx);
+    if (d) changed = await trackUnsubscribe(tx, d);
+    return d;
+  });
+  await publishUnsubscribe(changed);
+  return row;
+}
 
 /**
  * OAuth 直接发信的每小时配额。要在入队的同一个事务里调用：
@@ -430,7 +519,8 @@ export async function listDrafts(auth: AuthContext, opts: { status?: string[]; t
       bcc: drafts.bcc,
       subject: drafts.subject,
       snippet: sql<string>`left(${drafts.body}, 200)`,
-      attachmentCount: sql<number>`jsonb_array_length(${drafts.attachments})::int`,
+      // 引用原文里的内嵌图片不算附件
+      attachmentCount: sql<number>`(SELECT count(*) FROM jsonb_array_elements(${drafts.attachments}) AS a(v) WHERE NOT a.v ? 'cid')::int`,
       status: drafts.status,
       source: drafts.source,
       note: drafts.note,
@@ -508,14 +598,17 @@ export async function updateDraft(auth: AuthContext, id: number, patch: DraftPat
 export async function addAttachment(auth: AuthContext, id: number, file: { name: string; type: string; content: Buffer }) {
   const d = await loadOwned(auth, id);
   if (!EDITABLE.has(d.status)) throw new ActionError(L('当前状态不能修改附件', 'Attachments cannot be changed in the current state'), 409);
-  const total = d.attachments.reduce((n, a) => n + a.size, 0) + file.content.length;
-  if (total > config.maxAttachmentBytes)
+  // 引用原文里的图片会随引用一起发出，不附引用就不占额度
+  const quoted = d.includeQuote ? d.attachments.filter((a) => a.cid).reduce((n, a) => n + a.size, 0) : 0;
+  const total = d.attachments.filter((a) => !a.cid).reduce((n, a) => n + a.size, 0) + quoted + file.content.length;
+  if (total > config.maxAttachmentBytes) {
+    const max = config.maxAttachmentBytes / 1024 / 1024;
     throw new ActionError(
-      L(
-        `附件总大小不能超过 ${config.maxAttachmentBytes / 1024 / 1024} MB`,
-        `Total attachment size cannot exceed ${config.maxAttachmentBytes / 1024 / 1024} MB`,
-      ),
+      quoted
+        ? L(`附件总大小不能超过 ${max} MB（含引用原文里的图片）`, `Total attachment size cannot exceed ${max} MB (including images in the quoted message)`)
+        : L(`附件总大小不能超过 ${max} MB`, `Total attachment size cannot exceed ${max} MB`),
     );
+  }
   const att = await saveAttachment(id, file.name, file.type, file.content);
   // 用 SQL 原子追加，同时上传多个文件时不会互相覆盖
   const [row] = await db
@@ -531,30 +624,48 @@ export async function addAttachment(auth: AuthContext, id: number, file: { name:
   return row;
 }
 
-export async function removeAttachment(auth: AuthContext, id: number, index: number) {
+/**
+ * 移除一个附件。网页按 path 指定：连着删几个时前一次删除会让下标移位，按下标会删错文件。
+ * 下标留给 API / MCP，读到草稿之后附件又变过就拒绝。
+ */
+export async function removeAttachment(auth: AuthContext, id: number, target: number | { path: string }) {
   const d = await loadOwned(auth, id);
-  if (!EDITABLE.has(d.status)) throw new ActionError(L('当前状态不能修改附件', 'Attachments cannot be changed in the current state'), 409);
-  const att = d.attachments[index];
-  if (!att) throw new ActionError(L('附件不存在', 'Attachment not found'), 404);
-  const [row] = await db
-    .update(drafts)
-    .set({ attachments: d.attachments.filter((_, i) => i !== index), revision: bumpRevision(), updatedAt: new Date() })
-    .where(and(eq(drafts.id, id), eq(drafts.status, d.status), eq(drafts.revision, d.revision)))
-    .returning();
-  if (!row) throw draftChanged();
-  await rm(path.join(config.uploadDir, att.path), { force: true });
+  const { row, removed } = await db.transaction(async (tx) => {
+    // 锁住草稿再改，同时删除几个附件时依次执行，不会互相覆盖
+    const [cur] = await tx.select().from(drafts).where(eq(drafts.id, id)).for('update');
+    if (!cur) throw new ActionError(L('草稿不存在或无权访问', 'Draft not found or not accessible'), 404);
+    if (!EDITABLE.has(cur.status)) throw new ActionError(L('当前状态不能修改附件', 'Attachments cannot be changed in the current state'), 409);
+    if (typeof target === 'number' && cur.revision !== d.revision) throw draftChanged();
+    const att = typeof target === 'number' ? cur.attachments[target] : cur.attachments.find((a) => a.path === target.path);
+    // 引用里的图片跟着引用走，单独删掉会在正文里留下破图
+    if (!att || att.cid) throw new ActionError(L('附件不存在', 'Attachment not found'), 404);
+    const [updated] = await tx
+      .update(drafts)
+      .set({ attachments: cur.attachments.filter((a) => a !== att), revision: bumpRevision(), updatedAt: new Date() })
+      .where(eq(drafts.id, id))
+      .returning();
+    return { row: updated!, removed: att };
+  });
+  await rm(path.join(config.uploadDir, removed.path), { force: true });
   publish(row);
   return row;
 }
 
 export async function deleteDraft(auth: AuthContext, id: number) {
   const d = await loadOwned(auth, id);
-  if (d.status === 'queued' || d.status === 'sending')
-    throw new ActionError(L('邮件正在发送队列中，请先撤销', 'The message is in the send queue; undo it first'), 409);
-  await db.delete(drafts).where(eq(drafts.id, id));
+  const changed = await db.transaction(async (tx) => {
+    const [cur] = await tx.select({ status: drafts.status }).from(drafts).where(eq(drafts.id, id)).for('update');
+    if (cur?.status === 'queued' || cur?.status === 'sending')
+      throw new ActionError(L('邮件正在发送队列中，请先撤销', 'The message is in the send queue; undo it first'), 409);
+    // 删除后外键会清空，先更新退订记录
+    const list = await trackUnsubscribe(tx, { id, status: 'deleted' });
+    await tx.delete(drafts).where(eq(drafts.id, id));
+    return list;
+  });
   await rm(path.join(config.uploadDir, String(id)), { recursive: true, force: true });
   audit(actorOf(auth), 'draft.delete', { accountId: d.accountId, target: `draft:${id}` });
   publish({ ...d, status: 'deleted' });
+  await publishUnsubscribe(changed);
 }
 
 async function checkSendable(d: Draft) {
@@ -570,11 +681,14 @@ export async function submitDraft(auth: AuthContext, id: number, note?: string) 
   if (!['draft', 'failed', 'rejected'].includes(d.status))
     throw new ActionError(L(`当前状态（${d.status}）不能提交审批`, `Cannot submit for approval in the current state (${d.status})`), 409);
   await checkSendable(d);
-  const [row] = await db
-    .update(drafts)
-    .set({ status: 'pending', error: null, note: note ?? d.note, updatedAt: new Date() })
-    .where(and(eq(drafts.id, id), eq(drafts.status, d.status)))
-    .returning();
+  const row = await changeStatus(async (tx) => {
+    const [submitted] = await tx
+      .update(drafts)
+      .set({ status: 'pending', error: null, note: note ?? d.note, updatedAt: new Date() })
+      .where(and(eq(drafts.id, id), eq(drafts.status, d.status)))
+      .returning();
+    return submitted;
+  });
   if (!row) throw draftChanged();
   audit(actorOf(auth), 'draft.submit', { accountId: d.accountId, target: `draft:${id}` });
   publish(row!);
@@ -599,7 +713,7 @@ export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec
   // 定时时间已过（例如在页面上停留太久）就按正常的撤销窗口发送
   const sendAt = opts.sendAt && opts.sendAt.getTime() > Date.now() ? opts.sendAt : new Date(Date.now() + (opts.delaySec ?? config.sendDelaySec) * 1000);
   // 配额检查和入队放在同一个事务里
-  const row = await db.transaction(async (tx) => {
+  const row = await changeStatus(async (tx) => {
     await assertOAuthSendQuota(auth, tx);
     const [queued] = await tx
       .update(drafts)
@@ -625,11 +739,14 @@ export async function queueDraft(auth: AuthContext, id: number, opts: { delaySec
 
 export async function cancelDraft(auth: AuthContext, id: number) {
   await loadOwned(auth, id);
-  const [row] = await db
-    .update(drafts)
-    .set({ status: 'draft', sendAt: null, updatedAt: new Date() })
-    .where(and(eq(drafts.id, id), eq(drafts.status, 'queued')))
-    .returning();
+  const row = await changeStatus(async (tx) => {
+    const [cancelled] = await tx
+      .update(drafts)
+      .set({ status: 'draft', sendAt: null, updatedAt: new Date() })
+      .where(and(eq(drafts.id, id), eq(drafts.status, 'queued')))
+      .returning();
+    return cancelled;
+  });
   if (!row) throw new ActionError(L('邮件已开始发送，无法撤销', 'Sending has already started and cannot be undone'), 409);
   audit(actorOf(auth), 'draft.cancel', { accountId: row.accountId, target: `draft:${id}` });
   publish(row);
@@ -656,11 +773,14 @@ export async function holdDraft(auth: AuthContext, id: number, seconds: number) 
 export async function rejectDraft(auth: AuthContext, id: number, reason?: string) {
   const d = await loadOwned(auth, id);
   if (d.status !== 'pending') throw new ActionError(L('只能拒绝待审批的邮件', 'Only mail awaiting approval can be rejected'), 409);
-  const [row] = await db
-    .update(drafts)
-    .set({ status: 'rejected', error: reason || L('已被用户拒绝', 'Rejected by the user'), updatedAt: new Date() })
-    .where(and(eq(drafts.id, id), eq(drafts.status, 'pending')))
-    .returning();
+  const row = await changeStatus(async (tx) => {
+    const [rejected] = await tx
+      .update(drafts)
+      .set({ status: 'rejected', error: reason || L('已被用户拒绝', 'Rejected by the user'), updatedAt: new Date() })
+      .where(and(eq(drafts.id, id), eq(drafts.status, 'pending')))
+      .returning();
+    return rejected;
+  });
   if (!row) throw draftChanged();
   audit(actorOf(auth), 'draft.reject', { accountId: d.accountId, target: `draft:${id}`, detail: { reason } });
   publish(row!);

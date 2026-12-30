@@ -36,21 +36,60 @@ export type LinkInterceptInfo = {
   isDangerousMail: boolean;
 };
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
+
+/** 点击位置所在的链接；foreign 表示 SVG / MathML 里的链接 */
+export type ClickedLink = { el: Element; href: string; foreign: boolean };
+
+/**
+ * 从被点击的元素往上找出所有链接，浏览器会打开的那个排在最前面。不能只用 closest('a[href]')：
+ * - SVG 的 <a> 可以把地址写在 xlink:href 里，HTML 解析器会把它变成带命名空间的属性，a[href] 匹配不到；
+ *   两个都有时浏览器用 href
+ * - 链接可以互相嵌套，浏览器打开最里层的
+ * - MathML 的任何元素带上 href，在部分浏览器里能点；Chrome 不认，会打开外层的普通链接，所以 MathML 的排在最后
+ */
+export function clickedLinks(start: Element | null): ClickedLink[] {
+  const links: ClickedLink[] = [];
+  const mathLinks: ClickedLink[] = [];
+  for (let el = start; el; el = el.parentElement) {
+    const tag = el.localName;
+    const svg = el.namespaceURI === SVG_NS;
+    const math = el.namespaceURI === MATHML_NS;
+    if (!math && tag !== 'a' && (svg || tag !== 'area')) continue;
+    const href = el.getAttribute('href') ?? (svg || math ? el.getAttributeNS(XLINK_NS, 'href') : null);
+    if (href !== null) (math ? mathLinks : links).push({ el, href: href.trim(), foreign: svg || math });
+  }
+  return [...links, ...mathLinks];
+}
+
+/** 能打开的 http(s) 地址（协议相对地址补成 https），其他返回 null */
+export function httpHref(raw: string): string | null {
+  // 和浏览器一样先去掉换行、制表符和开头的控制字符，反斜杠当斜杠：「/\evil.example」点开就是 evil.example。
+  // 服务端 phishing.ts 的 absoluteUrl 要一致，否则对不上 security.links 里的地址
+  const href = raw
+    .trim()
+    .replace(/[\t\r\n]/g, '')
+    .replace(/^[\0-\x20]+/, '')
+    .replace(/^[\\/]{2}/, 'https://');
+  try {
+    const url = new URL(href);
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * 判断点击邮件里的链接是否需要弹窗确认：
  * 1. 邮件本身判为 dangerous
  * 2. 该链接在服务端 security.links 里带风险标记（包括服务端已考虑跟踪器/官方豁免的 mismatch）
  */
 export function checkLinkClick(rawHref: string, linkText: string, security: MessageSecurity | null | undefined): LinkInterceptInfo | null {
-  const trimmed = rawHref.trim();
-  const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
-  let parsed: URL;
-  try {
-    parsed = new URL(normalized);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  const http = httpHref(rawHref);
+  if (!http) return null;
+  const parsed = new URL(http);
 
   const key = parsed.href.slice(0, 1000);
   const matched = security?.links.find((l) => l.href === key);
@@ -76,6 +115,23 @@ export function checkLinkClick(rawHref: string, linkText: string, security: Mess
     shownHost,
     isDangerousMail,
   };
+}
+
+/**
+ * 点击邮件正文时怎么处理：
+ * - confirm：需要弹窗确认。各浏览器打开的可能不是同一个链接，嵌套的链接里任何一个需要确认就弹窗
+ * - open：不用确认，但要由我们在新窗口打开。<base target="_blank"> 对 SVG / MathML 链接不起作用，直接点会把正文区域换成外部网页
+ * - 都没有：交给浏览器
+ */
+export function checkClick(start: Element | null, security: MessageSecurity | null | undefined): { confirm?: LinkInterceptInfo; open?: string } {
+  const links = clickedLinks(start);
+  for (const { el, href } of links) {
+    const text = el.localName === 'area' ? el.getAttribute('alt') : el.textContent;
+    const confirm = checkLinkClick(href, text ?? '', security);
+    if (confirm) return { confirm };
+  }
+  const open = links.some((l) => l.foreign) ? httpHref(links[0]!.href) : null;
+  return open ? { open } : {};
 }
 
 /** 把完整 URL 拆成「前缀 + 子域名 + 主域名 + 后续路径」，方便弹窗里加粗高亮主域名 */

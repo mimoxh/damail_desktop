@@ -264,6 +264,21 @@ export const messages = pgTable(
 );
 
 /**
+ * 中日韩短词的搜索索引（见 lib/cjk-grams.ts）。单独一张表：标记已读等更新不会碰到它。
+ * 迁移里有触发器：messages.search_text 被改写时删掉这里的旧记录，由写入方重新生成，漏掉的下次启动补建
+ */
+export const messageGrams = pgTable(
+  'message_grams',
+  {
+    messageId: bigint({ mode: 'number' })
+      .primaryKey()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    grams: integer().array().notNull(),
+  },
+  (t) => [index('message_grams_grams').using('gin', t.grams)],
+);
+
+/**
  * 服务器上消失的邮件：保留 7 天，不含正文。服务器只是暂时漏报时，同一个 UID 重新出现后用它恢复，
  * 见 services/removed-messages.ts
  */
@@ -306,7 +321,8 @@ export type Message = typeof messages.$inferSelect;
 export type ApiKey = typeof apiKeys.$inferSelect;
 
 /** 草稿附件存放在 data/uploads；转发时会把原邮件附件复制过来，原邮件之后被移动也不受影响 */
-export type DraftAttachment = { path: string; filename: string; contentType: string; size: number };
+/** cid：引用原文里的内嵌图片，正文用 cid: 引用它；只随引用一起发出，不当普通附件显示 */
+export type DraftAttachment = { path: string; filename: string; contentType: string; size: number; cid?: string };
 
 /**
  * 草稿与发件箱。状态流转：
@@ -723,9 +739,11 @@ export const unsubscriptions = pgTable(
     sender: text(),
     // one-click（RFC 8058 POST）| mailto（发退订邮件）| link（打开退订网页，由用户自己完成）
     method: text().notNull(),
-    // done | unconfirmed（请求已发出但对方没及时响应）| opened（打开了退订网页）| failed
+    // done | sending（退订邮件还没发出）| unconfirmed（请求已发出但对方没及时响应）| opened（打开了退订网页）| failed
     status: text().notNull(),
     error: text(),
+    // mailto 方式对应的退订邮件：真正发出后才算退订，状态跟着这封草稿走（旧记录为空）
+    draftId: integer().references(() => drafts.id, { onDelete: 'set null' }),
     messageId: bigint({ mode: 'number' }).references(() => messages.id, { onDelete: 'set null' }),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },

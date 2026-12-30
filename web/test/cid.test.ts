@@ -19,6 +19,20 @@ describe('rewriteCids', () => {
     assert.equal(out, '<img srcset="/att/1, /att/2 2x">');
   });
 
+  test('带引号的 src 里 cid 可以有空格、括号、逗号；url() 和不带引号的属性不受影响', () => {
+    const attachments = [{ cid: 'photo (1).png', index: 1 }, { cid: 'a, b.png', index: 2 }, { cid: 'bg@x', index: 3 }];
+    const html = `<img src="cid:Photo (1).png" alt="x"><img src='cid:a, b.png'><div style="background:url('cid:bg@x') no-repeat"></div><img src=cid:bg@x alt=y>`;
+    assert.equal(rewriteCids(html, attachments, url), `<img src="/att/1" alt="x"><img src='/att/2'><div style="background:url('/att/3') no-repeat"></div><img src=/att/3 alt=y>`);
+  });
+
+  test('没有结束的引号重复很多次也是线性时间', () => {
+    for (const s of ['src="cid:', "src='cid:", 'src=', 'cid:('].map((x) => x.repeat(200_000)).concat(`src=${' '.repeat(1_000_000)}`)) {
+      const started = performance.now();
+      rewriteCids(s, [{ cid: 'a', index: 0 }], url);
+      assert.ok(performance.now() - started < 1000, s.slice(0, 12));
+    }
+  });
+
   test('没有附件或没有匹配时原样返回', () => {
     assert.equal(rewriteCids('<img src="cid:a">', [], url), '<img src="cid:a">');
     assert.equal(rewriteCids('<img src="cid:a">', [{ cid: null, index: 0 }], url), '<img src="cid:a">');

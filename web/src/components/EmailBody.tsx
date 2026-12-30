@@ -6,7 +6,7 @@ import { attachmentUrl, type MessageDetail } from '../api';
 import { useIsMobile } from '../hooks/viewport';
 import { t } from '../i18n';
 import { rewriteCids } from '../lib/cid';
-import { checkLinkClick, splitUrlHighlight } from '../lib/securityLink';
+import { checkClick, splitUrlHighlight } from '../lib/securityLink';
 import scrollbarStyles from '../scrollbars.css?inline';
 
 const REMOTE_PATTERN = /(?:src|background|srcset)\s*=\s*["']?\s*(?:https?:)?\/\/|url\(\s*["']?\s*(?:https?:)?\/\//i;
@@ -284,13 +284,11 @@ export function EmailBody({ message }: { message: MessageDetail }) {
       // 跨 iframe 边界不能用 instanceof Element，按 nodeType 判断元素节点
       const rawTarget = e.target as Node | null;
       const el = rawTarget?.nodeType === 1 ? (rawTarget as Element) : (rawTarget?.parentElement ?? null);
-      const anchor = el?.closest('a[href], area[href]');
-      if (!anchor) return;
-      const rawHref = anchor.getAttribute('href')?.trim() ?? '';
-      if (!rawHref) return;
-      const linkText = anchor.tagName.toLowerCase() === 'area' ? (anchor.getAttribute('alt') ?? '') : (anchor.textContent ?? '');
-
-      const info = checkLinkClick(rawHref, linkText, securityRef.current);
+      const { confirm: info, open } = checkClick(el, securityRef.current);
+      if (open) {
+        e.preventDefault();
+        window.open(open, '_blank', 'noopener,noreferrer');
+      }
       if (!info) return;
 
       e.preventDefault();

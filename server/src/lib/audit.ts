@@ -101,15 +101,17 @@ function write(rows: Row[]) {
 // ---- 脱敏 ----
 
 // 密码、密钥、令牌一律不记；邮件正文、对话内容只记长度
-const SECRET = /pass|secret|token|apikey|api_key|authorization|credential|cookie|private|^key$|^code$|^auth$|^endpoint$|verifier/i;
+const SECRET = /webhook|pass|secret|token|apikey|api_key|authorization|credential|cookie|private|^key$|^code$|^auth$|^endpoint$|verifier/i;
 const CONTENT = /^(html|text|body|content|htmlbody|textbody|messages|prompt|system|content_base64)$/i;
 
-export function sanitize(value: unknown, depth = 0): unknown {
+/** hide：在通知渠道配置里，字符串一律隐藏（见 sanitizeChannel） */
+export function sanitize(value: unknown, depth = 0, hide = false): unknown {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (hide && typeof value === 'string') return value && '[已隐藏]';
   if (typeof value === 'string') return value.length > 200 ? `${value.slice(0, 200)}…（共 ${value.length} 字）` : value;
   if (depth >= 4) return '…';
   if (Array.isArray(value)) {
-    const items = value.slice(0, 20).map((v) => sanitize(v, depth + 1));
+    const items = value.slice(0, 20).map((v) => sanitize(v, depth + 1, hide));
     return value.length > 20 ? [...items, `…（共 ${value.length} 项）`] : items;
   }
   if (typeof value === 'object') {
@@ -120,11 +122,28 @@ export function sanitize(value: unknown, depth = 0): unknown {
         out[k] = Object.keys(v as Record<string, unknown>).slice(0, 40);
       else if (CONTENT.test(k) && v !== null && v !== undefined)
         out[k] = typeof v === 'string' ? `[${v.length} 字]` : Array.isArray(v) ? `[${v.length} 项]` : '[已省略]';
-      else out[k] = sanitize(v, depth + 1);
+      else out[k] = sanitize(v, depth + 1, hide || k.toLowerCase() === 'config');
     }
     return out;
   }
   return String(value);
+}
+
+const CHANNEL_PATH = /^\/api\/admin\/channels(\/|$)/;
+const CHANNEL_FIELDS = new Set(['id', 'name', 'type', 'events', 'enabled']);
+
+/**
+ * 通知渠道的请求体：Webhook、推送地址本身就是密钥，拿到就能往群里发消息，配置（config）只留字段名。
+ * 校验失败的请求也会记录，地址可能填错了字段或层级，所以认识的字段之外、以及带网址的值也都隐藏。
+ */
+export function sanitizeChannel(body: unknown): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return sanitize(body, 0, true);
+  const plain = ([k, v]: [string, unknown]) => CHANNEL_FIELDS.has(k) && !JSON.stringify(v)?.includes('://');
+  const entries = Object.entries(body);
+  return {
+    ...(sanitize(Object.fromEntries(entries.filter(plain))) as object),
+    ...(sanitize(Object.fromEntries(entries.filter((e) => !plain(e))), 0, true) as object),
+  };
 }
 
 // ---- 请求中间件 ----
@@ -274,7 +293,7 @@ export function auditRequests(source: AuditSource): MiddlewareHandler<AppEnv> {
     const error = await errorOf(c.res);
     const detail: Record<string, unknown> = {};
     if (Object.keys(query).length) detail.query = sanitize(Object.fromEntries(Object.entries(query).map(([k, v]) => [k, v.length > 1 ? v : v[0]])));
-    if (body !== undefined) detail.body = sanitize(body);
+    if (body !== undefined) detail.body = CHANNEL_PATH.test(c.req.path) ? sanitizeChannel(body) : sanitize(body);
     else if ((c.req.header('content-type') ?? '').includes('multipart/form-data')) detail.body = '[文件上传]';
     if (error) detail.error = error;
     write([

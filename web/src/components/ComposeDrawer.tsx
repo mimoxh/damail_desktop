@@ -54,6 +54,7 @@ import { ContactPicker } from './ContactPicker';
 import { HtmlPreview, HtmlSourceEditor } from './HtmlSource';
 import { SignatureModal } from './SignatureModal';
 import { htmlToText, prettyHtml } from '../lib/htmlText';
+import { removeAttachmentUrl, visibleAttachments, withoutAttachment } from '../lib/draftAttachments';
 import { isImageFile } from '../lib/inlineImage';
 import { RichEditor, textToHtml } from './RichEditor';
 import { Tooltip } from './Tooltip';
@@ -79,6 +80,7 @@ function senderOf(
 function DraftDetail({ draft, scheduled }: { draft: Draft; scheduled: boolean }) {
   const accounts = useAccounts();
   const account = accounts.data?.find((a) => a.id === draft.accountId);
+  const files = visibleAttachments(draft.attachments);
   const list = (xs: Address[]) => xs.map(formatAddress).join(t.compose.listSep);
   const time =
     draft.status === 'sent' && draft.sentAt
@@ -116,9 +118,9 @@ function DraftDetail({ draft, scheduled }: { draft: Draft; scheduled: boolean })
           <RichEditor value={draft.bodyHtml ?? textToHtml(draft.body)} editable={false} />
         )}
       </div>
-      {draft.attachments.length > 0 && (
+      {files.length > 0 && (
         <Flex wrap gap={6} style={{ marginTop: 12 }}>
-          {draft.attachments.map((a) => (
+          {files.map((a) => (
             <Tag key={a.path} icon={<FileIcon filename={a.filename} contentType={a.contentType} />}>
               {a.filename} · {formatSize(a.size)}
             </Tag>
@@ -197,6 +199,7 @@ function RecipientSelect({
       suffixIcon={null}
       tokenSeparators={[',', ';', '，', '；', '\n']}
       showSearch={{ searchValue: search, onSearch: setSearch, filterOption: false }}
+      onSelect={() => setSearch('')}
       onBlur={commit}
       notFoundContent={null}
       options={(search.trim() ? (contacts.data ?? []) : []).map((a) => ({ value: formatAddress(a), label: a.alias ? `${a.alias} · ${formatAddress(a)}` : formatAddress(a) }))}
@@ -304,6 +307,9 @@ export function ComposeDrawer({
   useKeyboardViewport(narrow && open, '.compose-modal .cv-scroll');
   const [busy, setBusy] = useState<'send' | 'reject' | 'delete' | null>(null);
   const [uploading, setUploading] = useState(0);
+  // 正在删除的附件（path）：删完之前不能重复点，也不能发送
+  const [removing, setRemoving] = useState<string[]>([]);
+  const attachmentsBusy = uploading > 0 || removing.length > 0;
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [showCc, setShowCc] = useState(false);
   const [showBcc, setShowBcc] = useState(false);
@@ -521,12 +527,18 @@ export function ComposeDrawer({
     },
   };
 
-  const removeAttachment = async (index: number) => {
+  const removeAttachment = async (path: string) => {
+    if (removing.includes(path)) return;
+    setRemoving((list) => [...list, path]);
     try {
-      const d = await api<Draft>(`/api/v1/drafts/${draftId}/attachments/${index}`, { method: 'DELETE' });
-      qc.setQueryData<Draft>(['draft', draftId], (old) => (old ? { ...old, attachments: d.attachments } : old));
+      await api<Draft>(removeAttachmentUrl(draftId, path), { method: 'DELETE' });
+      // 同时删几个时响应先后不定，只去掉这一个，不用响应里的列表覆盖
+      qc.setQueryData<Draft>(['draft', draftId], (old) => (old ? { ...old, attachments: withoutAttachment(old.attachments, path) } : old));
+      touched.current = true;
     } catch (e) {
       message.error((e as Error).message);
+    } finally {
+      setRemoving((list) => list.filter((p) => p !== path));
     }
   };
 
@@ -620,13 +632,13 @@ export function ComposeDrawer({
   const sendGroup = (
     <Space.Compact className="cv-send">
       <Tooltip title={SEND_KEYS} mouseEnterDelay={0.5}>
-        <Button type="primary" icon={<SendOutlined />} loading={busy === 'send'} disabled={uploading > 0} onClick={() => void send()}>
+        <Button type="primary" icon={<SendOutlined />} loading={busy === 'send'} disabled={attachmentsBusy} onClick={() => void send()}>
           {sendLabel}
         </Button>
       </Tooltip>
       <Dropdown
         trigger={['click']}
-        disabled={busy === 'send' || uploading > 0}
+        disabled={busy === 'send' || attachmentsBusy}
         menu={{
           items: [
             { key: 'title', type: 'group', label: t.compose.schedule },
@@ -841,17 +853,19 @@ export function ComposeDrawer({
       )}
     </div>
   );
-  const attachments = draft && draft.attachments.length > 0 && (
+  const files = visibleAttachments(draft?.attachments ?? []);
+  const attachments = files.length > 0 && (
     <div className="compose-attachments">
-      {draft.attachments.map((a, i) => (
+      {files.map((a) => (
         <Tag
           key={a.path}
           className="compose-attachment"
           icon={<FileIcon filename={a.filename} contentType={a.contentType} />}
           closable={editable}
+          style={removing.includes(a.path) ? { opacity: 0.5 } : undefined}
           onClose={(e) => {
             e.preventDefault();
-            void removeAttachment(i);
+            void removeAttachment(a.path);
           }}
         >
           <span className="compose-attachment-body">
@@ -971,7 +985,7 @@ export function ComposeDrawer({
           {...dropHandlers}
           onKeyDown={(e) => {
             // ⌘ / Ctrl + Enter 发送
-            if (editable && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !busy && uploading === 0) {
+            if (editable && e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !busy && !attachmentsBusy) {
               e.preventDefault();
               void send();
             }

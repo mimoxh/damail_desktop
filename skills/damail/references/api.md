@@ -11,7 +11,7 @@
 | 等回复、批量整理 | GET `/threads?view=waiting`、POST `/threads/batch`、POST `/threads/mark-read` | 后两者需 `organize`。批量操作传 `{threadIds,action}`，全部标读可用 `view/account/folder/q` 限定范围 |
 | 通讯录 | GET `/contacts?page=1&pageSize=50&sort=recent` | 返回 `{total,items}`。加 `q` 可过滤，单独用 `q` 返回联想地址 |
 | 订阅 | GET `/subscriptions?days=90&page=1` | 可按 `filter=ignored` 或 `unsubscribed` 筛选，支持 `sort=openRate` 等排序 |
-| 退订 | POST `/messages/<id>/unsubscribe` | `send`，用户明确要求时加 `--yes`。可能直接联系发件方、排队发送邮件，或返回待打开的链接 |
+| 退订 | POST `/messages/<id>/unsubscribe` | `send`，用户明确要求时加 `--yes`。可能直接联系发件方、排队发送邮件（返回 `status: sending`，真正发出后才算退订），或返回待打开的链接 |
 | 自然语言搜索 | POST `/search/semantic` | `{q,limit?}`，需配置 AI，limit 最大 50 |
 | 翻译、重新分析 | POST `/messages/<id>/translate`、POST `/messages/<id>/reanalyze` | 翻译可传 `{force:true}`。重新分析需 `organize`，返回 `{queued:true}` |
 | 跟进提醒 | PUT / DELETE `/messages/<id>/follow-up` | `organize`。PUT 传 `{dueAt}` 或 `{done:true}`，DELETE 清除 |

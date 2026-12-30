@@ -17,7 +17,6 @@ import {
   ToolOutlined,
 } from '@ant-design/icons';
 import { Actions, Sources, Think } from '@ant-design/x';
-import XMarkdown from '@ant-design/x-markdown';
 import { useQueries } from '@tanstack/react-query';
 import { Alert, Button, Flex, Typography } from 'antd';
 import dayjs from 'dayjs';
@@ -26,6 +25,7 @@ import { api, type MessageDetail } from '../api';
 import { useIsCoarsePointer } from '../hooks/viewport';
 import { greeting } from '../lib/format';
 import { intlLocale, t } from '../i18n';
+import { SafeMarkdown } from './assistant/SafeMarkdown';
 import type { Step, Usage } from './assistant/types';
 import { Tooltip } from './Tooltip';
 
@@ -83,7 +83,7 @@ export function ThinkingBlock({ text, ms, active }: { text: string; ms?: number;
       expanded={expanded}
       onExpand={setExpanded}
     >
-      <XMarkdown className="md assistant-md assistant-think-md" content={text} escapeRawHtml />
+      <SafeMarkdown className="md assistant-md assistant-think-md" content={text} />
     </Think>
   );
 }

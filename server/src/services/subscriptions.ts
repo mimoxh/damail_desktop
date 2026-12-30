@@ -4,7 +4,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { actorOf, type AuthContext } from '../auth/index.js';
 import { config } from '../config.js';
 import { db } from '../db/index.js';
-import { messages, unsubscriptions, type ListInfo, type Message } from '../db/schema.js';
+import { drafts, messages, unsubscriptions, type ListInfo, type Message } from '../db/schema.js';
 import { errorMessage, loggableError } from '../lib/db-errors.js';
 import { audit } from '../lib/audit.js';
 import { BODY_SCAN_VERSION, needsBodyScan, withBodyUnsubscribe, type BodyFields } from '../lib/body-unsubscribe.js';
@@ -12,7 +12,7 @@ import { parseListHeaders } from '../lib/list-headers.js';
 import { stripNul } from '../lib/strip-nul.js';
 import { OutboundError, safeRequest } from '../lib/safe-fetch.js';
 import { ActionError } from './actions.js';
-import { createDraft, queueDraft } from './drafts.js';
+import { createDraft, deleteDraft, queueDraft } from './drafts.js';
 import { inScope, type Scope } from './mail.js';
 import { L } from '../i18n/index.js';
 
@@ -164,7 +164,7 @@ export async function listSubscriptions(scope: Scope, days = 90): Promise<Subscr
 
 /**
  * 订阅列表：筛选、计数、分页都在数据库里做。
- * - 已退订：有退订记录且没失败；
+ * - 已退订：有退订记录且没失败；退订邮件还没发出的不算；
  * - 很少打开：没退订、近 N 天收到至少 3 封、打开率低于 20%（最值得退订）。
  * counts 是三种筛选各有多少个（筛选按钮上显示），total 是当前筛选的总数。
  */
@@ -210,8 +210,8 @@ export async function querySubscriptions(
       GROUP BY 1, 2
     ), s AS (
       SELECT g.*, u.method AS u_method, u.status AS u_status, u.created_at AS u_at,
-             coalesce(u.status <> 'failed', false) AS unsubscribed,
-             NOT coalesce(u.status <> 'failed', false) AND g.count >= 3 AND (g.count - g.unread) < 0.2 * g.count AS ignored
+             coalesce(u.status NOT IN ('failed', 'sending'), false) AS unsubscribed,
+             NOT coalesce(u.status NOT IN ('failed', 'sending'), false) AND g.count >= 3 AND (g.count - g.unread) < 0.2 * g.count AS ignored
       FROM g LEFT JOIN unsubscriptions u ON u.account_id = g.account_id AND u.list_key = g.list_key
     )
     SELECT c.*, p.*
@@ -298,11 +298,11 @@ export async function unsubscribeInfoFor(list: Message[]) {
 
 export type UnsubscribeResult =
   | { method: 'one-click'; status: 'done' | 'unconfirmed'; message: string }
-  | { method: 'mailto'; status: 'done'; message: string; draftId: number }
+  | { method: 'mailto'; status: 'sending'; message: string; draftId: number }
   | { method: 'link'; status: 'opened'; message: string; url: string };
 
-async function record(m: Message, method: string, status: string, error: string | null) {
-  const values = { sender: m.fromAddress, method, status, error, messageId: m.id, createdAt: new Date() };
+async function record(m: Message, method: string, status: string, error: string | null, draftId: number | null = null) {
+  const values = { sender: m.fromAddress, method, status, error, draftId, messageId: m.id, createdAt: new Date() };
   await db
     .insert(unsubscriptions)
     .values({ accountId: m.accountId, listKey: listKeyOf(m), ...values })
@@ -364,19 +364,36 @@ export async function unsubscribe(auth: AuthContext, messageId: number): Promise
 
   if (info.mailto) {
     const { to, subject, body } = parseMailto(info.mailto);
-    const draft = await createDraft(auth, { accountId: m!.accountId, mode: 'new', to: [to], subject, body }, auth.kind === 'apiKey' ? 'api' : 'web');
-    await queueDraft(auth, draft.id);
-    await record(m!, 'mailto', 'done', null);
-    audit(actor, 'message.unsubscribe', { accountId: m!.accountId, target: `message:${m!.id}`, detail: { ...auditDetail, method: 'mailto', to } });
-    return {
+    const sending = (draftId: number): UnsubscribeResult => ({
       method: 'mailto',
-      status: 'done',
+      status: 'sending',
       message: L(
-        `已向 ${to} 发送退订邮件，发出前可以在「草稿与待发」里撤销`,
-        `Sent an unsubscribe email to ${to}; you can undo it in Drafts & outbox before it goes out`,
+        `退订邮件即将发给 ${to}，发出后才算退订；发出前可以在「草稿与待发」里撤销`,
+        `An unsubscribe email to ${to} is about to go out; you are unsubscribed once it is sent. You can undo it in Drafts & outbox before then`,
       ),
-      draftId: draft.id,
-    };
+      draftId,
+    });
+    // 上一封退订邮件还在等着发出（例如连点两次），不再发第二封
+    const [waiting] = await db
+      .select({ draftId: drafts.id })
+      .from(unsubscriptions)
+      .innerJoin(drafts, eq(drafts.id, unsubscriptions.draftId))
+      .where(
+        and(eq(unsubscriptions.accountId, m!.accountId), eq(unsubscriptions.listKey, listKeyOf(m!)), inArray(drafts.status, ['pending', 'queued', 'sending'])),
+      );
+    if (waiting) return sending(waiting.draftId);
+    const draft = await createDraft(auth, { accountId: m!.accountId, mode: 'new', to: [to], subject, body }, auth.kind === 'apiKey' ? 'api' : 'web');
+    // 先关联草稿再入队：入队时改成 sending，发出后改成 done，撤销或失败改回 failed（drafts.ts trackUnsubscribe）
+    await record(m!, 'mailto', 'failed', null, draft.id);
+    try {
+      await queueDraft(auth, draft.id);
+    } catch (err) {
+      await deleteDraft(auth, draft.id).catch(() => {});
+      await record(m!, 'mailto', 'failed', errorMessage(err));
+      throw err;
+    }
+    audit(actor, 'message.unsubscribe', { accountId: m!.accountId, target: `message:${m!.id}`, detail: { ...auditDetail, method: 'mailto', to } });
+    return sending(draft.id);
   }
 
   // 网页上是否真的退订了无从得知，只记为已打开

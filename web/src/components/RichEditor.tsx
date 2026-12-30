@@ -31,7 +31,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { App, Button, Divider, Dropdown, Flex, Input, Popover, theme } from 'antd';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { t } from '../i18n';
-import { imageToDataUrl, isImageFile } from '../lib/inlineImage';
+import { imageToDataUrl, isImageFile, pastedImages } from '../lib/inlineImage';
 import { Tooltip } from './Tooltip';
 
 type Props = {
@@ -481,6 +481,10 @@ export function RichEditor({ value, onChange, onTextChange, editable = true, pla
   handlers.current = { onChange, onTextChange, onImageError };
   // 编辑器初始化时会规范化内容（例如补尾段落），这不算用户修改，否则打开待审批草稿就会被悄悄改写
   const userTouched = useRef(false);
+  // 没点过正文就用工具栏（插入图片、表格）时，内容变化先于编辑器获得焦点
+  const markTouched = () => {
+    userTouched.current = true;
+  };
 
   const editor = useEditor({
     extensions: [
@@ -503,13 +507,14 @@ export function RichEditor({ value, onChange, onTextChange, editable = true, pla
     editorProps: {
       // 粘贴、拖进来的图片插到正文里
       handlePaste: (view, event) => {
-        const files = Array.from(event.clipboardData?.files ?? []).filter(isImageFile);
+        const files = pastedImages(Array.from(event.clipboardData?.files ?? []), event.clipboardData?.getData('text/html') ?? '');
         if (!files.length) return false;
         void (async () => {
           for (const f of files) {
             try {
               const src = await imageToDataUrl(f);
               const node = view.state.schema.nodes.image!.create({ src, alt: f.name });
+              userTouched.current = true;
               view.dispatch(view.state.tr.replaceSelectionWith(node));
             } catch {
               handlers.current.onImageError?.(f.name);
@@ -529,6 +534,8 @@ export function RichEditor({ value, onChange, onTextChange, editable = true, pla
             try {
               const src = await imageToDataUrl(f);
               const node = view.state.schema.nodes.image!.create({ src, alt: f.name });
+              // 拖进来时编辑器可能还没获得过焦点，不标记的话这次修改不会写进表单
+              userTouched.current = true;
               view.dispatch(view.state.tr.insert(at, node));
               at += node.nodeSize;
             } catch {
@@ -561,7 +568,7 @@ export function RichEditor({ value, onChange, onTextChange, editable = true, pla
     return (
       <div className="rich-editor rich-editor-bare">
         {editor && editable && (
-          <div className="rich-editor-toolbar">
+          <div className="rich-editor-toolbar" onClickCapture={markTouched}>
             <Toolbar editor={editor} onSourceMode={onSourceMode} />
           </div>
         )}
@@ -580,7 +587,7 @@ export function RichEditor({ value, onChange, onTextChange, editable = true, pla
       }}
     >
       {editor && editable && (
-        <div className="rich-editor-toolbar-box" style={{ borderBottom: `1px solid ${token.colorSplit}` }}>
+        <div className="rich-editor-toolbar-box" style={{ borderBottom: `1px solid ${token.colorSplit}` }} onClickCapture={markTouched}>
           <Toolbar editor={editor} onSourceMode={onSourceMode} />
         </div>
       )}

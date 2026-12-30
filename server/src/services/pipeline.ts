@@ -252,12 +252,16 @@ registerJob(
     const messageId = Number(payload.messageId);
     const m = await db.query.messages.findFirst({ where: eq(messages.id, messageId) });
     if (!m) return { skipped: '邮件已不存在' };
-    return serialized(m.messageId, () => processMessage(m, payload, ctx.lastAttempt));
+    const progress = { acted: false };
+    return serialized(m.messageId, () => processMessage(m, payload, ctx.lastAttempt, progress)).catch((err) => {
+      // 数据库断开的任务默认会重试，但规则、推送已经执行过就不能重来：会重复推送、重复起草回复
+      throw progress.acted ? new Error(errorMessage(err)) : err;
+    });
   },
   3,
 );
 
-async function processMessage(m: Message, payload: Record<string, unknown>, lastAttempt: boolean) {
+async function processMessage(m: Message, payload: Record<string, unknown>, lastAttempt: boolean, progress: { acted: boolean }) {
   const result: Record<string, unknown> = {};
   const copies = await copiesOf(m);
 
@@ -350,6 +354,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
   const mailbox = acc?.email;
   for (const rule of junk ? [] : (await listRules()).filter((r) => r.enabled)) {
     if (!ruleMatches(rule, { message: m, insight, labelIds, knownLabels })) continue;
+    progress.acted = true;
     const actions = await runActions(rule, m, insight, notified, mailbox, security.verdict);
     matched.push(`${rule.name}: ${actions.join(', ')}`);
     await db
@@ -376,6 +381,7 @@ async function processMessage(m: Message, payload: Record<string, unknown>, last
     if (notified.has(ch.id)) continue;
     const event = events.find((e) => ch.events.includes(e))!;
     notified.add(ch.id);
+    progress.acted = true;
     await notifyChannel(ch.id, messageNotice(m, insight, event, mailbox, security.verdict));
   }
   const sent = [...notified].filter((id) => !already.has(id));

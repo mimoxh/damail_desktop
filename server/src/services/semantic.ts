@@ -116,10 +116,10 @@ export async function semanticSearch(scope: Scope, query: string, opts: { limit?
 }
 
 /** 只保留认得的语法，防止模型把自然语言塞进 filters 变成必须命中的关键词 */
-function sanitizeFilters(raw: string) {
+export function sanitizeFilters(raw: string) {
   const allowed = /^-?(from|to|subject|account|folder|after|before|has|is|category|priority):\S+$/i;
   const tokens = raw.match(/\S+:"[^"]*"|\S+/g) ?? [];
-  const kept = tokens.filter((t) => allowed.test(t) || /^(from|to|subject|account):"[^"]+"$/i.test(t));
+  const kept = tokens.filter((t) => allowed.test(t) || /^-?(from|to|subject|account|folder):"[^"]+"$/i.test(t));
   // 解析不出的日期等由解析器自行忽略
   return kept.join(' ');
 }

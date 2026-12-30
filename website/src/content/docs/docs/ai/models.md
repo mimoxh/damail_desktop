@@ -60,7 +60,7 @@ The assistant and translation **follow the default channel and model** unless yo
 
 Deleting a channel returns the assistant and translation to the default channel if they used the deleted one. If you delete the default channel, choose a new one before saving. To remove all channels, turn off AI first.
 
-**Effort** controls how long the model thinks: "low" is enough for categorizing; higher is slower and uses more tokens. Anthropic supports low / medium / high / xhigh / max; OpenAI Chat and OpenAI Responses support low / medium / high.
+**Effort** controls how long the model thinks: "low" is enough for categorizing; higher is slower and uses more tokens. Anthropic supports low / medium / high / xhigh / max; OpenAI Chat and OpenAI Responses support low / medium / high, plus "default", which leaves it to the model. When the default channel is an OpenAI one, the level you pick is used for mail analysis and reports, while AI search and translation use low; if the API rejects it, the request is sent again without it.
 
 Click **Save settings**, then turn on **Enable AI** at the top. The **Test** button next to each model makes a real call and shows the latency or the error.
 

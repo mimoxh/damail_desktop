@@ -87,7 +87,7 @@ export async function graphJson<T>(account: Account | number, pathOrUrl: string,
 export type BatchItem = { method: string; url: string; body?: unknown };
 export type BatchResult = { ok: boolean; status: number; body: unknown; error?: string };
 
-/** JSON 批量请求，每次最多 20 个；单个请求被限流时等待后重试，结果和请求一一对应 */
+/** JSON 批量请求，每次最多 20 个；单个请求被限流、或查询遇到服务暂时不可用时等待后重试，结果和请求一一对应 */
 export async function graphBatch(account: Account | number, items: BatchItem[]): Promise<BatchResult[]> {
   const acc = await loadAccount(account);
   const results: BatchResult[] = new Array(items.length);
@@ -110,7 +110,7 @@ export async function graphBatch(account: Account | number, items: BatchItem[]):
       const retry: typeof todo = [];
       for (const r of data.responses) {
         const entry = todo.find((t) => String(t.index) === r.id)!;
-        if (r.status === 429 && attempt < MAX_RETRIES) {
+        if ((r.status === 429 || (entry.item.method === 'GET' && [503, 504].includes(r.status))) && attempt < MAX_RETRIES) {
           wait = Math.max(wait, Number(r.headers?.['Retry-After'] ?? r.headers?.['retry-after']) || 5);
           retry.push(entry);
           continue;

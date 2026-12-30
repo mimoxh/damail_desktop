@@ -1,0 +1,2 @@
+ALTER TABLE "unsubscriptions" ADD COLUMN "draft_id" integer;--> statement-breakpoint
+ALTER TABLE "unsubscriptions" ADD CONSTRAINT "unsubscriptions_draft_id_drafts_id_fk" FOREIGN KEY ("draft_id") REFERENCES "public"."drafts"("id") ON DELETE set null ON UPDATE no action;

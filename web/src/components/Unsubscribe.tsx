@@ -1,4 +1,4 @@
-import { CheckOutlined, StopOutlined } from '@ant-design/icons';
+import { CheckOutlined, ClockCircleOutlined, StopOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { App, Button, Tag } from 'antd';
 import { api, type UnsubscribeMethod, type UnsubscribeResult } from '../api';
@@ -28,6 +28,8 @@ export function useUnsubscribe() {
     try {
       const res = await api<UnsubscribeResult>(`/api/v1/messages/${target.messageId}/unsubscribe`, { method: 'POST' });
       if (res.status === 'unconfirmed') message.warning(res.message);
+      // 退订邮件还没发出，不能显示成功
+      else if (res.status === 'sending') message.info(res.message);
       else if (target.method !== 'link') message.success(res.message);
       await Promise.all(['thread', 'subscriptions', 'drafts'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
       return true;
@@ -62,7 +64,7 @@ export function useUnsubscribe() {
     });
 }
 
-const UNSUBSCRIBED_COLOR: Record<string, string> = { unconfirmed: 'warning' };
+const UNSUBSCRIBED_COLOR: Record<string, string> = { unconfirmed: 'warning', sending: 'processing' };
 
 export function UnsubscribedTag({ at, status }: { at: string; status: string }) {
   const s = t.unsubscribe.status[status] ?? t.unsubscribe.status.done!;
@@ -70,7 +72,7 @@ export function UnsubscribedTag({ at, status }: { at: string; status: string }) 
     <Tooltip title={`${fullDate(at)}${s.hint ? `${t.unsubscribe.hintSep}${s.hint}` : ''}`}>
       <Tag
         color={UNSUBSCRIBED_COLOR[status]}
-        icon={<CheckOutlined />}
+        icon={status === 'sending' ? <ClockCircleOutlined /> : <CheckOutlined />}
         style={{ marginInlineEnd: 0, maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', verticalAlign: 'middle' }}
       >
         {s.text}

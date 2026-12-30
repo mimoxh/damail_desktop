@@ -63,15 +63,15 @@ const action = z
     if (a.type === 'notify' && !a.channelId) ctx.addIssue({ code: 'custom', message: L('通知动作需要选择渠道', 'Choose a channel for the notify action') });
   });
 
-export const ruleInput = z.object({
+const ruleFields = z.object({
   name: z
     .string()
     .trim()
     .min(1, { error: () => L('请填写规则名称', 'Enter a rule name') })
     .max(100),
-  enabled: z.boolean().default(true),
+  enabled: z.boolean(),
   accountIds: z.array(z.number().int()).nullish(),
-  match: z.enum(['all', 'any']).default('all'),
+  match: z.enum(['all', 'any']),
   conditions: z
     .array(condition)
     .min(1, { error: () => L('至少需要一个条件', 'Add at least one condition') })
@@ -80,8 +80,16 @@ export const ruleInput = z.object({
     .array(action)
     .min(1, { error: () => L('至少需要一个动作', 'Add at least one action') })
     .max(10),
-  stopProcessing: z.boolean().default(false),
+  stopProcessing: z.boolean(),
 });
+
+// 默认值只用于创建：zod 的 default 在 partial() 之后仍然生效，修改时会把没提交的字段改回默认值
+export const ruleInput = ruleFields.extend({
+  enabled: ruleFields.shape.enabled.default(true),
+  match: ruleFields.shape.match.default('all'),
+  stopProcessing: ruleFields.shape.stopProcessing.default(false),
+});
+const rulePatch = ruleFields.partial().extend({ position: z.number().int().optional() });
 
 export type RuleInput = z.infer<typeof ruleInput>;
 
@@ -195,9 +203,11 @@ export async function createRule(input: RuleInput) {
 }
 
 export async function updateRule(id: number, input: Partial<RuleInput> & { position?: number }) {
-  const data = ruleInput.partial().extend({ position: z.number().int().optional() }).parse(input);
+  const data = rulePatch.parse(input);
   const patch: Partial<typeof rules.$inferInsert> = { ...data };
   if ('accountIds' in data) patch.accountIds = data.accountIds?.length ? data.accountIds : null;
+  // 没有要改的字段时 drizzle 会报错
+  if (!Object.values(patch).some((v) => v !== undefined)) return (await db.query.rules.findFirst({ where: eq(rules.id, id) })) ?? null;
   const [row] = await db.update(rules).set(patch).where(eq(rules.id, id)).returning();
   return row ?? null;
 }

@@ -4,20 +4,22 @@ import { db } from '../db/index.js';
 import { accounts } from '../db/schema.js';
 import { AccountWorker } from './account-worker.js';
 import { GraphWorker } from './graph-worker.js';
+import { retryUntilDone } from './retry.js';
 
 type Worker = { start(): void; stop(): Promise<void>; requestSync(kind: 'inbox' | 'all'): void };
 
 /** 先查账户用 IMAP 还是 Graph，再交给对应的 worker；调用方不用关心是哪一种 */
 class LazyWorker implements Worker {
   private inner: Worker | null = null;
-  private stopped = false;
+  private abort = new AbortController();
   private queued: Array<'inbox' | 'all'> = [];
 
   constructor(private readonly accountId: number) {}
 
   start() {
-    void db.query.accounts.findFirst({ where: eq(accounts.id, this.accountId), columns: { protocol: true } }).then((a) => {
-      if (this.stopped || !a) return;
+    void retryUntilDone(this.accountId, this.abort.signal, async () => {
+      const a = await db.query.accounts.findFirst({ where: eq(accounts.id, this.accountId), columns: { protocol: true } });
+      if (this.abort.signal.aborted || !a) return;
       this.inner = a.protocol === 'graph' ? new GraphWorker(this.accountId) : new AccountWorker(this.accountId);
       this.inner.start();
       for (const kind of this.queued) this.inner.requestSync(kind);
@@ -26,7 +28,7 @@ class LazyWorker implements Worker {
   }
 
   async stop() {
-    this.stopped = true;
+    this.abort.abort();
     await this.inner?.stop();
   }
 

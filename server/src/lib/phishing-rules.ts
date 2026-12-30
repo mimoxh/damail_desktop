@@ -13,7 +13,7 @@ import defaultPack from '../catalog/phishing-rules.json' with { type: 'json' };
  */
 
 /** 检测代码（特征提取方式）改了就加一；只改规则包不用动 */
-export const ENGINE_VERSION = 4;
+export const ENGINE_VERSION = 5;
 
 /** 把易混淆字符归成同一个字母（0→o、1→l、3→e、5→s、rn→m、vv→w），用于仿冒域名比对 */
 export function normalizeLabel(label: string) {

@@ -55,7 +55,11 @@ export type AiSettings = {
   // 默认渠道和模型：邮件分析、日报摘要、语义搜索都用它
   channelId: string;
   model: string;
+  // 默认渠道是 Anthropic 时用
   effort: Effort;
+  // 默认渠道是 OpenAI 时用，null 表示不发送这个参数，由模型自己决定。
+  // 和上面分开存：以前 OpenAI 渠道不发送也不显示强度，那时留下的 effort 不能突然生效
+  openaiEffort: Effort | null;
   // AI 助手单独的渠道、模型和思考强度，null 表示跟随默认 / 服务商默认
   assistantChannelId: string | null;
   assistantModel: string | null;
@@ -81,7 +85,8 @@ export type AiConfig = {
   baseUrl: string | null;
   apiKey: string | null;
   headers: Record<string, string>;
-  effort: Effort;
+  // null 表示不发送思考强度
+  effort: Effort | null;
   analysisEnabled: boolean;
   accountIds: number[] | null;
   // 当前模型的单价（已乘倍率），用于记录费用
@@ -96,6 +101,7 @@ const DEFAULT_SETTINGS: AiSettings = {
   channelId: '',
   model: 'claude-opus-5-5',
   effort: 'low',
+  openaiEffort: null,
   assistantChannelId: null,
   assistantModel: null,
   assistantEffort: null,
@@ -203,7 +209,8 @@ export async function getAiSettings(): Promise<AiSettings> {
 
 /** 渠道的 apiKey 传 undefined 表示保持不变（按 id 对应已保存的渠道），传空字符串表示清除；headers 传 undefined 表示保持不变 */
 export async function saveAiSettings(
-  next: Omit<AiSettings, 'channels'> & {
+  next: Omit<AiSettings, 'channels' | 'openaiEffort'> & {
+    openaiEffort?: Effort | null;
     channels: Array<Omit<AiChannel, 'apiKey' | 'headers' | 'concurrency'> & { apiKey?: string; headers?: Record<string, string>; concurrency?: number | null }>;
   },
 ) {
@@ -239,6 +246,7 @@ export async function saveAiSettings(
   });
   const value = {
     ...next,
+    openaiEffort: next.openaiEffort ?? null,
     channels,
     channelId,
     model,
@@ -269,8 +277,10 @@ export async function saveAnalysisSettings(next: Pick<AiSettings, 'analysisEnabl
   return getAiSettings();
 }
 
-function resolve(s: AiSettings, channelId: string | null, model: string, effort: Effort): AiConfig {
+function resolve(s: AiSettings, channelId: string | null, model: string): AiConfig {
   const ch = s.channels.find((c) => c.id === channelId) ?? s.channels.find((c) => c.id === s.channelId) ?? s.channels[0];
+  // OpenAI 的强度只在它是默认渠道时能设置，其他 OpenAI 渠道不发送
+  const effort = !ch || ch.provider === 'anthropic' ? s.effort : ch.id === s.channelId ? s.openaiEffort : null;
   return {
     enabled: s.enabled,
     channelId: ch?.id ?? null,
@@ -300,15 +310,15 @@ export function channelPrice(ch: Pick<AiChannel, 'prices' | 'priceRate'>, model:
 /** 默认渠道和模型的配置 */
 export async function getAiConfig(): Promise<AiConfig> {
   const s = await getAiSettings();
-  return resolve(s, s.channelId, s.model, s.effort);
+  return resolve(s, s.channelId, s.model);
 }
 
 // 旧配置可能引用已经删除的渠道，或给独立渠道留了空模型。回退时渠道和模型必须一起切换。
 function resolveSecondary(s: AiSettings, id: string | null, model: string | null) {
-  if (!id || id === s.channelId) return resolve(s, s.channelId, model || s.model, s.effort);
+  if (!id || id === s.channelId) return resolve(s, s.channelId, model || s.model);
   const channel = s.channels.find((ch) => ch.id === id);
   const selected = model || channel?.models[0];
-  return channel && selected ? resolve(s, id, selected, s.effort) : resolve(s, s.channelId, s.model, s.effort);
+  return channel && selected ? resolve(s, id, selected) : resolve(s, s.channelId, s.model);
 }
 
 export type AssistantOverride = { channelId?: string; model?: string; effort?: Effort };
@@ -324,7 +334,7 @@ export async function getAssistantAiConfig(override: AssistantOverride = {}) {
     if (!picked) throw new AiError(t().ai.errors.channelMissing);
     // 对话框只能临时选择列表项，旧缓存里的选项移除后使用当前助手配置。
     if (picked.models.includes(override.model)) {
-      return { ...resolve(s, picked.id, override.model, s.effort), effort: override.effort ?? s.assistantEffort };
+      return { ...resolve(s, picked.id, override.model), effort: override.effort ?? s.assistantEffort };
     }
   }
   return { ...resolveSecondary(s, s.assistantChannelId, s.assistantModel), effort: override.effort ?? s.assistantEffort };
@@ -645,20 +655,44 @@ async function classifyWithAnthropic(c: AiConfig, content: string, purpose: AiPu
   });
 }
 
+/** 不接受某一档思考强度的「接口地址 + 模型 + 强度」，进程内记住，之后不再带；换一档会重新试 */
+const noEffort = new Set<string>();
+
+/**
+ * 带上思考强度请求。兼容接口和不思考的模型可能因为不认识这个参数返回 400 / 422：去掉再发一次，
+ * 成功了才说明问题出在这个参数上；仍然失败就按第二次的错误处理
+ */
+async function withEffort<T>(c: AiConfig, create: (effort: Effort | null) => Promise<T>): Promise<T> {
+  if (!c.effort) return create(null);
+  const key = `${c.provider}|${c.baseUrl}|${c.model}|${c.effort}`;
+  if (noEffort.has(key)) return create(null);
+  try {
+    return await create(c.effort);
+  } catch (err) {
+    if (!(err instanceof OpenAI.APIError) || (err.status !== 400 && err.status !== 422)) throw err;
+    const res = await create(null);
+    noEffort.add(key);
+    return res;
+  }
+}
+
 /** OpenAI 兼容接口（DeepSeek、通义千问、Kimi、本地 Ollama 等）：用 JSON 模式输出，再用同一个 schema 校验 */
 async function chatCompletions(c: AiConfig, system: string, user: string, json: boolean, purpose: AiPurpose): Promise<string> {
   return trackAi(c, purpose, async (usage, maxRetries) => {
     const client = openaiClient(c, { session: purpose, maxRetries });
     let res: OpenAI.Chat.Completions.ChatCompletion;
     try {
-      res = await client.chat.completions.create({
-        model: c.model,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
-        ],
-        ...(json ? { response_format: { type: 'json_object' as const } } : {}),
-      });
+      res = await withEffort(c, (effort) =>
+        client.chat.completions.create({
+          model: c.model,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+          ...(json ? { response_format: { type: 'json_object' as const } } : {}),
+          ...(effort ? { reasoning_effort: effort } : {}),
+        }),
+      );
     } catch (err) {
       mapOpenAIError(err);
     }
@@ -675,21 +709,24 @@ async function openaiResponses(c: AiConfig, system: string, user: string, json: 
     const client = openaiClient(c, { session: purpose, maxRetries });
     let res: OpenAI.Responses.Response;
     try {
-      res = await client.responses.create({
-        model: c.model,
-        // JSON 模式要求「输入消息」里出现 json 字样，instructions 不算；
-        // 所以 JSON 模式把系统提示词（里面写了输出 JSON）作为 developer 消息放进 input
-        ...(json
-          ? {
-              input: [
-                { type: 'message' as const, role: 'developer' as const, content: system },
-                { type: 'message' as const, role: 'user' as const, content: user },
-              ],
-              text: { format: { type: 'json_object' as const } },
-            }
-          : { instructions: system, input: user }),
-        store: false,
-      });
+      res = await withEffort(c, (effort) =>
+        client.responses.create({
+          model: c.model,
+          // JSON 模式要求「输入消息」里出现 json 字样，instructions 不算；
+          // 所以 JSON 模式把系统提示词（里面写了输出 JSON）作为 developer 消息放进 input
+          ...(json
+            ? {
+                input: [
+                  { type: 'message' as const, role: 'developer' as const, content: system },
+                  { type: 'message' as const, role: 'user' as const, content: user },
+                ],
+                text: { format: { type: 'json_object' as const } },
+              }
+            : { instructions: system, input: user }),
+          ...(effort ? { reasoning: { effort } } : {}),
+          store: false,
+        }),
+      );
     } catch (err) {
       mapOpenAIError(err);
     }
@@ -850,7 +887,8 @@ export async function generateJson<T>(
   if (!c.enabled) throw new AiError(t().ai.errors.disabled);
   if (c.provider !== 'anthropic') {
     const raw = await openaiText(
-      c,
+      // 设置里选了不发送时，任务自己指定的强度也不发送
+      { ...c, effort: c.effort && (opts.effort ?? c.effort) },
       `${system}\n\n${L('只输出一个 JSON 对象，不要其他文字，格式：', 'Output only one JSON object and nothing else, in this format:')}\n${opts.shape}`,
       user,
       true,

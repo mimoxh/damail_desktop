@@ -10,6 +10,13 @@ export function rewriteCids(html: string, attachments: Array<{ cid?: string | nu
     if (key && !cids.has(key)) cids.set(key, urlFor(att.index));
   }
   if (!cids.size) return html;
-  // Content-ID 里不会有逗号：srcset 用逗号分隔候选图片，不能把它算进 cid
-  return html.replace(/cid:([^\s"'<>(),]+)/gi, (m, id: string) => cids.get(id.toLowerCase()) ?? m);
+  // 带引号的 src 里引号之前都是 cid，有的客户端直接用文件名，会有空格、括号、逗号（photo (1).png）；
+  // url(…)、srcset 和不带引号的属性里这些字符是分隔符，不能算进去。规则和 server/src/lib/quote-images.ts 一致
+  return html.replace(
+    /(\bsrc\s*=\s*"\s*)cid:([^"]+)|(\bsrc\s*=\s*'\s*)cid:([^']+)|cid:([^\s"'<>(),]+)/gi,
+    (m, p1?: string, a?: string, p2?: string, b?: string, c?: string) => {
+      const url = cids.get((a ?? b ?? c)!.trim().toLowerCase());
+      return url === undefined ? m : `${p1 ?? p2 ?? ''}${url}`;
+    },
+  );
 }

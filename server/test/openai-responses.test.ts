@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { after, afterEach, before, describe, test } from 'node:test';
+import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { setup, type Env } from './helpers.js';
 
@@ -236,6 +237,33 @@ describe('OpenAI Responses API assistant loop', () => {
     assert.equal(usage.inputTokens, 320);
     assert.equal(usage.outputTokens, 55);
     assert.equal(usage.cacheReadTokens, 140);
+  });
+
+  test('search_emails 把多个文件夹里的同一封邮件合成一条交给模型', async (t) => {
+    const { db, schema, messages } = env;
+    const { id: _id, ...work } = messages.work;
+    const [all] = await db.insert(schema.folders).values({ accountId: work.accountId, path: '[Gmail]/All Mail', name: 'All Mail', specialUse: '\\All' }).returning();
+    t.after(() => db.delete(schema.folders).where(eq(schema.folders.id, all!.id)));
+    const [copy] = await db.insert(schema.messages).values({ ...work, folderId: all!.id }).returning();
+
+    let output = '';
+    stubFetch((_url, init) => {
+      const { input } = JSON.parse(String(init?.body ?? '{}')) as { input: Array<Record<string, unknown>> };
+      const result = input.find((x) => x.type === 'function_call_output');
+      if (result) output = String(result.output);
+      const item = result
+        ? { id: 'msg_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }
+        : { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'search_emails', arguments: '{"query":"subject:work-mail"}' };
+      return sseResponse([
+        { event: 'response.output_item.done', data: { type: 'response.output_item.done', output_index: 0, item } },
+        { event: 'response.completed', data: { type: 'response.completed', response: { status: 'completed', output: [item], usage: { input_tokens: 1, output_tokens: 1 } } } },
+      ]);
+    });
+    await assistantMod.runAssistant(auth(), [{ role: 'user', content: 'Find work-mail' }], () => {}, new AbortController().signal);
+
+    const items = JSON.parse(output.slice(output.indexOf('['), output.lastIndexOf(']') + 1)) as { id: number; copies?: unknown }[];
+    assert.deepEqual(items.map((m) => m.id), [messages.work.id]);
+    assert.deepEqual(items[0]!.copies, [{ id: copy!.id, accountId: work.accountId, folder: '[Gmail]/All Mail' }]);
   });
 
   test('非法 JSON 工具参数返回 INVALID_JSON 给模型继续处理', async () => {
@@ -521,5 +549,89 @@ describe('OpenAI Responses API non-streaming helpers', () => {
     const models = await aiMod.fetchUpstreamModels({ provider: 'openai-responses', baseUrl: BASE_URL, apiKey: 'sk-test-key' });
     assert.deepEqual(models, ['gpt-4.1-mini', 'gpt-6.2-sol']);
     assert.equal(calls[3]!.url, `${BASE_URL}/models`);
+  });
+});
+
+describe('后台调用的思考强度', () => {
+  const Schema = z.object({ ok: z.boolean() });
+  const base = { enabled: true, channelId: 'resp', channelName: 'x', baseUrl: BASE_URL, apiKey: 'k', headers: {}, analysisEnabled: true, accountIds: null, price: null, concurrency: null };
+  const chatReply = () => Response.json({ id: 'c', object: 'chat.completion', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '{"ok":true}' } }] });
+  const responsesReply = () =>
+    Response.json({ id: 'r', object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '{"ok":true}', annotations: [] }] }] });
+  const badRequest = (message: string, status = 400) => Response.json({ error: { message } }, { status });
+  const call = (provider: 'openai' | 'openai-responses', model: string, effort?: 'low') =>
+    aiMod.generateJson('s', 'u', Schema, { purpose: 'search', shape: '{}', effort, config: { ...base, provider, model, effort: 'high' } });
+  const effortOf = (b: Record<string, unknown>) => b.reasoning_effort ?? (b.reasoning as { effort?: string } | undefined)?.effort;
+  const capture = (reply: (body: Record<string, unknown>) => Response) => {
+    const sent: unknown[] = [];
+    stubFetch((_url, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sent.push(effortOf(body));
+      return reply(body);
+    });
+    return sent;
+  };
+
+  for (const provider of ['openai', 'openai-responses'] as const) {
+    const ok = provider === 'openai' ? chatReply : responsesReply;
+
+    test(`${provider}：发送本次指定的强度，没指定时用设置里的`, async () => {
+      const sent = capture(ok);
+      await call(provider, 'thinker', 'low');
+      await call(provider, 'thinker');
+      assert.deepEqual(sent, ['low', 'high']);
+    });
+
+    test(`${provider}：接口不认这个参数时去掉重发，之后同一模型不再带`, async () => {
+      const sent = capture((b) => (effortOf(b) ? badRequest('Unsupported parameter') : ok()));
+      await call(provider, 'plain', 'low');
+      await call(provider, 'plain', 'low');
+      assert.deepEqual(sent, ['low', undefined, undefined]);
+    });
+
+    test(`${provider}：某一档被拒绝后，换一档照常发送`, async () => {
+      const sent = capture((b) => (effortOf(b) === 'high' ? badRequest('Unsupported value') : ok()));
+      await call(provider, 'picky');
+      await call(provider, 'picky', 'low');
+      await call(provider, 'picky');
+      assert.deepEqual(sent, ['high', undefined, 'low', undefined]);
+    });
+
+    test(`${provider}：其他原因的 400 照常报错，不记成不支持；401 不重发`, async () => {
+      const sent = capture(() => badRequest('context too long'));
+      await assert.rejects(call(provider, 'other', 'low'), /context too long/);
+      await assert.rejects(call(provider, 'other', 'low'), /context too long/);
+      assert.deepEqual(sent, ['low', undefined, 'low', undefined]);
+      const denied = capture(() => badRequest('bad key', 401));
+      await assert.rejects(call(provider, 'other', 'low'), /bad key/);
+      assert.deepEqual(denied, ['low']);
+    });
+  }
+
+  test('按设置发送：OpenAI 没设置时不发送，也不受 Anthropic 那一项影响；只对默认渠道生效', async () => {
+    const saved = await aiMod.getAiSettings();
+    const { channels, ...rest } = saved;
+    const list = channels.map(({ apiKey: _k, headers: _h, ...ch }) => ch);
+    const save = (patch: Partial<typeof rest>) => aiMod.saveAiSettings({ ...rest, channels: [...list, { ...list[0]!, id: 'other', name: '另一个' }], ...patch });
+    // 走真实设置：分别是邮件分析用的默认强度、任务自己指定 low、翻译单独选的渠道
+    const run = async () => {
+      const sent = capture(responsesReply);
+      const json = (o: { effort?: 'low'; config?: Awaited<ReturnType<typeof aiMod.getAiConfig>> }) => aiMod.generateJson('s', 'u', Schema, { purpose: 'search', shape: '{}', ...o });
+      await json({});
+      await json({ effort: 'low' });
+      await json({ effort: 'low', config: await aiMod.getTranslateAiConfig() });
+      return sent;
+    };
+    try {
+      // 升级前保存的设置里没有 openaiEffort，effort 是用 Anthropic 时留下的
+      await save({ effort: 'high', openaiEffort: undefined });
+      assert.deepEqual(await run(), [undefined, undefined, undefined]);
+      await save({ effort: 'high', openaiEffort: 'medium' });
+      assert.deepEqual(await run(), ['medium', 'low', 'low']);
+      await save({ openaiEffort: 'medium', translateChannelId: 'other', translateModel: 'm' });
+      assert.deepEqual(await run(), ['medium', 'low', undefined]);
+    } finally {
+      await aiMod.saveAiSettings({ ...rest, channels: list });
+    }
   });
 });

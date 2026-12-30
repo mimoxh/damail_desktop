@@ -12,7 +12,6 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { Bubble, Conversations, Sender, Suggestion, type BubbleItemType, type ConversationsProps } from '@ant-design/x';
-import XMarkdown from '@ant-design/x-markdown';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { App, Button, Flex, Input, Popover, Select, Spin, Typography } from 'antd';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -35,6 +34,8 @@ import {
   messageQueryKey,
 } from './AssistantParts';
 import { MARKDOWN_COMPONENTS, withCitations } from './assistant/markdown';
+import { retryRequest } from './assistant/retry';
+import { SafeMarkdown } from './assistant/SafeMarkdown';
 import type { ConversationSummary, MsgContext } from './assistant/types';
 import { LIST_KEY, readLocal, setConversationTitle, useAssistantChat, writeLocal } from './assistant/useAssistantChat';
 import { EmptyBlock } from './EmptyBlock';
@@ -118,7 +119,7 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
   const threadSubject = thread.data ? thread.data.subject || t.assistant.noSubject : null;
   const context: MsgContext | undefined = threadId && threadSubject && detached !== threadId ? { threadId, subject: threadSubject } : undefined;
 
-  const send = (text: string) => {
+  const sendWith = (text: string, context: MsgContext | undefined) => {
     const sent = sendMessage(text, {
       ...(picked ? { channelId: picked.id, model: pickModel } : {}),
       ...(effortValue ? { effort: effortValue as AiEffort } : {}),
@@ -126,6 +127,7 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
     });
     if (sent) setInput('');
   };
+  const send = (text: string) => sendWith(text, context);
 
   const newChat = () => {
     switchTo(null);
@@ -218,10 +220,9 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
   };
 
   // 重新生成 / 重试：把这条回答对应的用户问题再发一次（沿用当时附带的邮件）
-  let question = '';
-  const items: BubbleItemType[] = msgs.map(({ key, msg: m, streaming }) => {
+  const history = msgs.map((x) => x.msg);
+  const items: BubbleItemType[] = msgs.map(({ key, msg: m, streaming }, index) => {
     if (m.role === 'user') {
-      question = m.content;
       const ctx = m.context;
       return {
         key,
@@ -250,8 +251,8 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
         ),
       };
     }
-    const ask = question;
-    const retry = ask && !busy ? () => send(ask) : undefined;
+    const ask = retryRequest(history, index);
+    const retry = ask && !busy ? () => sendWith(ask.text, ask.context) : undefined;
     const failed = !!m.error && m.error !== STOPPED;
     const cited = !streaming && m.content ? citedIds(m.content) : [];
     const steps = m.steps ?? [];
@@ -286,13 +287,12 @@ export default function AssistantPanel({ open, expanded, username, onClose, onEx
             </Flex>
           )}
           {content && (
-            <XMarkdown
+            <SafeMarkdown
               className="md assistant-md"
               content={withCitations(content, streaming)}
               streaming={streaming ? { hasNextChunk: true, incompleteMarkdown: 'complete', tail: true } : false}
               components={markdownComponents}
               componentsProps={markdownProps}
-              escapeRawHtml
             />
           )}
           {cited.length > 0 && <MessageSources ids={cited} onOpen={(id) => openRef.current(id)} />}

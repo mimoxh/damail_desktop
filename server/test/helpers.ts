@@ -7,6 +7,7 @@ import { mkdtempSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import type { TestContext } from 'node:test';
 import pg from 'pg';
 
 export const TEST_DB = process.env.TEST_DATABASE_URL ?? 'postgres://damail:damail@127.0.0.1:55434/damail_test';
@@ -336,4 +337,20 @@ export async function mcp(env: Env, token: string | null, method: string, params
 
 export function callTool(env: Env, token: string, name: string, args: Record<string, unknown> = {}) {
   return mcp(env, token, 'tools/call', { name, arguments: args });
+}
+
+/** 第一个执行过 statement 的事务：提交其实成功了，但客户端收到的是连接错误。返回发生的次数 */
+export function loseCommit(t: TestContext, statement: RegExp) {
+  const real = pg.Client.prototype.query as (...args: unknown[]) => Promise<unknown>;
+  let target: unknown;
+  let lost = 0;
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+    const text = typeof args[0] === 'string' ? args[0] : ((args[0] as { text?: string })?.text ?? '');
+    if (!target && statement.test(text)) target = this;
+    const out = real.apply(this, args);
+    if (lost || target !== this || text !== 'commit') return out;
+    lost++;
+    return out.then(() => Promise.reject(new Error('Connection terminated unexpectedly')));
+  } as typeof pg.Client.prototype.query);
+  return () => lost;
 }

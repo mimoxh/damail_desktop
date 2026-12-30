@@ -62,6 +62,7 @@ export function internalScopes(scopes: Iterable<string>): string[] {
 
 /** OAuth 客户端能看到的工具及所需权限；不在表里的工具对 OAuth 不注册 */
 export const OAUTH_TOOL_SCOPES: Record<string, OAuthScope> = {
+  get_capabilities: 'mail:read',
   list_accounts: 'mail:read',
   list_folders: 'mail:read',
   semantic_search: 'mail:read',
@@ -69,6 +70,7 @@ export const OAUTH_TOOL_SCOPES: Record<string, OAuthScope> = {
   get_email: 'mail:read',
   get_thread: 'mail:read',
   get_attachment: 'mail:read',
+  wait_for_email: 'mail:read',
   get_stats: 'mail:read',
   list_waiting: 'mail:read',
   list_subscriptions: 'mail:read',

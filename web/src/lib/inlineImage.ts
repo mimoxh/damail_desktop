@@ -6,7 +6,28 @@ const MAX_WIDTH = 1600;
 const KEEP_BYTES = 300 * 1024;
 export const MAX_INLINE_BYTES = 8 * 1024 * 1024;
 
-export const isImageFile = (f: File) => /^image\/(png|jpe?g|gif|webp)$/i.test(f.type);
+export const isImageFile = (f: Pick<File, 'type'>) => /^image\/(png|jpe?g|gif|webp)$/i.test(f.type);
+
+/**
+ * 剪贴板里的 HTML 有没有图片以外的内容。Excel、Word 复制时除了 HTML 还会放一张预览图，这时要粘贴 HTML；
+ * 截图没有 HTML，浏览器「复制图片」的 HTML 里只有一个 <img>，这时要插入图片。
+ */
+export function hasPasteContent(html: string): boolean {
+  const body = html.replace(/<!--[\s\S]*?-->/g, '').replace(/<(head|style|script|title|xml)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+  const text = body
+    // 属性值里可能有 >（例如图片的 alt）
+    .replace(/<(?:"[^"]*"|'[^']*'|[^'">])*>/g, '')
+    .replace(/&(nbsp|#160|#xa0);/gi, ' ')
+    .trim();
+  // 选中的单元格可能都是空的，也按表格粘贴
+  return text !== '' || (/<table\b/i.test(body) && !/<img\b/i.test(body));
+}
+
+/** 粘贴时要插进正文的图片；返回空表示交给编辑器按 HTML / 文字粘贴 */
+export function pastedImages<F extends Pick<File, 'type'>>(files: F[], html: string): F[] {
+  const images = files.filter(isImageFile);
+  return images.length && hasPasteContent(html) ? [] : images;
+}
 
 const readAsDataUrl = (blob: Blob) =>
   new Promise<string>((resolve, reject) => {

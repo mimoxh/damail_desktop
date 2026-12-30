@@ -51,7 +51,7 @@ The `view` parameter accepts `inbox`, `important`, `unread`, `starred`, `sent`, 
 
 `GET /api/v1/messages` returns `{items, nextCursor}`. Keep the filters and pass `nextCursor` as the next request's `cursor` until it is `null`. The default `limit` is 30 and the maximum is 200. Risky messages carry `risk` (`suspicious` or `dangerous`). A dangerous message with high priority is reported as normal.
 
-- Use `dedupe=1` to group messages with the same Message-ID, sender address and subject. The newest message represents the group, with the highest id breaking a date tie. The `copies` array lists each other matching copy's `id`, `accountId` and `folder`, or is empty. Any unread or starred copy makes the group unread or starred. The highest risk in the group wins.
+- Use `dedupe=1` to group messages with the same Message-ID, sender address and subject. The newest message represents the group. On a date tie, the inbox copy comes first, then other folders, then All Mail, then other aggregate folders such as Starred; the highest id breaks any remaining tie. The `copies` array lists each other matching copy's `id`, `accountId` and `folder`, or is empty. Any unread or starred copy makes the group unread or starred. The highest risk in the group wins.
 - Request either or both fields with `include=attachments,text`. Attachment metadata contains `index`, `filename`, `contentType`, `size`, `cid` and `inline`. The `text` field contains the locally stored plain text and lowers the page limit to 50.
 - A recognized `include` also returns `truncated`. When true, the cached body and attachment list may be incomplete. Read `GET /api/v1/messages/:id` to fetch the full message.
 

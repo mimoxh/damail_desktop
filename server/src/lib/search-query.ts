@@ -17,6 +17,7 @@ export const queryTooLong = () => L(`搜索语句过长，最多 ${MAX_QUERY_LEN
  *   category:finance priority:high is:needs-reply has:code（依赖 AI 分析结果）
  *   label:券商交易通知 label:"带空格的名字"（标签名，不区分大小写）
  *   is:risky is:dangerous is:suspicious（钓鱼与安全检测的结果；-is:risky 是没有风险的）
+ *   每种条件前面加 - 都表示排除：-from:alice -folder:archive -category:marketing；-after:X 是 X 以前，-before:X 是 X 及以后
  */
 export type ParsedQuery = {
   terms: string[];
@@ -29,7 +30,14 @@ export type ParsedQuery = {
   category: string[];
   priority: string[];
   label: string[];
-  /** -label:xxx */
+  /** 前面加了 - 的条件，和上面的分开放：folder、category 非空有「指定了文件夹 / 只看某分类」的含义，排除不能算进去 */
+  notFrom: string[];
+  notTo: string[];
+  notSubject: string[];
+  notAccount: string[];
+  notFolder: string[];
+  notCategory: string[];
+  notPriority: string[];
   notLabel: string[];
   needsReply?: boolean;
   hasCode?: boolean;
@@ -41,7 +49,23 @@ export type ParsedQuery = {
   hasAttachment?: boolean;
   after?: Date;
   before?: Date;
+  /** -after:X / -before:X；和 after、before 同时出现时都要满足，所以不能互相覆盖 */
+  notAfter?: Date;
+  notBefore?: Date;
 };
+
+const NEGATED = {
+  from: 'notFrom',
+  to: 'notTo',
+  subject: 'notSubject',
+  account: 'notAccount',
+  folder: 'notFolder',
+  category: 'notCategory',
+  priority: 'notPriority',
+  label: 'notLabel',
+  after: 'notAfter',
+  before: 'notBefore',
+} as const;
 
 const TOKEN = /(-?)(?:(\w+):)?(?:"([^"]*)"|(\S+))/g;
 
@@ -80,7 +104,26 @@ function parseDate(value: string, now: Date): Date | undefined {
  * now 只给测试用，用来固定「今天」。
  */
 export function parseSearchQuery(input: string | undefined | null, now = new Date()): ParsedQuery {
-  const q: ParsedQuery = { terms: [], excludes: [], from: [], to: [], subject: [], account: [], folder: [], category: [], priority: [], label: [], notLabel: [] };
+  const q: ParsedQuery = {
+    terms: [],
+    excludes: [],
+    from: [],
+    to: [],
+    subject: [],
+    account: [],
+    folder: [],
+    category: [],
+    priority: [],
+    label: [],
+    notFrom: [],
+    notTo: [],
+    notSubject: [],
+    notAccount: [],
+    notFolder: [],
+    notCategory: [],
+    notPriority: [],
+    notLabel: [],
+  };
   if (!input) return q;
   if (input.length > MAX_QUERY_LENGTH) throw new ActionError(queryTooLong());
   const seen = new Set<string>();
@@ -109,14 +152,12 @@ export function parseSearchQuery(input: string | undefined | null, now = new Dat
       case 'subject':
       case 'account':
       case 'folder':
-        if (add(key, value)) q[key].push(value);
+      case 'label':
+        if (add(negate ? `-${key}` : key, value)) q[negate ? NEGATED[key] : key].push(value);
         break;
       case 'category':
       case 'priority':
-        if (add(key, value)) q[key].push(value.toLowerCase());
-        break;
-      case 'label':
-        if (add(negate ? '-label' : 'label', value)) (negate ? q.notLabel : q.label).push(value);
+        if (add(negate ? `-${key}` : key, value)) q[negate ? NEGATED[key] : key].push(value.toLowerCase());
         break;
       case 'is': {
         const v = value.toLowerCase();
@@ -137,13 +178,13 @@ export function parseSearchQuery(input: string | undefined | null, now = new Dat
         break;
       case 'after':
       case 'since':
-        add('after', value);
-        q.after = parseDate(value, now) ?? q.after;
+      case 'before': {
+        const name = key === 'before' ? 'before' : 'after';
+        const field = negate ? NEGATED[name] : name;
+        add(negate ? `-${name}` : name, value);
+        q[field] = parseDate(value, now) ?? q[field];
         break;
-      case 'before':
-        add('before', value);
-        q.before = parseDate(value, now) ?? q.before;
-        break;
+      }
       default: {
         // 未知前缀按普通关键词处理（例如时间 10:30）
         const term = key ? `${m[2]}:${value}` : value;

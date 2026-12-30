@@ -1,6 +1,7 @@
-import { isTag, isText, type AnyNode } from 'domhandler';
+import { isTag, isText, type AnyNode, type Element } from 'domhandler';
 import { parseDocument } from 'htmlparser2';
 import net from 'node:net';
+import { domainToASCII } from 'node:url';
 import { parseListHeaders } from './list-headers.js';
 import {
   DEFAULT_RULES,
@@ -25,6 +26,7 @@ export { ENGINE_VERSION, type SignalCode } from './phishing-rules.js';
  *
  * 认证结果只认最上面那条 Authentication-Results 的 authserv-id，并合并同一 authserv-id 的多条记录，忽略其他主机写的结果（可能是发件人伪造的）。
  * 而且只用「失败」加分，不用「通过」减分：被入侵的正常域名发出来的钓鱼邮件，SPF / DKIM 一样能通过。
+ * 受信任发件人、品牌官方发件人的豁免要求认证通过的域名就是 From 的域名，别人用自己的域名通过 SPF / DKIM 不算。
  */
 
 export type SecurityVerdict = 'safe' | 'suspicious' | 'dangerous';
@@ -83,6 +85,62 @@ export function baseDomain(host: string): string {
   return SECOND_LEVEL.has(last2) ? parts.slice(-3).join('.') : last2;
 }
 
+// 以下只用于受信任发件人的对齐判断，宁严勿松：baseDomain 的后缀表不全，evil.com.ua 和 partner.com.ua 会算成同一个注册域名。
+// 国家域名下常见的分类后缀（com.ua、or.th、gob.mx、asso.fr）
+const SUFFIX_LABELS = new Set(
+  (
+    'com co net ne org or edu ed ac gov govt gob gouv gub gop go gv mil mi int info inf name nom biz bz pro prof coop firm ltd plc llc inc ' +
+    'ind idv id in me per priv pp web www blog tv fm am art arts asn asso assn k12 sch school lg gr re ad adm tm press media museum mobi store shop ' +
+    'msk spb nsw vic qld gen ass med law bar eng eco agr agro nhs police mod parliament desa ponpes ltda travel tourism hotel sport health ' +
+    'univ perso presse publ nome conf radio bank business internet post online ' +
+    'avocat avocats avoues medecin notaires pharmacien pharmaciens veterinaire architectes club ebiz game commune muni musica mutual agric from other test'
+  ).split(' '),
+);
+// 不同用户、不同租户各占一个子域名的域名
+const SHARED_SUFFIXES = new Set(
+  (
+    'onmicrosoft.com onmschina.cn amazonaws.com amazonaws.com.cn amazonses.com sendgrid.net mailgun.org zendesk.com freshdesk.com atlassian.net ' +
+    'myshopify.com firebaseapp.com web.app appspot.com herokuapp.com azurewebsites.net cloudapp.net github.io gitlab.io pages.dev workers.dev ' +
+    'vercel.app netlify.app onrender.com fly.dev blogspot.com wordpress.com wixsite.com ' +
+    'duckdns.org ddns.net no-ip.org no-ip.biz hopto.org zapto.org dyndns.org ' +
+    'br.com cn.com de.com eu.com gb.com gr.com hk.com hu.com it.com jp.com jpn.com kr.com mex.com no.com qc.com ru.com sa.com se.com uk.com us.com ' +
+    'supabase.co synology.me ngrok.io webflow.io carrd.co bubbleapps.io gitbook.io readthedocs.io bitbucket.io repl.co sakura.ne.jp ' +
+    'nsw.edu.au vic.edu.au qld.edu.au act.edu.au tas.edu.au sa.edu.au wa.edu.au nt.edu.au catholic.edu.au ' +
+    'qld.gov.au vic.gov.au tas.gov.au sa.gov.au wa.gov.au ' +
+    'uy.com za.com co.com gb.net hu.net in.net jp.net ru.net se.net uk.net za.net ae.org eu.org hk.org jpn.org us.org za.org'
+  ).split(' '),
+);
+// 这些国家域名下还有大量按地区或行业划分的后缀（kyiv.ua、tokyo.jp、milano.it、adv.br），或者二级域名全部是后缀，没法逐个列出
+const REGIONAL_TLDS = new Set('bo br ck ec er fk hu in it jm jp kh kr mm no np nz pg pl su tw ua us vn'.split(' '));
+
+/** 国家域名（两个字母）下的二级域名拆成两段，其他返回 null */
+const countryDomain = (domain: string) => /^([^.]+)\.([a-z]{2})$/.exec(domain);
+
+/** 已知的公共后缀，或多个租户共用的域名 */
+function isSharedSuffix(domain: string): boolean {
+  const cc = countryDomain(domain);
+  return SECOND_LEVEL.has(domain) || SHARED_SUFFIXES.has(domain) || (!!cc && SUFFIX_LABELS.has(cc[1]!));
+}
+
+/** 有可能是公共后缀：另外算上国家域名下很短的名字、非英文的名字（公司.cn），以及后缀列不全的国家 */
+function maybeSharedSuffix(domain: string): boolean {
+  const cc = countryDomain(domain);
+  return isSharedSuffix(domain) || (!!cc && (/^(?:.{1,3}|xn--.*)$/.test(cc[1]!) || REGIONAL_TLDS.has(cc[2]!)));
+}
+
+/**
+ * 两个域名是否肯定属于同一家（同 DMARC 的宽松对齐）。共同的主域名可能是公共后缀时，同级子域名不算，
+ * 只认同一个域名或上下级，而且上级自己不能是公共后缀。
+ */
+function sameOrganization(a: string, b: string): boolean {
+  if (a === b) return true;
+  const base = baseDomain(a);
+  if (base !== baseDomain(b)) return false;
+  if (!maybeSharedSuffix(base)) return true;
+  const [parent, child] = a.length < b.length ? [a, b] : [b, a];
+  return under(child, parent) && !isSharedSuffix(parent);
+}
+
 const under = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
 const domainOf = (address: string | null | undefined) => address?.split('@').pop()?.toLowerCase().trim() || '';
 
@@ -111,56 +169,124 @@ export function lookalikeBrand(host: string, rules: CompiledRules = DEFAULT_RULE
 
 // ---------------- 邮件头 ----------------
 
-/**
- * 解析收件服务器写入的 Authentication-Results：
- * 先按 RFC 5322 展开折行，再取最上面那条的 authserv-id（第一个分号前的部分），
- * 合并同一 authserv-id 的所有记录（每个方法以首次出现为准，DKIM 有任意一个通过即算通过），忽略其他 authserv-id 的记录。
- */
-export function parseAuthResults(headers: string | null): AuthResult | null {
-  if (!headers) return null;
-  const unfolded = headers.replace(/\r?\n[ \t]+/g, ' ');
-  const matches = [...unfolded.matchAll(/^Authentication-Results:[ \t]*(.*)$/gim)];
-  if (!matches.length) return null;
+type AuthMethod = { name: 'spf' | 'dkim' | 'dmarc'; result: string; props: Record<string, string> };
 
-  const firstRaw = matches[0]![1]!;
-  const firstSemi = firstRaw.indexOf(';');
-  const topAuthservId = firstSemi >= 0 ? firstRaw.slice(0, firstSemi).trim().toLowerCase().replace(/\s+/g, ' ') : '';
-  if (!topAuthservId) return null;
-
-  const out: AuthResult = {};
-  const dkims: string[] = [];
-  for (const m of matches) {
-    const raw = m[1]!;
-    const semi = raw.indexOf(';');
-    if (semi < 0) continue;
-    const id = raw.slice(0, semi).trim().toLowerCase().replace(/\s+/g, ' ');
-    if (id !== topAuthservId) continue;
-    const v = raw.slice(semi + 1).toLowerCase();
-    if (!out.spf) {
-      const spf = /\bspf=([a-z]+)/.exec(v)?.[1];
-      if (spf) out.spf = spf;
+/** 去掉括号注释（可嵌套）。引号里的括号不算，注释里成对的引号也整体跳过：Gmail 会把发件人自己写的信封地址放进注释 */
+function stripComments(v: string): string {
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < v.length; i++) {
+    const ch = v[i]!;
+    if (ch === '"') {
+      const quoted = /^"(?:[^"\\]|\\.){0,1000}"/.exec(v.slice(i, i + 2000))?.[0];
+      if (quoted) {
+        if (!depth) out += quoted;
+        i += quoted.length - 1;
+        continue;
+      }
     }
-    for (const x of v.matchAll(/\bdkim=([a-z]+)/g)) dkims.push(x[1]!);
-    if (!out.dmarc) {
-      const dmarc = /\bdmarc=([a-z]+)/.exec(v)?.[1];
-      if (dmarc) out.dmarc = dmarc;
-    }
-    if (!out.domain) {
-      const from = /\bheader\.from=([a-z0-9.-]+)/.exec(v)?.[1];
-      if (from) out.domain = from;
-    }
+    if (ch === '\\' && depth) i++;
+    else if (ch === '(') {
+      if (!depth++) out += ' ';
+    } else if (ch === ')' && depth) depth--;
+    else if (!depth) out += ch;
   }
-  // 可能有多个 DKIM 签名，有一个通过就算通过
-  if (dkims.length) out.dkim = dkims.includes('pass') ? 'pass' : dkims[0]!;
+  return out;
+}
+
+// 一项「键=值」、分号，或其他内容；值里的引号整体保留，里面的空格和分号不会被当成分隔
+const AUTH_TOKEN = /;|([a-z0-9_.-]+)(?:\s*\/\s*\d+)?\s*=\s*((?:"(?:[^"\\]|\\.){0,1000}"|[^\s;"])*)|"(?:[^"\\]|\\.){0,1000}"|[a-z0-9_.-]+|[^\s;]/gi;
+const AUTH_METHODS = new Set(['spf', 'dkim', 'dmarc']);
+
+/** 把一条 Authentication-Results 的结果部分拆成各个方法及其属性（smtp.mailfrom、header.d 等） */
+function authMethods(v: string): AuthMethod[] {
+  const out: AuthMethod[] = [];
+  let current: AuthMethod | null = null;
+  for (const m of v.matchAll(AUTH_TOKEN)) {
+    if (m[0] === ';') current = null;
+    if (!m[1]) continue;
+    const key = m[1].toLowerCase();
+    if (AUTH_METHODS.has(key)) {
+      current = { name: key as AuthMethod['name'], result: /^[a-z]+/i.exec(m[2]!)?.[0].toLowerCase() ?? '', props: {} };
+      if (current.result) out.push(current);
+    } else if (current && key.includes('.')) current.props[key] ??= m[2]!;
+  }
+  return out;
+}
+
+/** 属性值里的域名：user@example.com、<user@example.com>、@example.com、"a b"@example.com 或直接写域名；没有返回空串 */
+function authDomain(value: string | undefined): string {
+  const host = (value ?? '').replace(/["<>]/g, '').split('@').pop()!.trim().replace(/\.$/, '');
+  return host.includes('.') ? domainToASCII(host) : '';
+}
+
+/**
+ * 取出收件服务器写入的认证结果：先按 RFC 5322 展开折行，再取最上面那条 Authentication-Results 的 authserv-id
+ * （第一个分号前的部分），合并同一 authserv-id 的所有记录，忽略其他 authserv-id 的记录。
+ * Outlook 不写 authserv-id，直接从 spf= 开始：没有标识可以比对，只认最上面那一条。
+ */
+function trustedAuthMethods(headers: string | null): AuthMethod[] {
+  if (!headers) return [];
+  const unfolded = headers.replace(/\r?\n[ \t]+/g, ' ');
+  const values = [...unfolded.matchAll(/^Authentication-Results:[ \t]*(.*)$/gim)].slice(0, 20).map((m) => stripComments(m[1]!.slice(0, 8000)));
+  if (!values.length) return [];
+  if (/^\s*[a-z0-9-]+(?:\s*\/\s*\d+)?\s*=/i.test(values[0]!)) return authMethods(values[0]!);
+  const idOf = (v: string) => (v.includes(';') ? v.slice(0, v.indexOf(';')).trim().toLowerCase().replace(/\s+/g, ' ') : '');
+  const topAuthservId = idOf(values[0]!);
+  if (!topAuthservId) return [];
+  return values.filter((v) => idOf(v) === topAuthservId).flatMap((v) => authMethods(v.slice(v.indexOf(';') + 1)));
+}
+
+/** 汇总认证结果：每个方法以首次出现为准，DKIM 有任意一个签名通过即算通过 */
+function summarizeAuth(methods: AuthMethod[]): AuthResult | null {
+  const out: AuthResult = {};
+  const first = (name: AuthMethod['name']) => methods.find((m) => m.name === name)?.result;
+  const spf = first('spf');
+  if (spf) out.spf = spf;
+  const dkim = methods.some((m) => m.name === 'dkim' && m.result === 'pass') ? 'pass' : first('dkim');
+  if (dkim) out.dkim = dkim;
+  const dmarc = first('dmarc');
+  if (dmarc) out.dmarc = dmarc;
+  const domain = methods.map((m) => authDomain(m.props['header.from'])).find(Boolean);
+  if (domain) out.domain = domain;
   return Object.keys(out).length ? out : null;
 }
+
+export const parseAuthResults = (headers: string | null): AuthResult | null => summarizeAuth(trustedAuthMethods(headers));
 
 const isAuthBad = (auth: AuthResult | null) =>
   auth?.dmarc === 'fail' || ((auth?.spf === 'fail' || auth?.spf === 'softfail') && auth?.dkim !== 'pass');
 
-/** 至少有一项明确通过且没有失败，才算有正向认证（缺失认证头不享受信任豁免） */
-const hasPositiveAuth = (auth: AuthResult | null, authBad: boolean) =>
-  auth !== null && !authBad && (auth.dmarc === 'pass' || auth.dkim === 'pass' || auth.spf === 'pass');
+const mailFrom = (m: AuthMethod) => m.props['smtp.mailfrom'] ?? m.props['smtp.mail'] ?? m.props['smtp.mfrom'];
+
+/**
+ * SPF 或 DKIM 通过，而且通过的域名和 From 属于同一家（见 sameOrganization）；没写是哪个域名的不算。
+ * 退信等邮件的信封发件人为空，SPF 验证的是 HELO 域名（RFC 7208 2.4），这时才看 smtp.helo。
+ */
+function hasAlignedPass(methods: AuthMethod[], fromDomain: string): boolean {
+  const from = authDomain(fromDomain);
+  if (!from) return false;
+  const aligned = (domain: string) => !!domain && sameOrganization(domain, from);
+  const nullSender = !methods.some((m) => m.name === 'spf' && authDomain(mailFrom(m)));
+  return methods.some((m) => {
+    if (m.result !== 'pass') return false;
+    // 签名域名以 header.d 为准，Gmail 等只写 header.i（必须是 d 或其子域）
+    if (m.name === 'dkim') return aligned(authDomain(m.props['header.d'] ?? m.props['header.i']));
+    if (m.name === 'spf') return aligned(authDomain(nullSender ? m.props['smtp.helo'] : mailFrom(m)));
+    return false;
+  });
+}
+
+/**
+ * 认证结果，以及 From 域名是否得到证实（ok）：DMARC 通过，或对齐的 SPF / DKIM 通过，并且没有失败。
+ * 缺失认证头、通过的是别的域名，都不享受信任豁免。
+ */
+function checkAuth(headers: string | null, fromDomain: string) {
+  const methods = trustedAuthMethods(headers);
+  const auth = summarizeAuth(methods);
+  const bad = isAuthBad(auth);
+  return { auth, bad, ok: !bad && (auth?.dmarc === 'pass' || hasAlignedPass(methods, fromDomain)) };
+}
 
 // ---------------- 链接与 HTML ----------------
 
@@ -173,23 +299,48 @@ function parseHtmlDoc(html: string) {
   return parseDocument(html.slice(0, MAX_HTML));
 }
 
+const MAX_LINK_TEXT = 2000;
+
+/** 链接的显示文字。只取开头一段：链接可以层层嵌套，每层都完整遍历会很慢 */
+function linkText(root: Element): string {
+  let out = '';
+  let budget = MAX_LINK_TEXT;
+  const visit = (nodes: AnyNode[]) => {
+    for (const n of nodes) {
+      if (out.length >= MAX_LINK_TEXT || budget-- <= 0) return;
+      if (isText(n)) out += n.data;
+      else if (isTag(n)) {
+        if (n.name === 'img') out += n.attribs.alt ?? '';
+        else visit(n.children);
+      }
+    }
+  };
+  visit(root.children);
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * 除了 a / area 的 href，SVG 的 <a> 可以把地址写在 xlink:href 里，MathML 的任何元素带 href 在部分浏览器里也能点。
+ * href 和 xlink:href 都有时浏览器用 href，但清洗可能只去掉其中不合规的那个，所以两个都要检查。
+ */
 function linksFromDoc(doc: ReturnType<typeof parseDocument>): RawLink[] {
   const out: RawLink[] = [];
-  const textOf = (nodes: AnyNode[]): string =>
-    nodes.map((n) => (isText(n) ? n.data : isTag(n) ? (n.name === 'img' ? (n.attribs.alt ?? '') : textOf(n.children)) : '')).join('');
-  const walk = (nodes: AnyNode[]) => {
+  const walk = (nodes: AnyNode[], inMath: boolean) => {
     for (const n of nodes) {
       if (out.length >= MAX_LINKS) return;
       if (!isTag(n)) continue;
       if (n.name === 'script' || n.name === 'style' || n.name === 'head') continue;
-      if ((n.name === 'a' || n.name === 'area') && n.attribs.href) {
-        out.push({ href: n.attribs.href.trim(), text: textOf(n.children).replace(/\s+/g, ' ').trim() });
-        continue;
+      const math = inMath || n.name === 'math';
+      if (math || n.name === 'a' || n.name === 'area') {
+        const hrefs = [n.attribs.href, n.attribs['xlink:href']].filter((h) => h && parseHttpUrl(h));
+        const text = hrefs.length ? linkText(n) : '';
+        for (const href of hrefs) out.push({ href: href!.trim(), text });
       }
-      walk(n.children);
+      // 链接里还能再套 SVG 链接，点里层时打开的是里层的地址，所以继续往里找
+      walk(n.children, math);
     }
   };
-  walk(doc.children);
+  walk(doc.children, false);
   return out;
 }
 
@@ -227,13 +378,22 @@ function linksFromText(text: string): RawLink[] {
 }
 
 /** 解析 http(s) 链接，支持 //host/path 协议相对地址（按 https 处理） */
+/**
+ * 协议相对地址补成 https。和浏览器一样先去掉换行、制表符和开头的控制字符，反斜杠当斜杠：
+ * 「/\evil.example」点开就是 evil.example，只认「//」会漏掉。web/src/lib/securityLink.ts 里的写法要一致
+ */
+const absoluteUrl = (href: string) =>
+  href
+    .replace(/[\t\r\n]/g, '')
+    .replace(/^[\0-\x20]+/, '')
+    .replace(/^[\\/]{2}/, 'https://');
+
 function parseHttpUrl(raw: string): URL | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  const normalized = trimmed.startsWith('//') ? `https:${trimmed}` : trimmed;
   let url: URL;
   try {
-    url = new URL(normalized);
+    url = new URL(absoluteUrl(trimmed));
   } catch {
     return null;
   }
@@ -399,11 +559,9 @@ export function analyzeSecurity(input: AnalyzeInput, rules: CompiledRules = DEFA
   const fromName = (input.fromName ?? '').trim();
 
   // 认证结果
-  const auth = parseAuthResults(input.headers);
-  const authBad = isAuthBad(auth);
-  const authOk = hasPositiveAuth(auth, authBad);
+  const { auth, bad: authBad, ok: authOk } = checkAuth(input.headers, fromDomain);
 
-  // 管理员标记为受信任的发件人：必须有明确通过的发件认证且没失败才豁免（缺失认证头或认证失败都不能排除伪造）
+  // 管理员标记为受信任的发件人：From 域名得到认证证实才豁免（缺失认证头、认证失败、通过的是别的域名都不能排除伪造）
   if (fromDomain && authOk && isTrustedSender(fromAddress, fromDomain, rules)) return NO_SIGNALS(auth);
 
   const body = input.textBody ?? '';
@@ -537,14 +695,13 @@ export function resolveSecurity(report: SecurityReport, ai: AiPhishing | null | 
 
 /**
  * 交给 AI 判断钓鱼的事实：认证结果、回复地址、是否首次来信、链接的真实域名（拆开跳转和点击跟踪后，并注明外层跳转域名）。
- * 只给事实，不给规则的结论，让 AI 独立判断。受信任的发件人（有明确通过的发件认证且没失败）返回 null，不用判断
+ * 只给事实，不给规则的结论，让 AI 独立判断。受信任的发件人（From 域名得到认证证实）返回 null，不用判断
  */
 export function securityFacts(input: AnalyzeInput, rules: CompiledRules = DEFAULT_RULES): string | null {
   const fromAddress = (input.fromAddress ?? '').toLowerCase().trim();
   const fromDomain = domainOf(fromAddress);
-  const auth = parseAuthResults(input.headers);
-  const authBad = isAuthBad(auth);
-  if (fromDomain && hasPositiveAuth(auth, authBad) && isTrustedSender(fromAddress, fromDomain, rules)) return null;
+  const { auth, ok: authOk } = checkAuth(input.headers, fromDomain);
+  if (fromDomain && authOk && isTrustedSender(fromAddress, fromDomain, rules)) return null;
 
   const authLine = auth
     ? Object.entries({ spf: auth.spf, dkim: auth.dkim, dmarc: auth.dmarc, 'header.from': auth.domain })

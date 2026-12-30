@@ -172,14 +172,15 @@ export class AccountWorker {
   private async loop() {
     let backoff = 0;
     while (!this.abort.signal.aborted) {
-      const account = await db.query.accounts.findFirst({ where: eq(accounts.id, this.accountId) });
-      if (!account || !account.enabled) {
-        if (account) await this.setStatus('disabled');
-        return;
-      }
-      this.syncDays = account.syncSinceDays;
       this.retryNow = false;
+      // 读写数据库也可能失败（数据库重启等），全部放在 try 里，出错后和断线一样退避重连
       try {
+        const account = await db.query.accounts.findFirst({ where: eq(accounts.id, this.accountId) });
+        if (!account || !account.enabled) {
+          if (account) await this.setStatus('disabled');
+          return;
+        }
+        this.syncDays = account.syncSinceDays;
         await this.setStatus('connecting');
         const client = createImapClient({
           host: account.imapHost,
@@ -206,7 +207,10 @@ export class AccountWorker {
         client.on('expunge', (ev) => {
           if (ev.path === this.inboxPath) this.requestSync('inbox');
         });
-        client.on('flags', (ev) => void this.onFlags(ev.path, ev.uid, ev.flags));
+        client.on('flags', (ev) => {
+          // 写库失败不用重试：下次同步会重新核对标记
+          this.onFlags(ev.path, ev.uid, ev.flags).catch((err) => console.warn(`[sync:${this.accountId}] 更新标记失败: ${describeImapError(err)}`));
+        });
 
         await client.connect();
         backoff = 0;
@@ -222,9 +226,9 @@ export class AccountWorker {
         console.warn(`[sync:${this.accountId}] ${message}`);
         this.clearTimers();
         this.client?.close();
-        if (!this.abort.signal.aborted) await this.setStatus('error', message);
-        if (isReauthRequired(err)) {
-          // 授权已彻底失效，退出重连循环等待重新授权
+        const saved = this.abort.signal.aborted || (await this.status.fail(message));
+        if (isReauthRequired(err) && saved) {
+          // 授权已彻底失效，退出重连循环等待重新授权（状态没写进数据库时再试一轮，否则界面上看不到原因）
           this.client = null;
           return;
         }
@@ -257,7 +261,7 @@ export class AccountWorker {
         // 有些服务端（如 QQ 邮箱）会定期断开长连接：同步成功过的连接断了直接重连，不算异常；
         // 还没同步成功就断开、或者重连失败，照常报错
         const dropped = this.syncedClient === client && ['NoConnection', 'EConnectionClosed'].includes((err as { code?: string }).code ?? '');
-        if (!dropped) await this.setStatus('error', message);
+        if (!dropped) await this.status.fail(message);
         // 关闭连接交给 loop 重连，避免连接处于未知状态
         client.close();
         return;

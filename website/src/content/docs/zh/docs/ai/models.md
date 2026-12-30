@@ -60,7 +60,7 @@ DaMail 跑在容器里时，`localhost` 指的是容器自己。Ollama 装在宿
 
 删除渠道后，原来指定该渠道的助手和翻译会改为跟随默认渠道。如果删除的是默认渠道，请在保存前重新选择。要删除所有渠道，请先关闭 AI。
 
-**推理强度**（思考强度）控制模型思考多久：分类任务用「低」就够，越高越慢、越费 token。Anthropic 支持 low / medium / high / xhigh / max，OpenAI Chat 与 OpenAI Responses 支持 low / medium / high。
+**推理强度**（思考强度）控制模型思考多久：分类任务用「低」就够，越高越慢、越费 token。Anthropic 支持 low / medium / high / xhigh / max，OpenAI Chat 与 OpenAI Responses 支持 low / medium / high，还可以选「默认」，由模型自己决定。默认渠道是 OpenAI 时，选的强度用于邮件分析和报告，AI 搜索和翻译固定用 low；接口不接受时会去掉它再发一次。
 
 改完点「保存设置」，再打开顶部的**启用 AI** 开关。每个模型旁边的「测试」按钮会真实调用一次，显示耗时或错误信息。
 

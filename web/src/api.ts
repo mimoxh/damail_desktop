@@ -301,7 +301,7 @@ export type Translation = { language: string; subject: string; body: string; htm
 export type UnsubscribeMethod = 'one-click' | 'mailto' | 'link';
 /** fromBody：发件人没提供 List-Unsubscribe 头，退订链接是从正文里找到的 */
 export type UnsubscribeInfo = { method: UnsubscribeMethod; url?: string; fromBody?: boolean; unsubscribed: { status: string; at: string } | null };
-export type UnsubscribeResult = { method: UnsubscribeMethod; status: 'done' | 'unconfirmed' | 'opened'; message: string; url?: string; draftId?: number };
+export type UnsubscribeResult = { method: UnsubscribeMethod; status: 'done' | 'sending' | 'unconfirmed' | 'opened'; message: string; url?: string; draftId?: number };
 export type ContactRow = {
   address: string;
   name: string | null;
@@ -411,7 +411,8 @@ export type McpOAuthClientDoc = {
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 export type DraftStatus = 'draft' | 'pending' | 'queued' | 'sending' | 'sent' | 'failed' | 'rejected';
-export type DraftAttachment = { path: string; filename: string; contentType: string; size: number };
+/** cid：引用原文里的内嵌图片，跟着引用一起发出，不当附件显示 */
+export type DraftAttachment = { path: string; filename: string; contentType: string; size: number; cid?: string };
 
 export type Draft = {
   id: number;
@@ -552,6 +553,7 @@ export type AiSettings = {
   channelId: string;
   model: string;
   effort: AiEffort;
+  openaiEffort: AiEffort | null;
   assistantChannelId: string | null;
   assistantModel: string | null;
   assistantEffort: AiEffort | null;

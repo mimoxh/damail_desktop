@@ -1,4 +1,5 @@
 import { App } from 'antd';
+import { createLiveRefresh, type MailEvent } from '../lib/liveRefresh';
 import { openLiveSession } from '../lib/liveSession';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useEffectEvent, useRef } from 'react';
@@ -112,34 +113,29 @@ export function useLiveEvents(userId: number) {
     const switched = previousDesktop.current !== desktop;
     previousDesktop.current = desktop;
     const release = desktop ? trackForeground(userId) : undefined;
-    let timer: number | undefined;
-    const pending = new Set<string>();
-    const schedule = (...keys: string[]) => {
-      keys.forEach((k) => pending.add(k));
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        for (const k of pending) void qc.invalidateQueries({ queryKey: [k] });
-        pending.clear();
-      }, 600);
-    };
+    const refresh = createLiveRefresh(qc);
+    const schedule = (...keys: string[]) => refresh.schedule(keys);
+    const onMail = (e: Event) =>
+      refresh.schedule(['threads', 'thread', 'accounts', 'folders', 'stats'], (JSON.parse((e as MessageEvent).data) as MailEvent).accountId);
 
     const stop = openLiveSession(userId, desktop, (es, signal, reconnect) => {
       if (switched || reconnect) es.addEventListener('ready', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats', 'drafts', 'draft'));
       es.addEventListener('messages.new', (e) => {
-        schedule('threads', 'thread', 'accounts', 'folders', 'stats');
+        onMail(e);
         onInbox(signal, (e as MessageEvent).data);
       });
       es.addEventListener('ai.budget', (e) => onBudget((e as MessageEvent).data));
-      es.addEventListener('messages.updated', () => schedule('threads', 'thread', 'accounts', 'folders', 'stats'));
+      es.addEventListener('messages.updated', onMail);
       es.addEventListener('account.status', () => schedule('accounts', 'folders'));
       es.addEventListener('followups.updated', () => schedule('threads', 'thread', 'stats'));
       es.addEventListener('drafts.updated', (e) => {
-        schedule('drafts', 'draft', 'stats');
+        // 退订邮件发出、失败或撤销后，订阅页的状态跟着变
+        schedule('drafts', 'draft', 'stats', 'subscriptions');
         // 写信组件据此提示「已发送 / 发送失败」
         window.dispatchEvent(new CustomEvent('damail:draft', { detail: JSON.parse((e as MessageEvent).data) }));
       });
     }, () => {
-      window.clearTimeout(timer);
+      refresh.stop();
       release?.();
       qc.clear();
       window.location.reload();
@@ -147,7 +143,7 @@ export function useLiveEvents(userId: number) {
     return () => {
       stop();
       release?.();
-      window.clearTimeout(timer);
+      refresh.stop();
     };
   }, [qc, desktop, userId]);
 }

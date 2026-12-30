@@ -213,17 +213,21 @@ test('移动和彻底删除：服务器没完成的保留在本地，也不算�
   await assert.rejects(moveMessages(scope, ids, 'trash'), /4/);
   assert.deepEqual(await uids(), [1, 2, 3, 4]);
 
-  // 服务器说成功，但有一封没移走：移走的照常处理
+  // 服务器说成功，但只移走了两封，其余的正被漏报、搜不到：移走的照常处理，其余不动，也不算成功
   move = { uidMap: new Map([[1, 101], [2, 102]]) };
-  left = [4];
-  await assert.rejects(moveMessages(scope, ids, 'trash'), /1/);
-  assert.deepEqual(await uids(), [4]);
+  left = [];
+  await assert.rejects(moveMessages(scope, ids, 'trash'), /2/);
+  assert.deepEqual((await local()).map((m) => [m.id, m.uid]), [[ids[2], 3], [ids[3], 4]]);
 
-  // 服务器不返回新 UID，但确实移走了
+  // 服务器不返回新 UID：还搜得到的没移走，搜不到的算移走，留下恢复记录
   move = {};
+  left = [4];
+  await assert.rejects(moveMessages(scope, ids.slice(2), 'trash'), /1/);
+  assert.deepEqual(await uids(), [4]);
   left = [];
   assert.equal((await moveMessages(scope, [ids[3]!], 'trash')).moved, 1);
   assert.deepEqual(await uids(), []);
+  assert.deepEqual((await stash()).map((r) => [r.uid, r.localId]).sort((a, b) => a[0]! - b[0]!), [[3, ids[2]], [4, ids[3]]]);
 
   const inTrash = async () => (await env.db.query.messages.findMany({ where: eq(env.schema.messages.folderId, trash!.id) })).map((m) => m.id).sort((a, b) => a - b);
   assert.deepEqual(await inTrash(), ids.slice(0, 2));
@@ -232,4 +236,46 @@ test('移动和彻底删除：服务器没完成的保留在本地，也不算�
   del = true;
   assert.equal((await deleteMessages(scope, ids.slice(0, 2))).deleted, 2);
   assert.deepEqual(await inTrash(), []);
+});
+
+test('移动时正被漏报的邮件：核对后移除，重新出现时保留 ID 和标签，不重复提醒', async (t) => {
+  const { encryptSecret } = await import('../src/lib/crypto.js');
+  const { moveMessages } = await import('../src/services/actions.js');
+  const { closeImapWriters } = await import('../src/sync/imap-writer.js');
+  const { accounts, folders, labels, messageLabels } = env.schema;
+  await env.db.update(accounts).set({ secretEnc: encryptSecret('x') }).where(eq(accounts.id, env.accounts.work.id));
+  const [dest] = await env.db.insert(folders).values(['Dest', 'Other'].map((n) => ({ accountId: env.accounts.work.id, path: n, name: n, syncEnabled: true, uidValidity: 9n }))).returning();
+  // 只有服务器当时看得到的邮件才会真的移走
+  const proto = ImapFlow.prototype as any;
+  t.mock.method(proto, 'connect', async function (this: any) { this.usable = true; });
+  t.mock.method(proto, 'getMailboxLock', async function (this: any, path: string) { this.mailbox = { path, uidValidity: 1n }; return { release() {} }; });
+  t.mock.method(proto, 'messageMove', async (part: number[]) => {
+    const moved = visible().filter((m) => part.includes(m.uid)).map((m) => m.uid);
+    server = server.filter((m) => !moved.includes(m.uid));
+    return moved.length ? { uidMap: new Map(moved.map((u) => [u, u + 100])) } : {};
+  });
+  t.mock.method(proto, 'search', async (q: { uid: string }) => visible().map((m) => m.uid).filter((u) => q.uid.split(',').includes(String(u))));
+  t.mock.method(proto, 'logout', async () => {});
+  t.after(closeImapWriters);
+  await sync();
+  const before = await local();
+  const [label] = await env.db.insert(labels).values({ i18n: { zh: { name: 'c', description: '' }, en: { name: 'c', description: '' } } as never, color: 'red', source: 'manual' }).returning();
+  await env.db.insert(messageLabels).values([2, 3].map((uid) => ({ messageId: before.find((m) => m.uid === uid)!.id, labelId: label!.id, source: 'manual' as const })));
+  await env.db.delete(env.schema.jobs);
+  const seen = alerts(t);
+
+  hidden = new Set([2, 3, 4]);
+  await assert.rejects(moveMessages(scope, before.slice(0, 3).map((m) => m.id), { folderId: dest!.id }), /2/);
+  assert.deepEqual(await uids(), [2, 3, 4]);
+  // 全部被漏报时服务器一个新 UID 都不返回，和不支持 UIDPLUS 的服务器分不出来：算移走，但要能恢复
+  assert.equal((await moveMessages(scope, [before[3]!.id], { folderId: dest!.id })).moved, 1);
+  await sync();
+  assert.deepEqual(await uids(), []);
+
+  hidden.clear();
+  await sync();
+  assert.deepEqual((await local()).map((m) => [m.id, m.uid]), before.slice(1).map((m) => [m.id, m.uid]));
+  const kept = await env.db.query.messageLabels.findMany({ where: eq(messageLabels.labelId, label!.id) });
+  assert.deepEqual(kept.map((l) => l.messageId).sort((a, b) => a - b), [before[1]!.id, before[2]!.id]);
+  assert.deepEqual([seen, await jobs(), await stash()], [[], [], []]);
 });

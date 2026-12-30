@@ -47,6 +47,8 @@ import { folderLabel, formatAddress, formatSize, fromNow, fullDate, shortDate } 
 import { FileIcon } from '../lib/fileIcon';
 import { createPref } from '../lib/pref';
 import { cacheResolvedThread, readerKey } from '../lib/readerCache';
+import { readerQuery } from '../lib/readerQuery';
+import { keepUnread, newThreadOpen, stepThreadOpen } from '../lib/threadOpen';
 import { orderMessages, type ThreadOrder } from '../lib/threadOrder';
 import { useFolders } from '../hooks/data';
 import { useIsCoarsePointer, useIsCompact, useIsMobile } from '../hooks/viewport';
@@ -485,15 +487,7 @@ export function ThreadView({
   const qc = useQueryClient();
   const compose = useCompose();
   const isMobile = useIsMobile();
-  const query = useQuery({
-    queryKey: readerKey(threadId, messageId),
-    queryFn: async (): Promise<Thread> => {
-      if (!messageId) return api<Thread>(`/api/v1/threads/${encodeURIComponent(threadId)}`);
-      // 逐封阅读只请求所选邮件，自动已读、删除、星标都只作用于这一封。
-      const m = await api<MessageDetail>(`/api/v1/messages/${messageId}`);
-      return { threadId: m.threadId, subject: m.subject, messages: [m] };
-    },
-  });
+  const query = useQuery(readerQuery(threadId, messageId));
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [acting, setActing] = useState<string | null>(null);
   const order = orderPref.use();
@@ -509,24 +503,26 @@ export function ThreadView({
     onResolveThread(aliasTarget.threadId);
   }, [aliasTarget, query.isFetching, query.dataUpdatedAt, qc, messageId, onResolveThread]);
 
-  // 打开会话时把未读邮件标为已读（每个会话只自动标一次，之后手动标未读不会被立刻改回）
-  const markedRead = useRef(false);
+  // 打开会话时展开最后一封和未读，并把未读标为已读（只做一次，之后收起、手动标未读都不会被改回；见 threadOpen.ts）
+  const opening = useRef(newThreadOpen());
   useEffect(() => {
-    const unread = (query.data?.messages ?? []).filter((m) => !m.seen).map((m) => m.id);
-    if (markedRead.current || !query.data || aliasTarget) return;
-    markedRead.current = true;
-    const copies = merged ? (query.data.copyThreadIds ?? []) : [];
-    if (!unread.length && !copies.length) return;
-    Promise.all([unread.length && batchAction(unread, 'read'), copies.length && threadBatchAction(copies, 'read')])
+    if (!query.data || aliasTarget) return;
+    const { state, expand, read, first } = stepThreadOpen(opening.current, query.data.messages, query.fetchStatus);
+    opening.current = state;
+    if (expand.length) setExpanded((prev) => new Set([...prev, ...expand]));
+    const copies = merged && first ? (query.data.copyThreadIds ?? []) : [];
+    if (!read?.length && !copies.length) return;
+    Promise.all([read?.length && batchAction(read, 'read'), copies.length && threadBatchAction(copies, 'read')])
       .then(() => qc.invalidateQueries({ queryKey: ['threads'] }))
       .catch((e: Error) => message.warning(t.reader.markReadFailed(e.message)));
-  }, [query.data, qc, message, merged, aliasTarget]);
+  }, [query.data, query.fetchStatus, qc, message, merged, aliasTarget]);
 
   // done：成功后提示并离开这个会话（onDone）；返回是否成功
   const act = async (action: BatchAction, ids: number[], done?: string) => {
     const copies = merged && COPY_ACTIONS.has(action) ? (query.data?.copyThreadIds ?? []) : [];
     // 合并视图里本会话可能没有要改的邮件（比如只有另一个邮箱的副本带星标），这时只作用到副本
     if (!ids.length && !copies.length) return false;
+    if (action === 'unread') opening.current = keepUnread(opening.current, ids);
     setActing(action);
     try {
       const [res] = await Promise.all([ids.length ? batchAction(ids, action) : null, copies.length && threadBatchAction(copies, action as ThreadBatchAction)]);
@@ -567,12 +563,12 @@ export function ThreadView({
     }
   };
 
-  // 默认展开最后一封和所有未读
+  // 展开着的邮件都不在了（删除、移走）时，改为展开剩下的最后一封和未读
   useEffect(() => {
     const msgs = query.data?.messages ?? [];
     if (!msgs.length) return;
     setExpanded((prev) => {
-      if (prev.size && msgs.some((m) => prev.has(m.id))) return prev;
+      if (!prev.size || msgs.some((m) => prev.has(m.id))) return prev;
       return new Set([msgs[msgs.length - 1]!.id, ...msgs.filter((m) => !m.seen).map((m) => m.id)]);
     });
   }, [query.data]);

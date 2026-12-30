@@ -19,7 +19,8 @@ damail msg search -- '-newsletter'
 | `label:"Team mail"`、`-label:work` | 标签匹配任一已配置语言的名称，忽略大小写 |
 | `category:work`、`priority:high`、`is:needs-reply`、`has:code` | 按已有 AI 分析筛选。分类键见 `damail api /api/v1/categories` |
 | `is:risky`、`is:suspicious`、`is:dangerous`、`-is:risky` | 按当前安全检测结果筛选 |
+| `-from:`、`-to:`、`-subject:`、`-account:`、`-folder:`、`-category:`、`-priority:` | 排除符合条件的邮件。没有发件人或 AI 分析结果的邮件会保留。`-after:X` 是 X 以前，`-before:X` 是 X 及以后 |
 
-普通搜索覆盖已同步的文件夹，通常排除垃圾箱和垃圾邮件。可用 `folder:trash` 或 `folder:junk` 明确指定。只搜验证码分类时会包含垃圾邮件。`--account <id>` 和 `--folder <id>` 接受数字 id，可用 `damail api /api/v1/accounts` 和 `damail api /api/v1/folders` 查找。
+普通搜索覆盖已同步的文件夹，通常排除垃圾箱和垃圾邮件。可用 `folder:trash` 或 `folder:junk` 明确指定，`-folder:` 不改变这个默认范围。只搜验证码分类时会包含垃圾邮件。`--account <id>` 和 `--folder <id>` 接受数字 id，可用 `damail api /api/v1/accounts` 和 `damail api /api/v1/folders` 查找。
 
 `--dedupe` 在过滤后按 Message-ID、发件地址和主题合并，`copies` 只列其余可见副本。需要每个文件夹的单独记录时省略此选项。`--include attachments,text` 读取缓存的附件元数据和纯文本。普通页最多 200 条，带正文时最多 50 条。游标续读时保留原有查询和选项。

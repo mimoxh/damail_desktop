@@ -1,5 +1,5 @@
 import { and, eq, lt, sql } from 'drizzle-orm';
-import { db } from '../db/index.js';
+import { db, isConnectionLost } from '../db/index.js';
 import { jobs } from '../db/schema.js';
 import { L } from '../i18n/index.js';
 import { errorMessage } from '../lib/db-errors.js';
@@ -49,35 +49,47 @@ export function wakeJobs() {
   if (timer) void tick();
 }
 
-async function runOne(job: typeof jobs.$inferSelect) {
+type Job = typeof jobs.$inferSelect;
+type Outcome = Partial<Job> & { status: 'done' | 'failed' | 'queued' };
+
+/** 数据库断开时没写进去的任务结果，恢复后由 tick 补写，不重跑任务 */
+const unwritten = new Map<number, () => Promise<void>>();
+
+/** 写任务结果，不抛错。只改这次领取的任务：状态和领取次数对不上，说明已经写过或又被领走了 */
+async function settle(job: Job, outcome: Outcome): Promise<void> {
+  const write = async () => {
+    await db
+      .update(jobs)
+      .set(outcome)
+      .where(and(eq(jobs.id, job.id), eq(jobs.status, 'running'), eq(jobs.attempts, job.attempts)));
+    unwritten.delete(job.id);
+  };
+  try {
+    await write();
+  } catch (err) {
+    console.warn(`[jobs] ${job.type}#${job.id} 写任务结果失败：${errorMessage(err)}`);
+    // 结果本身存不进去（例如含非法字符），重试也没用
+    if (outcome.status !== 'failed' && !isConnectionLost(err)) return settle(job, { status: 'failed', error: errorMessage(err), finishedAt: new Date() });
+    unwritten.set(job.id, write);
+  }
+}
+
+async function runOne(job: Job): Promise<Outcome> {
   const handler = handlers.get(job.type);
   try {
     if (!handler) throw new Error(L(`未知任务类型 ${job.type}`, `Unknown job type ${job.type}`));
     const result = await handler.run(job.payload, { attempt: job.attempts, lastAttempt: job.attempts >= handler.maxAttempts });
-    await db
-      .update(jobs)
-      .set({ status: 'done', result: result ?? null, error: null, finishedAt: new Date() })
-      .where(eq(jobs.id, job.id));
+    return { status: 'done', result: result ?? null, error: null, finishedAt: new Date() };
   } catch (err) {
     const message = errorMessage(err);
-    if (err instanceof DeferredError) {
-      // 推迟后重新排队，领取时加上的那次尝试退回去；加一点随机，避免同时堆回来
-      await db
-        .update(jobs)
-        .set({ status: 'queued', error: message, attempts: sql`${jobs.attempts} - 1`, runAt: new Date(Date.now() + err.delayMs + Math.random() * 10_000) })
-        .where(eq(jobs.id, job.id));
-      return;
-    }
-    const retry = err instanceof RetryableError && job.attempts < (handler?.maxAttempts ?? 1);
-    await db
-      .update(jobs)
-      .set(
-        retry
-          ? { status: 'queued', error: message, runAt: new Date(Date.now() + 30_000 * 2 ** (job.attempts - 1)) }
-          : { status: 'failed', error: message, finishedAt: new Date() },
-      )
-      .where(eq(jobs.id, job.id));
-    if (!retry) console.warn(`[jobs] ${job.type}#${job.id} 失败：${message}`);
+    // 推迟后重新排队，领取时加上的那次尝试退回去；加一点随机，避免同时堆回来
+    if (err instanceof DeferredError)
+      return { status: 'queued', error: message, attempts: job.attempts - 1, runAt: new Date(Date.now() + err.delayMs + Math.random() * 10_000) };
+    // 执行到一半数据库断开也可以重试
+    if ((err instanceof RetryableError || isConnectionLost(err)) && job.attempts < (handler?.maxAttempts ?? 1))
+      return { status: 'queued', error: message, runAt: new Date(Date.now() + 30_000 * 2 ** (job.attempts - 1)) };
+    console.warn(`[jobs] ${job.type}#${job.id} 失败：${message}`);
+    return { status: 'failed', error: message, finishedAt: new Date() };
   }
 }
 
@@ -85,22 +97,35 @@ async function claim(slow: boolean, limit: number) {
   if (limit <= 0) return [];
   const types = sql`${sql.param(SLOW_TYPES)}::text[]`;
   const match = slow ? sql`type = ANY(${types})` : sql`type <> ALL(${types})`;
-  return db
-    .update(jobs)
-    .set({ status: 'running', attempts: sql`${jobs.attempts} + 1` })
-    .where(
-      sql`${jobs.id} IN (SELECT id FROM jobs WHERE status = 'queued' AND run_at <= now() AND ${match} ORDER BY run_at, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)`,
-    )
-    .returning()
-    .catch((err) => (console.warn('[jobs] 领取任务失败', err), []));
+  let claimed: Job[] = [];
+  try {
+    // 放在事务里：提交前就知道领了哪些，提交时断线才能把它们放回去
+    await db.transaction(async (tx) => {
+      claimed = await tx
+        .update(jobs)
+        .set({ status: 'running', attempts: sql`${jobs.attempts} + 1` })
+        .where(
+          sql`${jobs.id} IN (SELECT id FROM jobs WHERE status = 'queued' AND run_at <= now() AND ${match} ORDER BY run_at, id LIMIT ${limit} FOR UPDATE SKIP LOCKED)`,
+        )
+        .returning();
+    });
+    return claimed;
+  } catch (err) {
+    console.warn('[jobs] 领取任务失败：', errorMessage(err));
+    // 可能其实已经提交，没人执行就会一直停在 running
+    for (const job of claimed) await settle(job, { status: 'queued', attempts: job.attempts - 1 });
+    return [];
+  }
 }
 
-function launch(job: typeof jobs.$inferSelect) {
+function launch(job: Job) {
+  // 能领到说明之前的结果其实写进去了，不能再补写
+  unwritten.delete(job.id);
   const slow = SLOW_TYPES.includes(job.type);
   running++;
   if (slow) runningSlow++;
   void runOne(job)
-    .catch((err) => console.warn('[jobs] 写任务结果失败', errorMessage(err)))
+    .then((outcome) => settle(job, outcome))
     .finally(() => {
       running--;
       if (slow) runningSlow--;
@@ -117,6 +142,7 @@ async function tick() {
   }
   claiming = true;
   try {
+    for (const write of [...unwritten.values()]) await write().catch(() => {}); // 还连不上，下次再试
     do {
       woken = false;
       if (running >= CONCURRENCY) break;

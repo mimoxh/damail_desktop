@@ -13,6 +13,7 @@ const zh = {
   unsubscribe: '退订',
   status: {
     done: { text: '已退订', hint: '' },
+    sending: { text: '退订邮件待发送', hint: '发出后才算退订，发出前可以在「草稿与待发」里撤销' },
     unconfirmed: { text: '已请求退订', hint: '对方没有及时响应，退订可能已经生效' },
     opened: { text: '已打开退订网页', hint: '是否退订成功以网页上的结果为准' },
   } as Record<string, { text: string; hint: string }>,
@@ -47,6 +48,7 @@ const en: typeof zh = {
   unsubscribe: 'Unsubscribe',
   status: {
     done: { text: 'Unsubscribed', hint: '' },
+    sending: { text: 'Unsubscribe email pending', hint: 'You are unsubscribed once it goes out; you can undo it from Drafts before then' },
     unconfirmed: { text: 'Unsubscribe requested', hint: "The sender didn't respond in time; it may still have worked" },
     opened: { text: 'Unsubscribe page opened', hint: 'Whether it worked depends on what the page said' },
   },

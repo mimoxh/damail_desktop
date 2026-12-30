@@ -90,7 +90,7 @@ export function RulesPage() {
     queryKey: ['channel-list'],
     queryFn: () => api<{ id: number; name: string; type: string; enabled: boolean }[]>('/api/v1/channels'),
   });
-  const ai = useQuery({ queryKey: ['ai-settings'], queryFn: () => api<{ enabled: boolean; hasApiKey: boolean }>('/api/admin/ai') });
+  const ai = useQuery({ queryKey: ['ai-settings'], queryFn: () => api<{ enabled: boolean; channelReady: boolean }>('/api/admin/ai') });
   const [editing, setEditing] = useState<Rule | 'new' | null>(null);
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['rules'] });
@@ -137,7 +137,7 @@ export function RulesPage() {
         </Button>
       </Flex>
 
-      {usesAi && ai.data && !(ai.data.enabled && ai.data.hasApiKey) && (
+      {usesAi && ai.data && !(ai.data.enabled && ai.data.channelReady) && (
         <Alert
           type="warning"
           showIcon

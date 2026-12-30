@@ -11,12 +11,13 @@ import { db } from '../db/index.js';
 import { accounts, mcpAuthorizations, users } from '../db/schema.js';
 import { audit } from '../lib/audit.js';
 import { verifyPassword } from '../lib/crypto.js';
+import { attemptKeys, attemptSucceeded, tryBeginAttempt } from '../lib/login-limit.js';
 import { accountOrder } from '../services/account-order.js';
 import { delegateToProvider, getOAuthProvider, isConfiguredResource, OAUTH_ROUTES } from './provider.js';
 import { consentPage, errorPage, loginPage, PAGE_CSP, type ClientInfo } from './pages.js';
 import { protectedResourceMetadata, resourceMetadataUrl } from './resource.js';
 import { BASE_SCOPES, isOAuthScope, parseScopeParam, RESOURCE_SCOPES } from './scopes.js';
-import { L } from '../i18n/index.js';
+import { L, t } from '../i18n/index.js';
 
 type NodeBindings = { incoming: IncomingMessage; outgoing: ServerResponse };
 type Env = AppEnv & { Bindings: NodeBindings };
@@ -47,18 +48,8 @@ function limited(c: C, bucket: string, max: number, windowMs: number) {
   b.count += 1;
   return b.count > max;
 }
-function loginFailed(c: C) {
-  const key = `login-fail:${clientIp(c)}`;
-  const now = Date.now();
-  const b = buckets.get(key);
-  buckets.set(key, b && b.until > now ? { count: b.count + 1, until: b.until } : { count: 1, until: now + 10 * 60_000 });
-}
-function loginBlocked(c: C) {
-  const b = buckets.get(`login-fail:${clientIp(c)}`);
-  return Boolean(b && b.until > Date.now() && b.count >= 10);
-}
 
-function html(c: C, body: string, status: 200 | 400 | 403 | 404 | 429 = 200) {
+function html(c: C, body: string, status: 200 | 400 | 401 | 403 | 404 | 429 = 200) {
   c.header('Content-Security-Policy', PAGE_CSP);
   c.header('Cache-Control', 'no-store');
   c.header('Referrer-Policy', 'no-referrer');
@@ -130,15 +121,15 @@ const inFlight = new Set<string>();
 
 type Keep = { scopes: string[]; mailboxes: 'all' | 'selected'; accounts: number[] };
 
-async function renderInteraction(p: Provider, c: C, details: Details, error?: string, username?: string, keep?: Keep) {
+async function renderInteraction(p: Provider, c: C, details: Details, error?: string, username?: string, keep?: Keep, status: 200 | 401 | 429 = 200) {
   const client = await clientInfo(p, String(details.params.client_id));
   const csrf = newCsrf(c);
   const uid = await readSession(c);
   const user = uid ? await db.query.users.findFirst({ where: eq(users.id, uid), columns: { id: true, username: true } }) : undefined;
-  if (!user) return html(c, loginPage({ uid: details.uid, csrf, client, error, username }));
+  if (!user) return html(c, loginPage({ uid: details.uid, csrf, client, error, username }), status);
   const { scopes } = requestedScopes(details);
   const mailboxes = await db.select({ id: accounts.id, name: accounts.name, email: accounts.email }).from(accounts).orderBy(...accountOrder(user.id));
-  return html(c, consentPage({ uid: details.uid, csrf, client, username: user.username, scopes, mailboxes, error, keep }));
+  return html(c, consentPage({ uid: details.uid, csrf, client, username: user.username, scopes, mailboxes, error, keep }), status);
 }
 
 const expired = (c: C) => html(c, errorPage(L('授权请求已失效', 'Authorization request expired'), L('授权请求已过期或已经处理过，请回到发起授权的应用重新连接。', 'The authorization request has expired or was already handled. Go back to the app that started it and reconnect.')), 400);
@@ -222,18 +213,24 @@ export const oauthRoutes = new Hono<Env>()
     if (!csrfOk(c, form)) return html(c, errorPage(L('请求无效', 'Invalid request'), L('页面已过期，请返回重新打开授权页面。', 'This page has expired. Go back and open the authorization page again.')), 403);
     const details = await loadInteraction(p, c);
     if (!details) return expired(c);
-    if (loginBlocked(c)) return renderInteraction(p, c, details, L('尝试次数过多，请 10 分钟后再试', 'Too many attempts. Try again in 10 minutes'));
     const username = typeof form.username === 'string' ? form.username.trim().slice(0, 64) : '';
     const password = typeof form.password === 'string' ? form.password.slice(0, 200) : '';
     const user = username ? await db.query.users.findFirst({ where: eq(users.username, username) }) : undefined;
+    // 和 /api/auth/login 共用计数：先同步计数再校验密码，换入口、换 IP、并发都绕不过按账号的上限
+    const keys = attemptKeys(c, user ? { userId: user.id } : { username });
+    if (!tryBeginAttempt(keys)) {
+      audit('anonymous', 'auth.login_blocked', { detail: { username } });
+      return renderInteraction(p, c, details, t().common.auth.tooManyAttempts, username, undefined, 429);
+    }
+    const wrong = () => renderInteraction(p, c, details, t().common.auth.wrongCredentials, username, undefined, 401);
     if (!user || !password || !(await verifyPassword(password, user.passwordHash))) {
-      loginFailed(c);
-      return renderInteraction(p, c, details, L('用户名或密码错误', 'Incorrect username or password'), username);
+      audit('anonymous', 'auth.login_failed', { detail: { username } });
+      return wrong();
     }
-    if (!(await issueSession(c, user))) {
-      loginFailed(c);
-      return renderInteraction(p, c, details, L('用户名或密码错误', 'Incorrect username or password'), username);
-    }
+    attemptSucceeded(keys);
+    // 校验期间密码被改了：校验过的是旧密码，不签发
+    if (!(await issueSession(c, user))) return wrong();
+    audit(`user:${user.id}`, 'auth.login');
     return c.redirect(`${INTERACTION_PATH}/${details.uid}`, 303);
   })
   .post(`${INTERACTION_PATH}/:uid/switch`, async (c) => {

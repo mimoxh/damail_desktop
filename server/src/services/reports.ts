@@ -8,6 +8,7 @@ import { isIgnoredSql } from './contacts.js';
 import { currentLocale, intlLocale, L, t } from '../i18n/index.js';
 import { prompt } from './catalog.js';
 import { appUrl, emitEvent } from './notify.js';
+import { riskCondSql, securityMode } from './security.js';
 import { errorMessage, loggableError } from '../lib/db-errors.js';
 
 /**
@@ -192,24 +193,27 @@ export async function collectReportData(start: Date, until: Date, prevStart: Dat
     FROM recv WHERE from_address IS NOT NULL
     GROUP BY lower(from_address) ORDER BY count(*) DESC, max(date) DESC LIMIT 8`);
 
+  // 判定为危险的邮件不列进重要、待回复和账单，和邮件列表一致；这几项还会写进 AI 摘要和推送
+  const notDangerous = sql`NOT coalesce(${riskCondSql(await securityMode(), 'dangerous', sql`recv.id`, sql`i.phishing`)}, false)`;
+
   const important = await rows<ItemRow>(sql`
     WITH ${recv}
     SELECT recv.*, i.summary FROM recv JOIN message_insights i ON i.message_id = recv.id
-    WHERE i.priority = 'high' AND i.category NOT IN ('verification', 'spam', 'marketing')
+    WHERE i.priority = 'high' AND i.category NOT IN ('verification', 'spam', 'marketing') AND ${notDangerous}
     ORDER BY recv.date DESC LIMIT 10`);
 
   // 待回复：周期内收到、AI 判断需要回复、未被标记为无需回复、还没回复、仍在收件箱
   const needsReply = await rows<ItemRow>(sql`
     WITH ${recv}
     SELECT recv.*, i.summary FROM recv JOIN message_insights i ON i.message_id = recv.id
-    WHERE i.needs_reply AND i.reply_dismissed_at IS NULL AND NOT recv.answered AND recv.in_inbox
+    WHERE i.needs_reply AND i.reply_dismissed_at IS NULL AND NOT recv.answered AND recv.in_inbox AND ${notDangerous}
     ORDER BY recv.date DESC LIMIT 10`);
 
   const bills = await rows<ItemRow & { amounts: Array<{ value: number; currency: string; label: string }> | null; due_date: string | null }>(sql`
     WITH ${recv}
     SELECT recv.*, i.summary, i.extracted->'amounts' AS amounts, i.extracted->>'dueDate' AS due_date
     FROM recv JOIN message_insights i ON i.message_id = recv.id
-    WHERE i.category = 'finance' AND (i.extracted->>'dueDate' IS NOT NULL OR jsonb_array_length(coalesce(i.extracted->'amounts', '[]'::jsonb)) > 0)
+    WHERE i.category = 'finance' AND (i.extracted->>'dueDate' IS NOT NULL OR jsonb_array_length(coalesce(i.extracted->'amounts', '[]'::jsonb)) > 0) AND ${notDangerous}
     ORDER BY (i.extracted->>'dueDate') NULLS LAST, recv.date DESC LIMIT 8`);
 
   const [unread] = await rows<{ n: string }>(sql`
@@ -385,32 +389,67 @@ export async function latestReport(kind: ReportKind) {
   return db.query.reports.findFirst({ where: eq(reports.kind, kind), orderBy: desc(reports.periodStart) });
 }
 
+// 每种报告删除过的最近一期（周期开始时间），定时任务不再补这一期
+const DELETED_KEY = 'reports.deleted';
+
 export async function deleteReport(id: number) {
-  await db.delete(reports).where(eq(reports.id, id));
+  const s = await getReportSettings();
+  await db.transaction(async (tx) => {
+    const [r] = await tx.delete(reports).where(eq(reports.id, id)).returning();
+    if (!r) return;
+    const now = new Date();
+    const start = r.periodStart.toISOString();
+    // 周期没过完时生成的（「截至 15:00」）只有一部分数据，删掉后到点仍要出完整的；已经过了点再删就不补了
+    const complete = new Date(r.data.until) >= r.periodEnd;
+    const due = duePeriods(s, now).some((d) => d.kind === r.kind && periodOf(d.kind, d.anchor).start.getTime() === r.periodStart.getTime());
+    if (!complete && !due) return;
+    await tx
+      .insert(settings)
+      .values({ key: DELETED_KEY, value: { [r.kind]: start } })
+      .onConflictDoUpdate({
+        target: settings.key,
+        // 之后再删更早的报告时保留较新的那期；ISO 时间可以直接按文本比较
+        set: {
+          value: sql`${settings.value} || jsonb_build_object(${r.kind}::text, greatest(${settings.value}->>${r.kind}::text, ${start}::text))`,
+          updatedAt: now,
+        },
+      });
+  });
+}
+
+async function deletedByUser(kind: ReportKind, start: Date) {
+  const row = await db.query.settings.findFirst({ where: eq(settings.key, DELETED_KEY) });
+  return row?.value[kind] === start.toISOString();
 }
 
 // ---- 定时 ----
 
 let timer: NodeJS.Timeout | null = null;
 
-/** 每分钟检查一次：到了设定的时刻、上一个周期还没有报告，就生成并推送。停机期间错过的只补最近一期 */
-async function checkSchedule() {
-  const s = await getReportSettings();
-  const hasAccounts = await db.execute(sql`SELECT 1 FROM accounts LIMIT 1`);
-  if (!hasAccounts.rows.length) return;
-  const now = new Date();
+/** 此刻应该已经有报告的周期 */
+function duePeriods(s: ReportSettings, now: Date) {
   const due: Array<{ kind: ReportKind; anchor: Date }> = [];
   if (s.daily.enabled && now.getHours() >= s.daily.hour) due.push({ kind: 'daily', anchor: addDays(startOfDay(now), -1) });
   // 周报在周一的设定时刻生成；周一没开机的话，本周内开机时补上
   const weekStart = startOfWeek(now);
   if (s.weekly.enabled && (now.getTime() - weekStart.getTime() >= DAY || now.getHours() >= s.weekly.hour))
     due.push({ kind: 'weekly', anchor: addDays(weekStart, -7) });
-  for (const { kind, anchor } of due) {
+  return due;
+}
+
+/** 每分钟检查一次：到了设定的时刻、上一个周期还没有报告，就生成并推送。停机期间错过的只补最近一期，用户删掉的不再补 */
+export async function checkSchedule(now = new Date()) {
+  const s = await getReportSettings();
+  const hasAccounts = await db.execute(sql`SELECT 1 FROM accounts LIMIT 1`);
+  if (!hasAccounts.rows.length) return;
+  for (const { kind, anchor } of duePeriods(s, now)) {
+    const { start } = periodOf(kind, anchor);
     const exists = await db.query.reports.findFirst({
-      where: and(eq(reports.kind, kind), eq(reports.periodStart, periodOf(kind, anchor).start)),
+      where: and(eq(reports.kind, kind), eq(reports.periodStart, start)),
       columns: { id: true },
     });
-    if (exists) continue;
+    // 先查报告再查删除记录：两者在同一个事务里改，中间被删也能看到记录
+    if (exists || (await deletedByUser(kind, start))) continue;
     try {
       const r = await generateReport(kind, anchor, { notify: true });
       console.log(`[reports] 已生成 ${r.title}`);

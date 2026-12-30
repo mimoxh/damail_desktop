@@ -1,7 +1,7 @@
-import { and, desc, eq, inArray, isNull, notInArray, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import { config, pollIntervalMsOf } from '../config.js';
 import { db } from '../db/index.js';
-import { accounts, folders, messages, type Account, type Folder } from '../db/schema.js';
+import { accounts, folders, messages, type Account, type Folder, type Message } from '../db/schema.js';
 import { bus, newMessagesEvent } from '../lib/events.js';
 import { readAhead } from '../lib/read-ahead.js';
 import { readCapped } from '../lib/read-capped.js';
@@ -10,6 +10,7 @@ import { isReauthRequired } from '../services/oauth.js';
 import { proxyUrlById } from '../services/proxy.js';
 import { isRecentMessage, onNewMessage } from '../services/pipeline.js';
 import { movedSince, moveMark } from '../lib/moving.js';
+import { retryUntilDone } from './retry.js';
 import { describeGraphError, graphBatch, graphFetch, graphJson, GraphError } from './graph.js';
 import { arrivalPolicy, autoSyncFolders, type SyncPhase, newFolderSync, nextUid, StatusReporter } from './status.js';
 import { errorMessage, isMessageDataError } from '../lib/db-errors.js';
@@ -38,7 +39,8 @@ const rank: Record<SyncKind, number> = { none: 0, inbox: 1, all: 2 };
 
 type GraphFolder = { id: string; displayName: string; childFolderCount: number; totalItemCount: number };
 type Page<T> = { value: T[]; '@odata.nextLink'?: string; '@odata.deltaLink'?: string };
-type DeltaItem = { id: string; '@removed'?: { reason: string }; isRead?: boolean; flag?: { flagStatus?: string }; receivedDateTime?: string };
+/** 增量结果可能只带变化了的属性，缺少的字段表示没有变化，不是「未读」「未加星」 */
+type DeltaItem = { id: string; '@removed'?: { reason: string }; isRead?: boolean | null; flag?: { flagStatus?: string } | null; receivedDateTime?: string };
 
 const FOLDER_FIELDS = '$select=id,displayName,childFolderCount,totalItemCount&$top=100';
 
@@ -48,18 +50,21 @@ function dedupe(items: DeltaItem[]) {
   for (const item of items) {
     const prev = byId.get(item.id);
     byId.delete(item.id);
-    byId.set(item.id, prev && !prev['@removed'] && !item['@removed'] ? { ...prev, ...item } : item);
+    const merge = prev && !prev['@removed'] && !item['@removed'];
+    byId.set(item.id, merge ? { ...prev, ...item, isRead: item.isRead ?? prev.isRead, flag: item.flag?.flagStatus ? item.flag : prev.flag } : item);
   }
   return [...byId.values()];
 }
 
-/** Graph 的已读、旗标对应到 IMAP 标记，本地数据结构和 IMAP 账户一致 */
-function graphFlags(item: DeltaItem, answered = false) {
+/** Graph 的已读、旗标对应到 IMAP 标记，本地数据结构和 IMAP 账户一致；没返回的沿用本地的值 */
+function graphFlags(item: DeltaItem, local?: Pick<Message, 'seen' | 'flagged' | 'answered'>) {
+  const seen = item.isRead ?? local?.seen ?? false;
+  const flagged = item.flag?.flagStatus ? item.flag.flagStatus === 'flagged' : (local?.flagged ?? false);
   const flags: string[] = [];
-  if (item.isRead) flags.push('\\Seen');
-  if (item.flag?.flagStatus === 'flagged') flags.push('\\Flagged');
-  if (answered) flags.push('\\Answered');
-  return flags;
+  if (seen) flags.push('\\Seen');
+  if (flagged) flags.push('\\Flagged');
+  if (local?.answered) flags.push('\\Answered');
+  return { flags, seen, flagged };
 }
 
 /**
@@ -83,7 +88,7 @@ export class GraphWorker {
   }
 
   start() {
-    void this.begin();
+    void retryUntilDone(this.accountId, this.abort.signal, () => this.begin());
   }
 
   async stop() {
@@ -137,8 +142,9 @@ export class GraphWorker {
         const message = describeGraphError(err);
         if (message !== this.lastError) console.warn(`[sync:${this.accountId}] 同步失败: ${message}`);
         this.lastError = message;
-        if (!this.abort.signal.aborted) await this.status.set('error', message);
-        if (isReauthRequired(err)) {
+        const saved = this.abort.signal.aborted || (await this.status.fail(message));
+        // 状态没写进数据库时不停：下次轮询再试，否则界面上看不到原因
+        if (isReauthRequired(err) && saved) {
           // 授权已彻底失效，停止轮询等待重新授权（重新授权会调用 restartAccount 重建 worker）
           this.running = false;
           this.pending = 'none';
@@ -175,9 +181,13 @@ export class GraphWorker {
       names.map((n) => ({ method: 'GET', url: `/me/mailFolders/${n}?$select=id` })),
     );
     const specialById = new Map<string, string>();
-    known.forEach((r, i) => {
-      const id = (r.body as { id?: string } | undefined)?.id;
-      if (r.ok && id) specialById.set(id, WELL_KNOWN[names[i]!]!);
+    /** 这次没查出来是哪个文件夹的用途；404 是确实没有这个文件夹 */
+    const unknown = new Set<string>();
+    names.forEach((n, i) => {
+      const r = known[i];
+      const id = (r?.body as { id?: string } | undefined)?.id;
+      if (r?.ok && id) specialById.set(id, WELL_KNOWN[n]!);
+      else if (r?.status !== 404) unknown.add(WELL_KNOWN[n]!);
     });
 
     const listed: Array<GraphFolder & { path: string }> = [];
@@ -195,27 +205,60 @@ export class GraphWorker {
     await walk(`/me/mailFolders?${FOLDER_FIELDS}`, '');
 
     const auto = await autoSyncFolders(this.accountId);
-    for (const f of listed) {
-      const specialUse = specialById.get(f.id) ?? null;
-      const fields = { path: f.path, name: f.displayName, delimiter: '/', specialUse, remoteId: f.id, totalCount: f.totalItemCount };
-      // 按 Graph 的文件夹 ID 对应，改名后仍是同一个文件夹
-      const byId = await db
-        .update(folders)
-        .set(fields)
-        .where(and(eq(folders.accountId, this.accountId), eq(folders.remoteId, f.id)))
-        .returning({ id: folders.id });
-      if (byId.length) continue;
-      await db
-        .insert(folders)
-        .values({ accountId: this.accountId, ...fields, ...newFolderSync('graph', { path: f.path, specialUse }, auto) })
-        .onConflictDoUpdate({ target: [folders.accountId, folders.path], set: { ...fields, deltaLink: null } });
-    }
-    // 服务器上已不存在的文件夹，以及改走 Graph 之前 IMAP 留下的文件夹
-    const ids = listed.map((f) => f.id);
-    await db
-      .delete(folders)
-      .where(and(eq(folders.accountId, this.accountId), or(isNull(folders.remoteId), ids.length ? notInArray(folders.remoteId, ids) : undefined)));
+    await this.saveFolders(listed, specialById, unknown, auto);
     return db.query.folders.findMany({ where: eq(folders.accountId, this.accountId) });
+  }
+
+  /**
+   * 把服务器的文件夹列表写进数据库。按 Graph 的文件夹 ID 对应，改名后仍是同一个文件夹，保留邮件、设置和规则。
+   * 路径有唯一索引，改名、互换名字、删掉后名字被别的文件夹用了，都会互相占用，所以在一个事务里先删除、再挪开、最后写入
+   */
+  private async saveFolders(listed: Array<GraphFolder & { path: string }>, specialById: Map<string, string>, unknown: Set<string>, auto: boolean) {
+    // 名字里可以有「/」，不同的文件夹可能拼出一样的路径；读取列表期间改名，同一个文件夹也可能出现两次
+    const byPath = new Map<string, GraphFolder>();
+    for (const f of new Map(listed.map((f) => [f.id, f])).values()) {
+      let path = f.path;
+      for (let n = 2; byPath.has(path); n++) path = `${f.path} (${n})`;
+      byPath.set(path, f);
+    }
+
+    await db.transaction(async (tx) => {
+      const rows = await tx.select().from(folders).where(eq(folders.accountId, this.accountId)).orderBy(folders.id).for('update');
+      const byId = new Map(rows.flatMap((r) => (r.remoteId ? [[r.remoteId, r] as const] : [])));
+      const listedIds = new Set([...byPath.values()].map((f) => f.id));
+      // 改走 Graph 之前 IMAP 留下的文件夹，或者服务器上删掉后又重建的：路径相同的新文件夹接着用这一行
+      const free = new Map(rows.filter((r) => !r.remoteId || !listedIds.has(r.remoteId)).map((r) => [r.path, r]));
+      const plan = [...byPath].map(([path, f]) => {
+        const row = byId.get(f.id) ?? free.get(path);
+        if (row && row.remoteId !== f.id) free.delete(path);
+        return { path, f, row };
+      });
+
+      // 剩下的在服务器上已不存在。服务器返回空列表不正常，这时只清 IMAP 留下的
+      const gone = [...free.values()].filter((r) => plan.length || !r.remoteId).map((r) => r.id);
+      if (gone.length) await tx.delete(folders).where(inArray(folders.id, gone));
+      const renamed = plan.flatMap(({ path, row }) => (row && row.path !== path ? [row.id] : []));
+      // 临时路径只在事务里存在，别处看不到；文件夹名里不会有控制字符
+      if (renamed.length) await tx.update(folders).set({ path: sql`${'\u0001'} || ${folders.id}::text` }).where(inArray(folders.id, renamed));
+
+      for (const { path, f, row } of plan) {
+        // 用途没查出来时保留原来的，不能清空：收件箱靠它显示和轮询
+        const kept = row?.specialUse && unknown.has(row.specialUse) ? row.specialUse : null;
+        const specialUse = specialById.get(f.id) ?? kept;
+        const fields = { path, name: f.displayName, delimiter: '/', specialUse, remoteId: f.id, totalCount: f.totalItemCount };
+        const initial = newFolderSync('graph', { path, specialUse }, auto);
+        if (!row) {
+          await tx.insert(folders).values({ accountId: this.accountId, ...fields, ...initial });
+          continue;
+        }
+        // 刚发现时用途没查出来的文件夹没有默认开启同步，查出来后补上
+        const late = specialUse && !row.specialUse && !row.syncEnabled && !row.lastSyncAt;
+        await tx
+          .update(folders)
+          .set({ ...fields, ...(row.remoteId === f.id ? {} : { deltaLink: null }), ...(late ? initial : {}) })
+          .where(eq(folders.id, row.id));
+      }
+    });
   }
 
   private initialDeltaUrl(folder: Folder) {
@@ -275,6 +318,13 @@ export class GraphWorker {
         DOWNLOADS,
         AHEAD_BYTES,
         async (item, keep) => {
+          // 本地没有的邮件，缺少的字段没有旧值可沿用，单独查一次
+          if (item.isRead == null || !item.flag?.flagStatus) {
+            const now = await graphJson<DeltaItem>(account, `/me/messages/${item.id}?$select=isRead,flag,receivedDateTime`, { via });
+            item.isRead ??= now.isRead;
+            if (!item.flag?.flagStatus) item.flag = now.flag;
+            item.receivedDateTime ??= now.receivedDateTime;
+          }
           const res = await graphFetch(account, `/me/messages/${item.id}/$value`, { timeoutMs: 300_000, via });
           // 边下载边计数，超过上限立即中断：不能先把整封读进内存再判断大小
           return readCapped(res, config.maxMessageBytes, keep);
@@ -292,9 +342,7 @@ export class GraphWorker {
           }
           const existing = byRemoteId.get(item.id);
           if (existing) {
-            const flags = graphFlags(item, existing.answered);
-            const seen = flags.includes('\\Seen');
-            const flagged = flags.includes('\\Flagged');
+            const { flags, seen, flagged } = graphFlags(item, existing);
             const moved = existing.folderId !== folder.id;
             if (!moved && existing.seen === seen && existing.flagged === flagged) continue;
             // 在别处被移到这个文件夹（ImmutableId 不变），原地改写
@@ -316,7 +364,7 @@ export class GraphWorker {
               uid: await nextUid(folder.id),
               remoteId: item.id,
               source: truncated ? data.subarray(0, TRUNCATED_BYTES) : data,
-              flags: graphFlags(item),
+              flags: graphFlags(item).flags,
               internalDate: item.receivedDateTime,
               size: total,
               truncated,
